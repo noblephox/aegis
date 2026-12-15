@@ -18,6 +18,14 @@ pub const KDF_T_COST: u32 = 3;
 pub const KDF_P_COST: u32 = 1;
 pub const KDF_SALT_LEN: usize = 16;
 
+// Sanity bounds on KDF header parameters to prevent DoS from tampered vault files.
+const MIN_M_COST_KIB: u32 = 1024;
+const MAX_M_COST_KIB: u32 = 1_048_576; // 1 GiB
+const MIN_T_COST: u32 = 1;
+const MAX_T_COST: u32 = 64;
+const MIN_P_COST: u32 = 1;
+const MAX_P_COST: u32 = 16;
+
 pub const CIPHER_ALGORITHM: &str = "xchacha20-poly1305";
 pub const NONCE_LEN: usize = 24;
 
@@ -75,7 +83,8 @@ pub(crate) fn encrypt_vault_with_kdf(
     rand::rngs::OsRng.fill_bytes(&mut nonce_bytes);
     let nonce_b64 = URL_SAFE_NO_PAD.encode(nonce_bytes);
 
-    let key = derive_key(passphrase, &salt, m_cost_kib, t_cost, p_cost)?;
+    let key = derive_key(passphrase, &salt, m_cost_kib, t_cost, p_cost)
+        .map_err(|e| AegisError::general(format!("Argon2id key derivation failed: {e}")))?;
     let aad = build_aad(VAULT_VERSION, scope, m_cost_kib, t_cost, p_cost, &salt_b64);
 
     let cipher = XChaCha20Poly1305::new(key.as_ref().into());
@@ -125,8 +134,10 @@ pub fn decrypt_vault(
     if env.kdf.algorithm != KDF_ALGORITHM || env.cipher.algorithm != CIPHER_ALGORITHM {
         return Err(auth_err());
     }
-    // Sanity bounds on KDF parameters to prevent DoS via tampered vault header.
-    if env.kdf.m_cost_kib < 1024 || env.kdf.m_cost_kib > 1_048_576 || env.kdf.t_cost == 0 || env.kdf.p_cost == 0 {
+    if !(MIN_M_COST_KIB..=MAX_M_COST_KIB).contains(&env.kdf.m_cost_kib)
+        || !(MIN_T_COST..=MAX_T_COST).contains(&env.kdf.t_cost)
+        || !(MIN_P_COST..=MAX_P_COST).contains(&env.kdf.p_cost)
+    {
         return Err(auth_err());
     }
 
@@ -154,7 +165,8 @@ pub fn decrypt_vault(
         env.kdf.m_cost_kib,
         env.kdf.t_cost,
         env.kdf.p_cost,
-    )?;
+    )
+    .map_err(|_| auth_err())?;
 
     let aad = build_aad(
         env.version,
@@ -185,14 +197,11 @@ fn derive_key(
     m_cost_kib: u32,
     t_cost: u32,
     p_cost: u32,
-) -> Result<Zeroizing<[u8; 32]>> {
-    let params = Params::new(m_cost_kib, t_cost, p_cost, Some(32))
-        .map_err(|e| AegisError::general(format!("invalid Argon2id parameters: {e}")))?;
+) -> std::result::Result<Zeroizing<[u8; 32]>, argon2::Error> {
+    let params = Params::new(m_cost_kib, t_cost, p_cost, Some(32))?;
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
     let mut key = Zeroizing::new([0u8; 32]);
-    argon2
-        .hash_password_into(passphrase.as_bytes(), salt, key.as_mut())
-        .map_err(|e| AegisError::general(format!("Argon2id key derivation failed: {e}")))?;
+    argon2.hash_password_into(passphrase.as_bytes(), salt, key.as_mut())?;
     Ok(key)
 }
 
@@ -212,11 +221,11 @@ fn build_aad(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::ExitCode;
 
     #[test]
     fn roundtrip_and_aad_binding() {
         let secret = b"{\"hello\":\"vault\"}";
-        // Use fast KDF cost in unit test; integration tests also exercise default 64 MiB cost.
         let env = encrypt_vault_with_kdf("prod", "correct-horse", secret, 4096, 1, 1).unwrap();
 
         let pt = decrypt_vault("prod", "correct-horse", &env).unwrap();
@@ -224,15 +233,49 @@ mod tests {
 
         // Wrong passphrase fails with Auth exit code.
         let err = decrypt_vault("prod", "wrong-pass", &env).unwrap_err();
-        assert_eq!(err.code, crate::error::ExitCode::Auth);
+        assert_eq!(err.code, ExitCode::Auth);
 
         // Renamed scope fails AAD verification.
         let err = decrypt_vault("staging", "correct-horse", &env).unwrap_err();
-        assert_eq!(err.code, crate::error::ExitCode::Auth);
+        assert_eq!(err.code, ExitCode::Auth);
 
         // Tampered KDF header fails AAD verification.
         let mut tampered = env.clone();
         tampered.kdf.t_cost = 2;
-        assert!(decrypt_vault("prod", "correct-horse", &tampered).is_err());
+        assert_eq!(
+            decrypt_vault("prod", "correct-horse", &tampered)
+                .unwrap_err()
+                .code,
+            ExitCode::Auth
+        );
+    }
+
+    #[test]
+    fn kdf_dos_bounds_return_auth_error() {
+        let env = encrypt_vault_with_kdf("prod", "pass", b"{}", 4096, 1, 1).unwrap();
+
+        let mut huge_t = env.clone();
+        huge_t.kdf.t_cost = u32::MAX;
+        assert_eq!(
+            decrypt_vault("prod", "pass", &huge_t).unwrap_err().code,
+            ExitCode::Auth
+        );
+
+        let mut huge_p = env.clone();
+        huge_p.kdf.p_cost = 1000;
+        assert_eq!(
+            decrypt_vault("prod", "pass", &huge_p).unwrap_err().code,
+            ExitCode::Auth
+        );
+
+        // Invalid Argon2 combination (m_cost < 8 * p_cost) maps to Auth, not General.
+        let mut bad_combo = env.clone();
+        bad_combo.kdf.m_cost_kib = 1024;
+        bad_combo.kdf.p_cost = 16;
+        // Ensure even if Params rejects an invalid combo, it returns Auth.
+        assert_eq!(
+            decrypt_vault("prod", "pass", &bad_combo).unwrap_err().code,
+            ExitCode::Auth
+        );
     }
 }

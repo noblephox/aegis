@@ -147,10 +147,10 @@ Both Scope Root CAs and Client Certificates use **ECDSA P-256 with SHA-256** (`e
 | Version | X.509 v3 |
 | Serial Number | Random 128-bit positive integer |
 | Subject / Issuer | `CN=Aegis Scope CA - <scope>`, `O=Aegis` |
-| Validity | `notBefore = now - 5m`, `notAfter = now + ca_days` (default `3650d` / 10 years) |
+| Validity | `notBefore = now - 5m`, `notAfter = now + ca_days` (default `3650d` / 10 years; RFC 5280 `UTCTime` through 2049, `GeneralizedTime` 2050+) |
 | BasicConstraints | `CA:TRUE, pathlen:0` (**critical**) |
 | KeyUsage | `keyCertSign`, `cRLSign` (**critical**) |
-| SubjectKeyIdentifier | SHA-1 / RFC 5280 §4.2.1.2 method 1 hash of public key |
+| SubjectKeyIdentifier | RFC 7093 method 1 (160-bit truncated SHA-256 hash of public key) |
 
 `pathlen:0` guarantees this CA cannot delegate signing authority to any intermediate CA.
 
@@ -207,7 +207,7 @@ Whenever `aegis export` (or `aegis revoke -o <dir>`) runs, Aegis generates a fre
 | `nextUpdate` | `now + crl_ttl_days` (default `365d`) |
 | `cRLNumber` extension (`2.5.29.20`) | Monotonically increasing integer (`vault.crl_number`) |
 | `authorityKeyIdentifier` (`2.5.29.35`) | Scope Root CA SKI |
-| `revokedCertificates` | All revoked certs in the scope (serial, `revocationDate`, `cRLReason` extension) |
+| `revokedCertificates` | All revoked certs in the scope (serial, `revocationDate`, and `cRLReason` extension — omitted for `unspecified` per RFC 5280 §5.3.1) |
 
 - Even with 0 revoked certificates, Aegis outputs a valid, signed empty CRL so Caddy always has a uniform file to load.
 - `crl_number` increments on every revocation and on every fresh CRL generation if desired, allowing `caddy-aegis` to reject rollback to an older CRL file.
@@ -226,6 +226,6 @@ When `aegis new` writes to `-o <output_dir>`:
 | `ca.pem` | `0644` | `--format all` (default) or `--format pem` | Scope Root CA public certificate (PEM). |
 
 ### PKCS#12 Compatibility
-- Encrypted using **PBES2 with AES-256-CBC + HMAC-SHA256** (modern PKCS#12 compatible with macOS 12+, iOS 15+, Windows 10/11, OpenSSL 3, Chrome, and Firefox).
-- By default, `aegis new` generates a **high-entropy one-time import passphrase** (e.g., 4-word diceware or 20-char alphanumeric) and prints it once in the terminal summary — avoiding an extra interactive prompt while ensuring the `.p12` file is never unprotected on disk.
-- Users may override with `--p12-prompt` (enter a custom `.p12` passphrase) or `--no-p12-passphrase` (empty passphrase for non-interactive/automated use, with a clear warning).
+- Encrypted using **PBES2 with AES-256-CBC + PBKDF2-HMAC-SHA256 (150,000 encryption & MAC iterations)** (modern PKCS#12 compatible with macOS 12+, iOS 15+, Windows 10/11, OpenSSL 3/4, Chrome, and Firefox).
+- By default, `aegis new` generates a **100-bit entropy one-time import passphrase** (20 random characters from an unambiguous 32-char Crockford-style alphabet grouped as `XXXX-XXXX-XXXX-XXXX-XXXX`) and prints it once in the terminal summary (or `<serial>\t<passphrase>` under `--quiet`) — avoiding an extra interactive prompt while ensuring the `.p12` file is strongly protected on disk.
+- Users may override with `--p12-prompt` (enter a custom non-empty `.p12` passphrase) or `--no-p12-passphrase` (empty passphrase for non-interactive/automated use, with a clear warning).

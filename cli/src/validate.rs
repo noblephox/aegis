@@ -2,6 +2,19 @@ use std::collections::BTreeSet;
 
 use crate::error::{AegisError, Result};
 
+/// Maximum certificate / CA / CRL validity in days (~100 years) to prevent timestamp overflow.
+pub const MAX_VALIDITY_DAYS: u32 = 36_500;
+
+/// Validate a validity duration in days (`1..=36500`).
+pub fn validate_days(flag_name: &str, days: u32) -> Result<()> {
+    if days == 0 || days > MAX_VALIDITY_DAYS {
+        return Err(AegisError::validation(format!(
+            "{flag_name} must be between 1 and {MAX_VALIDITY_DAYS} days (got {days})"
+        )));
+    }
+    Ok(())
+}
+
 /// Validate a scope name: `^[a-z0-9][a-z0-9._-]{0,62}$`
 pub fn validate_scope(scope: &str) -> Result<()> {
     if scope.is_empty() || scope.len() > 63 {
@@ -96,9 +109,10 @@ pub fn validate_group(group: &str) -> Result<()> {
     Ok(())
 }
 
-/// Validate a serial or serial prefix (hex, >= 6 chars).
+/// Validate a serial or serial prefix (hex, >= 6 chars; strips optional `0x`/`0X`).
 pub fn validate_serial_query(query: &str) -> Result<String> {
-    let normalized = query.trim().trim_start_matches("0x").to_ascii_lowercase();
+    let lower = query.trim().to_ascii_lowercase();
+    let normalized = lower.strip_prefix("0x").unwrap_or(&lower);
     if normalized.len() < 6 || normalized.len() > 32 {
         return Err(AegisError::validation(format!(
             "invalid serial \"{query}\": provide at least 6 hex characters (up to 32)"
@@ -108,6 +122,31 @@ pub fn validate_serial_query(query: &str) -> Result<String> {
         return Err(AegisError::validation(format!(
             "invalid serial \"{query}\": must contain only hexadecimal characters"
         )));
+    }
+    Ok(normalized.to_string())
+}
+
+/// Validate and normalize `--caddy-dir` interpolated into `aegis.caddy`.
+pub fn normalize_caddy_dir(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AegisError::validation("--caddy-dir cannot be empty"));
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '{' | '}' | '"' | '\'' | '\\' | '#'))
+    {
+        return Err(AegisError::validation(format!(
+            "invalid --caddy-dir \"{raw}\": must not contain whitespace, quotes, braces, '#', or backslashes"
+        )));
+    }
+    let normalized = if trimmed == "/" {
+        "/".to_string()
+    } else {
+        trimmed.trim_end_matches('/').to_string()
+    };
+    if normalized.is_empty() {
+        return Err(AegisError::validation("--caddy-dir cannot be empty"));
     }
     Ok(normalized)
 }
@@ -136,5 +175,20 @@ mod tests {
         let g = normalize_groups(&["ops, admin".into(), "dev".into(), "ops".into()]).unwrap();
         assert_eq!(g, vec!["admin", "dev", "ops"]);
         assert!(normalize_groups(&["BadGroup".into()]).is_err());
+    }
+
+    #[test]
+    fn serial_strips_uppercase_0x() {
+        assert_eq!(validate_serial_query("0XAbCdEf12").unwrap(), "abcdef12");
+        assert_eq!(validate_serial_query("0xabcdef").unwrap(), "abcdef");
+    }
+
+    #[test]
+    fn days_and_caddy_dir_validation() {
+        assert!(validate_days("--days", 0).is_err());
+        assert!(validate_days("--days", 100_000_000).is_err());
+        assert!(validate_days("--days", 90).is_ok());
+        assert_eq!(normalize_caddy_dir("/etc/aegis/").unwrap(), "/etc/aegis");
+        assert!(normalize_caddy_dir("/etc/aegis\n}").is_err());
     }
 }

@@ -87,6 +87,11 @@ fn full_lifecycle_security_and_openssl_interop() {
     assert!(crl_pem.contains("BEGIN X509 CRL"));
     assert!(snippet.contains("scope prod"));
     assert!(snippet.contains("import aegis_tls"));
+    // Snippet must NOT emit an active global `{ ... }` block that collides with Caddyfile.
+    assert!(
+        !snippet.lines().any(|l| l.trim() == "{"),
+        "aegis.caddy should not contain an uncommented global options block"
+    );
 
     // 4. Issue client cert with groups (alice) and without groups (guest).
     let alice_dir = tmp.path().join("alice");
@@ -295,7 +300,8 @@ fn full_lifecycle_security_and_openssl_interop() {
             String::from_utf8_lossy(&ossl_crl.stderr)
         );
 
-        // Verify PKCS#12 archive decrypts & validates MAC under modern OpenSSL.
+        // Verify PKCS#12 archive decrypts & validates MAC under modern OpenSSL
+        // and uses >= 150,000 PBKDF2 iterations.
         let ossl_p12 = Command::new("openssl")
             .args([
                 "pkcs12",
@@ -315,7 +321,90 @@ fn full_lifecycle_security_and_openssl_interop() {
             "openssl pkcs12 failed: {}",
             String::from_utf8_lossy(&ossl_p12.stderr)
         );
+        let p12_info = String::from_utf8_lossy(&ossl_p12.stderr);
+        assert!(
+            p12_info.contains("150000"),
+            "expected 150000 PBKDF2 iterations in pkcs12 info, got:\n{p12_info}"
+        );
+
+        // Verify RFC 5280 UTCTIME encoding on pre-2050 cert and CRL.
+        let cert_asn1 = Command::new("openssl")
+            .args([
+                "asn1parse",
+                "-in",
+                alice_dir.join("alice.crt").to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        let cert_asn1_str = String::from_utf8_lossy(&cert_asn1.stdout);
+        assert!(cert_asn1_str.contains("UTCTIME"), "expected UTCTIME in cert");
+        assert!(
+            !cert_asn1_str.contains("GENERALIZEDTIME"),
+            "unexpected GENERALIZEDTIME in pre-2050 cert"
+        );
+
+        let crl_asn1 = Command::new("openssl")
+            .args([
+                "asn1parse",
+                "-in",
+                bundle_dir.join("crl.pem").to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        let crl_asn1_str = String::from_utf8_lossy(&crl_asn1.stdout);
+        assert!(crl_asn1_str.contains("UTCTIME"), "expected UTCTIME in CRL");
+        assert!(
+            !crl_asn1_str.contains("GENERALIZEDTIME"),
+            "unexpected GENERALIZEDTIME in pre-2050 CRL"
+        );
     }
+
+    // 12b. Regression tests from REVIEW.md:
+    // - huge --days returns exit code 2 (no overflow panic)
+    let huge_days = run_aegis(
+        &home,
+        Some(&pass_prod),
+        &[
+            "new",
+            "--scope",
+            "prod",
+            "--username",
+            "overflow",
+            "--days",
+            "100000000",
+        ],
+    );
+    assert_eq!(huge_days.status.code(), Some(2));
+
+    // - --quiet with auto-generated .p12 still outputs `<serial>\t<passphrase>`
+    let quiet_dir = tmp.path().join("quiet-user");
+    let quiet_out = assert_ok(&run_aegis(
+        &home,
+        Some(&pass_prod),
+        &[
+            "--quiet",
+            "new",
+            "--scope",
+            "prod",
+            "--username",
+            "quietuser",
+            "-o",
+            quiet_dir.to_str().unwrap(),
+        ],
+    ));
+    let parts: Vec<&str> = quiet_out.trim().split('\t').collect();
+    assert_eq!(parts.len(), 2, "expected <serial>\\t<p12_pass>, got: {quiet_out}");
+    assert_eq!(parts[0].len(), 32);
+    assert_eq!(parts[1].len(), 24);
+
+    // - nonexistent scope does not leave stray .lock files
+    let missing_scope = run_aegis(
+        &home,
+        Some(&pass_prod),
+        &["new", "--scope", "doesnotexist", "--username", "bob"],
+    );
+    assert_eq!(missing_scope.status.code(), Some(4));
+    assert!(!home.join("scopes/.doesnotexist.lock").exists());
 
     // 13. Revoke alice by serial prefix, export updated CRL, verify OpenSSL rejects revoked cert!
     assert_ok(&run_aegis(

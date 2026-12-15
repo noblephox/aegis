@@ -1,11 +1,13 @@
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
 use rand::Rng;
 use zeroize::Zeroizing;
 
 use crate::error::{AegisError, Result};
+
+const MAX_PASSPHRASE_BYTES: usize = 4096;
 
 #[derive(Debug, Clone)]
 pub enum PassphraseSource {
@@ -21,7 +23,14 @@ impl PassphraseSource {
                 "cannot specify both --passphrase-file and --passphrase-fd",
             )),
             (Some(path), None) => Ok(Self::File(path)),
-            (None, Some(fd_num)) => Ok(Self::Fd(fd_num)),
+            (None, Some(fd_num)) => {
+                if fd_num < 0 || fd_num == 1 || fd_num == 2 {
+                    return Err(AegisError::validation(format!(
+                        "invalid --passphrase-fd {fd_num}: must be 0 (stdin) or an open input fd >= 3"
+                    )));
+                }
+                Ok(Self::Fd(fd_num))
+            }
             (None, None) => Ok(Self::Interactive),
         }
     }
@@ -88,43 +97,29 @@ pub fn prompt_line(prompt: &str) -> Result<String> {
 }
 
 fn read_first_line_file(path: &PathBuf) -> Result<Zeroizing<String>> {
-    let contents = Zeroizing::new(fs::read_to_string(path).map_err(|e| {
+    let mut file = fs::File::open(path).map_err(|e| {
         AegisError::general(format!(
             "failed to read passphrase file {}: {e}",
             path.display()
         ))
-    })?);
-    Ok(Zeroizing::new(
-        contents
-            .lines()
-            .next()
-            .unwrap_or("")
-            .trim_end_matches(&['\r', '\n'][..])
-            .to_string(),
-    ))
+    })?;
+    read_line_zeroized(&mut file, &format!("passphrase file {}", path.display()))
 }
 
 #[cfg(unix)]
 fn read_first_line_fd(fd: i32) -> Result<Zeroizing<String>> {
+    use std::mem::ManuallyDrop;
     use std::os::unix::io::FromRawFd;
-    if fd < 0 {
+
+    if fd < 0 || fd == 1 || fd == 2 {
         return Err(AegisError::validation(format!(
-            "invalid file descriptor: {fd}"
+            "invalid --passphrase-fd {fd}: must be 0 (stdin) or an open input fd >= 3"
         )));
     }
-    // SAFETY: Caller explicitly provided an open file descriptor via --passphrase-fd.
-    // We avoid closing stdin (0) so interactive prompts later still work if needed.
-    let file = unsafe { fs::File::from_raw_fd(fd) };
-    let mut reader = BufReader::new(&file);
-    let mut line = Zeroizing::new(String::new());
-    let res = reader.read_line(&mut line);
-    if fd == 0 {
-        std::mem::forget(file);
-    }
-    res.map_err(|e| AegisError::general(format!("failed to read passphrase from fd {fd}: {e}")))?;
-    Ok(Zeroizing::new(
-        line.trim_end_matches(&['\r', '\n'][..]).to_string(),
-    ))
+    // SAFETY: Caller explicitly provided an open input fd via --passphrase-fd.
+    // Wrapping in ManuallyDrop guarantees we never close caller-owned file descriptors.
+    let mut file = ManuallyDrop::new(unsafe { fs::File::from_raw_fd(fd) });
+    read_line_zeroized(&mut *file, &format!("fd {fd}"))
 }
 
 #[cfg(not(unix))]
@@ -134,26 +129,96 @@ fn read_first_line_fd(_fd: i32) -> Result<Zeroizing<String>> {
     ))
 }
 
-const WORDS: &[&str] = &[
-    "amber", "anchor", "aspen", "atlas", "basalt", "beacon", "birch", "bison", "canyon", "cedar",
-    "cipher", "cobalt", "comet", "copper", "coral", "crest", "cypress", "delta", "drift", "dune",
-    "ember", "falcon", "fern", "fjord", "flint", "frost", "garnet", "glacier", "granite", "harbor",
-    "hazel", "horizon", "indigo", "ivory", "jasper", "juniper", "kestrel", "lagoon", "larch",
-    "laurel", "lichen", "lynx", "maple", "marble", "meadow", "mesa", "mistral", "moss", "nebula",
-    "north", "obsidian", "ochre", "olive", "onyx", "orchid", "osprey", "pebble", "phoenix", "pine",
-    "plover", "quartz", "raven", "redwood", "ridge", "river", "rowan", "saffron", "sage", "sequoia",
-    "shale", "sierra", "slate", "solstice", "spruce", "starling", "summit", "swift", "thistle",
-    "timber", "topaz", "tundra", "umbra", "vale", "velvet", "verbena", "vortex", "walnut", "willow",
-    "wren", "zenith", "zephyr",
-];
+/// Read a single line byte-by-byte into a `Zeroizing<Vec<u8>>` without buffering
+/// past `\n` (avoids leaving passphrase bytes in an unzeroized `BufReader` buffer
+/// and avoids over-reading a pipe).
+fn read_line_zeroized<R: Read>(reader: &mut R, source_label: &str) -> Result<Zeroizing<String>> {
+    let mut buf = Zeroizing::new(Vec::with_capacity(64));
+    let mut byte = [0u8; 1];
+    loop {
+        match reader.read(&mut byte) {
+            Ok(0) => break,
+            Ok(_) => {
+                if byte[0] == b'\n' {
+                    break;
+                }
+                if buf.len() >= MAX_PASSPHRASE_BYTES {
+                    return Err(AegisError::validation(format!(
+                        "passphrase from {source_label} exceeds maximum length ({MAX_PASSPHRASE_BYTES} bytes)"
+                    )));
+                }
+                buf.push(byte[0]);
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                return Err(AegisError::general(format!(
+                    "failed to read passphrase from {source_label}: {e}"
+                )));
+            }
+        }
+    }
+    if buf.last() == Some(&b'\r') {
+        buf.pop();
+    }
+    let s = String::from_utf8(std::mem::take(&mut *buf)).map_err(|_| {
+        AegisError::validation(format!("passphrase from {source_label} is not valid UTF-8"))
+    })?;
+    Ok(Zeroizing::new(s))
+}
 
-/// Generate a high-entropy one-time PKCS#12 import passphrase using OS CSPRNG.
+/// 32-character unambiguous alphabet (Crockford-style: no 0/O/1/I).
+/// 20 characters => 5 * 20 = 100 bits of entropy.
+const P12_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+/// Generate a 100-bit entropy one-time PKCS#12 import passphrase formatted as
+/// 5 groups of 4 unambiguous alphanumeric characters (`XXXX-XXXX-XXXX-XXXX-XXXX`).
 pub fn generate_p12_passphrase() -> Zeroizing<String> {
     let mut rng = rand::rngs::OsRng;
-    let w1 = WORDS[rng.gen_range(0..WORDS.len())];
-    let w2 = WORDS[rng.gen_range(0..WORDS.len())];
-    let w3 = WORDS[rng.gen_range(0..WORDS.len())];
-    let w4 = WORDS[rng.gen_range(0..WORDS.len())];
-    let num: u8 = rng.gen_range(10..100);
-    Zeroizing::new(format!("{w1}-{w2}-{w3}-{w4}-{num}"))
+    let mut out = Zeroizing::new(String::with_capacity(24));
+    for i in 0..20 {
+        if i > 0 && i % 4 == 0 {
+            out.push('-');
+        }
+        let idx = rng.gen_range(0..P12_ALPHABET.len());
+        out.push(P12_ALPHABET[idx] as char);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn p12_passphrase_format_and_entropy() {
+        let p = generate_p12_passphrase();
+        assert_eq!(p.len(), 24); // 20 chars + 4 dashes
+        let parts: Vec<&str> = p.split('-').collect();
+        assert_eq!(parts.len(), 5);
+        for part in parts {
+            assert_eq!(part.len(), 4);
+            assert!(part.bytes().all(|b| P12_ALPHABET.contains(&b)));
+        }
+        assert_ne!(*p, *generate_p12_passphrase());
+    }
+
+    #[test]
+    fn rejects_stdout_stderr_fd() {
+        assert!(PassphraseSource::from_args(None, Some(1)).is_err());
+        assert!(PassphraseSource::from_args(None, Some(2)).is_err());
+        assert!(PassphraseSource::from_args(None, Some(-1)).is_err());
+        assert!(PassphraseSource::from_args(None, Some(0)).is_ok());
+        assert!(PassphraseSource::from_args(None, Some(3)).is_ok());
+    }
+
+    #[test]
+    fn read_line_zeroized_stops_at_newline() {
+        let mut cursor = io::Cursor::new(b"first-line\r\nsecond-line\n");
+        let first = read_line_zeroized(&mut cursor, "test").unwrap();
+        assert_eq!(*first, "first-line");
+        // Verify we did not over-read past the first newline.
+        let mut rest = String::new();
+        cursor.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "second-line\n");
+    }
 }

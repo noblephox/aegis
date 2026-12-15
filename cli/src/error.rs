@@ -15,6 +15,9 @@ pub struct AegisError {
     pub code: ExitCode,
     pub message: String,
     pub hint: Option<String>,
+    /// When true, structured output was already emitted (e.g., `verify --json`);
+    /// exit with `code` after normal stack unwinding so secrets drop cleanly.
+    pub silent: bool,
 }
 
 impl AegisError {
@@ -23,6 +26,7 @@ impl AegisError {
             code: ExitCode::General,
             message: msg.into(),
             hint: None,
+            silent: false,
         }
     }
 
@@ -31,6 +35,7 @@ impl AegisError {
             code: ExitCode::Validation,
             message: msg.into(),
             hint: None,
+            silent: false,
         }
     }
 
@@ -39,6 +44,7 @@ impl AegisError {
             code: ExitCode::Auth,
             message: msg.into(),
             hint: None,
+            silent: false,
         }
     }
 
@@ -47,6 +53,7 @@ impl AegisError {
             code: ExitCode::NotFound,
             message: msg.into(),
             hint: None,
+            silent: false,
         }
     }
 
@@ -55,6 +62,16 @@ impl AegisError {
             code: ExitCode::AlreadyExists,
             message: msg.into(),
             hint: None,
+            silent: false,
+        }
+    }
+
+    pub fn silent(code: ExitCode) -> Self {
+        Self {
+            code,
+            message: String::new(),
+            hint: None,
+            silent: true,
         }
     }
 

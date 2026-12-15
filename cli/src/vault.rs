@@ -1,17 +1,35 @@
-use std::fs::{self, File, OpenOptions};
+use std::fmt;
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use rand::RngCore;
-use serde::{Deserialize, Serialize};
-use zeroize::{Zeroize, Zeroizing};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use zeroize::Zeroizing;
 
 use crate::crypto::{decrypt_vault, encrypt_vault, VaultEnvelope};
 use crate::error::{AegisError, Result};
 use crate::pki::{self, GeneratedClient, RevokedEntry};
 
 pub const VAULT_SCHEMA_VERSION: u32 = 1;
+
+mod serde_zeroizing_string {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(
+        value: &Zeroizing<String>,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(value.as_str())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Zeroizing<String>, D::Error> {
+        String::deserialize(deserializer).map(Zeroizing::new)
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VaultPayload {
@@ -24,19 +42,13 @@ pub struct VaultPayload {
     pub certs: Vec<CertRecord>,
 }
 
-impl Drop for VaultPayload {
-    fn drop(&mut self) {
-        self.ca.key_pem.zeroize();
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScopeDefaults {
     pub cert_ttl_days: u32,
     pub crl_ttl_days: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct CaRecord {
     pub algorithm: String,
     pub subject_cn: String,
@@ -45,7 +57,22 @@ pub struct CaRecord {
     pub not_after: DateTime<Utc>,
     pub fingerprint_sha256: String,
     pub cert_pem: String,
-    pub key_pem: String,
+    #[serde(with = "serde_zeroizing_string")]
+    pub key_pem: Zeroizing<String>,
+}
+
+impl fmt::Debug for CaRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CaRecord")
+            .field("algorithm", &self.algorithm)
+            .field("subject_cn", &self.subject_cn)
+            .field("serial_hex", &self.serial_hex)
+            .field("not_before", &self.not_before)
+            .field("not_after", &self.not_after)
+            .field("fingerprint_sha256", &self.fingerprint_sha256)
+            .field("key_pem", &"<redacted>")
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -108,24 +135,40 @@ impl VaultStore {
         self.scopes_dir.join(format!(".{scope}.lock"))
     }
 
+    /// Acquire an exclusive lock for a scope that may be created (`scope init`).
     pub fn acquire_lock(&self, scope: &str) -> Result<ScopeLock> {
         ensure_dir_0700(self.scopes_dir.parent().unwrap_or(&self.scopes_dir))?;
         ensure_dir_0700(&self.scopes_dir)?;
         let path = self.lock_path(scope);
-        let file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(&path)?;
+        let mut opts = OpenOptions::new();
+        opts.create(true).read(true).write(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let file = opts.open(&path)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+            let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
         }
         file.lock()
             .map_err(|e| AegisError::general(format!("failed to lock scope \"{scope}\": {e}")))?;
         Ok(ScopeLock { _file: file })
+    }
+
+    /// Acquire an exclusive lock only if `<scope>.aegis` already exists,
+    /// avoiding stray `.<name>.lock` files for misspelled/nonexistent scopes.
+    pub fn acquire_lock_existing(&self, scope: &str) -> Result<ScopeLock> {
+        if !self.scope_path(scope).exists() {
+            return Err(
+                AegisError::not_found(format!("scope \"{scope}\" does not exist")).with_hint(
+                    format!("Create it first with `aegis scope init {scope}`."),
+                ),
+            );
+        }
+        self.acquire_lock(scope)
     }
 
     /// List all scope names on disk without unlocking any vault.
@@ -183,7 +226,7 @@ impl VaultStore {
                 not_after: ca.not_after,
                 fingerprint_sha256: ca.fingerprint_sha256,
                 cert_pem: ca.cert_pem,
-                key_pem: (*ca.key_pem).clone(),
+                key_pem: ca.key_pem,
             },
             crl_number: 1,
             certs: Vec::new(),
@@ -217,6 +260,13 @@ impl VaultStore {
             ))
         })?;
 
+        if payload.schema_version != VAULT_SCHEMA_VERSION {
+            return Err(AegisError::general(format!(
+                "unsupported vault schema version {} for scope \"{scope}\" (supported: {VAULT_SCHEMA_VERSION})",
+                payload.schema_version
+            )));
+        }
+
         if payload.scope != scope {
             return Err(AegisError::auth(format!(
                 "failed to unlock scope \"{scope}\": scope name mismatch in vault"
@@ -244,18 +294,14 @@ impl VaultStore {
             .map_err(|e| AegisError::general(format!("failed to serialize envelope: {e}")))?;
 
         let dest = self.scope_path(scope);
-        let tmp = self
-            .scopes_dir
-            .join(format!(".{scope}.aegis.tmp.{}", random_hex(8)));
-
-        write_file_atomic_sync(&tmp, &bytes, 0o600)?;
-        fs::rename(&tmp, &dest)?;
-        sync_dir(&self.scopes_dir);
+        write_file_mode(&dest, &bytes, 0o600)?;
         Ok(())
     }
 
-    pub fn delete_scope(&self, scope: &str) -> Result<()> {
-        let _lock = self.acquire_lock(scope)?;
+    /// Delete the scope vault while holding the caller's `ScopeLock`.
+    /// Intentionally leaves the 0-byte `.lock` file in place to avoid the POSIX
+    /// flock+unlink inode-swap race.
+    pub fn delete_scope_unlocked(&self, scope: &str) -> Result<()> {
         let path = self.scope_path(scope);
         if !path.exists() {
             return Err(AegisError::not_found(format!(
@@ -263,13 +309,12 @@ impl VaultStore {
             )));
         }
         fs::remove_file(&path)?;
-        let _ = fs::remove_file(self.lock_path(scope));
+        sync_dir(&self.scopes_dir);
         Ok(())
     }
 
     /// Issue a real ECDSA P-256 client cert and append ONLY the public cert + metadata
-    /// into `vault.certs`. Returns both the stored `CertRecord` and the transient
-    /// `GeneratedClient` (holding the private key for writing to `-o <output_dir>`).
+    /// into `vault.certs`. Returns `(CertRecord, GeneratedClient, effective_ttl_days)`.
     pub fn issue_cert(
         &self,
         vault: &mut VaultPayload,
@@ -277,7 +322,7 @@ impl VaultStore {
         groups: Vec<String>,
         days: Option<u32>,
         note: Option<String>,
-    ) -> Result<(CertRecord, GeneratedClient)> {
+    ) -> Result<(CertRecord, GeneratedClient, u32)> {
         let ttl = days.unwrap_or(vault.defaults.cert_ttl_days);
         let mut existing_serials: Vec<String> =
             vault.certs.iter().map(|c| c.serial_hex.clone()).collect();
@@ -306,7 +351,7 @@ impl VaultStore {
             revoked: None,
         };
         vault.certs.push(record.clone());
-        Ok((record, generated))
+        Ok((record, generated, ttl))
     }
 
     /// Generate a freshly signed X.509 v2 CRL (PEM) for `vault`.
@@ -332,19 +377,27 @@ impl VaultStore {
         )
     }
 
+    /// Render a reusable `aegis.caddy` snippet that can be safely `import`ed into
+    /// any Caddyfile without colliding with its single `{ ... }` global options block.
     pub fn render_caddy_snippet(scope: &str, caddy_dir: &str) -> String {
         format!(
             "# Generated by `aegis export --scope {scope} --caddy-snippet`\n\
-             # Place ca.pem and crl.pem in {caddy_dir}/ (root:caddy, 0640)\n\
-             \n\
-             {{\n\
-                 aegis {{\n\
-                     scope {scope}\n\
-                     ca_cert {caddy_dir}/ca.pem\n\
-                     crl {caddy_dir}/crl.pem\n\
-                     reload_interval 5s\n\
-                 }}\n\
-             }}\n\
+             # Place ca.pem and crl.pem in {caddy_dir}/ (owner root:caddy, mode 0640).\n\
+             #\n\
+             # Add this inside your Caddyfile's global options block `{{ ... }}`:\n\
+             #   aegis {{\n\
+             #       scope {scope}\n\
+             #       ca_cert {caddy_dir}/ca.pem\n\
+             #       crl {caddy_dir}/crl.pem\n\
+             #       reload_interval 5s\n\
+             #   }}\n\
+             #\n\
+             # Then import this file (`import /etc/caddy/aegis.caddy`) and protect any site:\n\
+             #   example.com {{\n\
+             #       import aegis              # any valid cert in scope\n\
+             #       import aegis admin ops    # or restrict by groups\n\
+             #       reverse_proxy 127.0.0.1:8080\n\
+             #   }}\n\
              \n\
              (aegis_tls) {{\n\
                  tls {{\n\
@@ -386,7 +439,7 @@ pub fn check_output_conflicts(paths: &[PathBuf], force: bool) -> Result<()> {
         return Ok(());
     }
     for p in paths {
-        if p.exists() {
+        if fs::symlink_metadata(p).is_ok() {
             return Err(
                 AegisError::already_exists(format!("output file already exists: {}", p.display()))
                     .with_hint("Re-run with --force to overwrite existing files."),
@@ -396,30 +449,67 @@ pub fn check_output_conflicts(paths: &[PathBuf], force: bool) -> Result<()> {
     Ok(())
 }
 
+/// Atomically write `data` to `path` with exact Unix `mode` (`fchmod` on the open FD)
+/// using an exclusive sibling temp file (`O_EXCL`), `sync_all`, atomic `rename`,
+/// parent directory `fsync`, and automatic temp-file cleanup on failure.
+/// Because replacement uses `rename`, symlinks at `path` are replaced rather than followed.
 pub fn write_file_mode(path: &Path, data: &[u8], mode: u32) -> Result<()> {
-    write_file_atomic_sync(path, data, mode)
-}
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("aegis");
 
-fn write_file_atomic_sync(path: &Path, data: &[u8], mode: u32) -> Result<()> {
-    let mut opts = OpenOptions::new();
-    opts.create(true).write(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(mode);
+    let mut tmp_path = None;
+    let mut file = None;
+    for _ in 0..16 {
+        let candidate = parent.join(format!(".{file_name}.tmp.{}", random_hex(8)));
+        let mut opts = OpenOptions::new();
+        opts.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(mode);
+        }
+        match opts.open(&candidate) {
+            Ok(f) => {
+                tmp_path = Some(candidate);
+                file = Some(f);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
     }
-    #[cfg(not(unix))]
-    let _ = mode;
 
-    let mut file = opts.open(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+    let tmp = tmp_path
+        .ok_or_else(|| AegisError::general("failed to allocate unique temporary output file"))?;
+    let mut f = file.expect("file initialized alongside tmp_path");
+
+    let result: Result<()> = (|| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(fs::Permissions::from_mode(mode))?;
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+
+        f.write_all(data)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, path)?;
+        sync_dir(parent);
+        Ok(())
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
     }
-    file.write_all(data)?;
-    file.sync_all()?;
-    Ok(())
+    result
 }
 
 fn sync_dir(dir: &Path) {
@@ -431,9 +521,17 @@ fn sync_dir(dir: &Path) {
     let _ = dir;
 }
 
+/// Create `path` (and any missing parents) with mode `0700` at creation time on Unix.
 pub fn ensure_dir_0700(path: &Path) -> Result<()> {
     if !path.exists() {
-        fs::create_dir_all(path)?;
+        let mut builder = DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(path)?;
     }
     #[cfg(unix)]
     {
@@ -459,4 +557,56 @@ fn random_hex(num_bytes: usize) -> String {
     let mut buf = vec![0u8; num_bytes];
     rand::rngs::OsRng.fill_bytes(&mut buf);
     hex::encode(buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn write_file_mode_replaces_symlink_without_following() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{symlink, PermissionsExt};
+            let dir = TempDir::new().unwrap();
+            let victim = dir.path().join("victim.txt");
+            fs::write(&victim, b"untouched").unwrap();
+            fs::set_permissions(&victim, fs::Permissions::from_mode(0o644)).unwrap();
+
+            let link = dir.path().join("out.key");
+            symlink(&victim, &link).unwrap();
+
+            write_file_mode(&link, b"new-secret", 0o600).unwrap();
+
+            // Victim must be completely untouched and still 0644!
+            assert_eq!(fs::read(&victim).unwrap(), b"untouched");
+            assert_eq!(
+                fs::metadata(&victim).unwrap().permissions().mode() & 0o777,
+                0o644
+            );
+            // Destination is now a regular 0600 file holding the new content.
+            let meta = fs::symlink_metadata(&link).unwrap();
+            assert!(meta.file_type().is_file());
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+            assert_eq!(fs::read(&link).unwrap(), b"new-secret");
+        }
+    }
+
+    #[test]
+    fn ca_record_debug_redacts_key() {
+        let rec = CaRecord {
+            algorithm: "ecdsa-p256".into(),
+            subject_cn: "CA".into(),
+            serial_hex: "11".into(),
+            not_before: Utc::now(),
+            not_after: Utc::now(),
+            fingerprint_sha256: "aa".into(),
+            cert_pem: "cert".into(),
+            key_pem: Zeroizing::new("SUPER-SECRET-KEY-PEM".into()),
+        };
+        let dbg = format!("{rec:?}");
+        assert!(!dbg.contains("SUPER-SECRET-KEY-PEM"));
+        assert!(dbg.contains("<redacted>"));
+    }
 }
