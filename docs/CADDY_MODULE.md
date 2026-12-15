@@ -158,7 +158,7 @@ aegis [group1 group2 ...] {
 
 On every HTTP request hitting an `aegis` handler, the middleware executes in strict fail-closed order:
 
-1. **Strip untrusted headers, trailers & hop-by-hop `Connection` tokens**: Unconditionally delete any client-supplied header or trailer whose `_`/`-`-normalized name starts with `<header_prefix>-` (preventing CGI/WSGI/PHP/FastCGI underscore normalization spoofing like `X_Aegis_User`), and scrub matching tokens from the `Connection` header so downstream `reverse_proxy` cannot be tricked into stripping verified `X-Aegis-*` headers.
+1. **Strip untrusted headers, trailers & hop-by-hop tokens**: Unconditionally delete any client-supplied header or trailer whose `_`/`-`-normalized name starts with `<header_prefix>-`, scrub matching tokens from `Connection` and `Trailer` headers, and wrap `r.Body` so post-body HTTP/1.1 chunked or HTTP/2 trailers merged at `io.EOF` cannot smuggle `X-Aegis-*` values upstream.
 2. **Require verified TLS client certificate**:
    - Inspect `r.TLS` and `r.TLS.VerifiedChains` (populated by Go's TLS handshake using `trust_pool aegis`).
    - If `r.TLS == nil` or `len(r.TLS.VerifiedChains) == 0`: return **`401 Unauthorized`**.
@@ -213,6 +213,7 @@ On every HTTP request hitting an `aegis` handler, the middleware executes in str
   4. Build a new immutable `map[string]revokedEntry` keyed by normalized hex serial and swap via `atomic.Pointer[crlState]`.
 - If the new file is partially written or invalid, `caddy-aegis` logs an `ERROR` and **keeps the previous valid CRL active** (retried on the next tick). Operators should still replace `crl.pem` atomically (`mv crl.pem.tmp crl.pem`).
 - Monotonic `cRLNumber` and `ThisUpdate` rollback checks are enforced in memory across hot-reloads; a full Caddy restart or `caddy reload` initializes from whatever `crl.pem` is on disk (protected by `root:caddy` `0640` permissions so Caddy itself cannot modify it).
+- CRL hot-reload cuts off all subsequent HTTP requests (including over persistent HTTP/2 and HTTP/3 connections), but does not forcibly tear down an already-upgraded WebSocket or streaming RPC tunnel mid-connection.
 
 ---
 

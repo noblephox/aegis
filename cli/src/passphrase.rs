@@ -54,6 +54,11 @@ impl PassphraseSource {
                 if first.is_empty() {
                     return Err(AegisError::validation("passphrase cannot be empty"));
                 }
+                if first.chars().count() < 12 {
+                    eprintln!(
+                        "  warning: short passphrase (< 12 characters); consider a longer passphrase for a Root CA vault"
+                    );
+                }
                 let second = prompt_hidden(confirm_prompt)?;
                 if *first != *second {
                     return Err(AegisError::validation("passphrases do not match"));

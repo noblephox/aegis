@@ -42,7 +42,7 @@ To guarantee **both** `caddy-aegis` and `aegis` binaries are always downloadable
 
 ### Option A: One-Line Installer (verifies SHA-256)
 ```sh
-curl -fsSL https://raw.githubusercontent.com/noblephox/aegis/main/scripts/install-caddy.sh | sudo sh
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/noblephox/aegis/main/scripts/install-caddy.sh | sudo sh
 ```
 
 ### Option B: Direct Download from GitHub Releases
@@ -50,18 +50,20 @@ curl -fsSL https://raw.githubusercontent.com/noblephox/aegis/main/scripts/instal
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 ASSET="caddy-aegis-linux-${ARCH}.tar.gz"
 BASE="https://github.com/noblephox/aegis/releases/latest/download"
+TMP_DIR=$(mktemp -d)
 
-curl -fsSL "${BASE}/${ASSET}" -o "/tmp/${ASSET}"
-curl -fsSL "${BASE}/SHA256SUMS" -o /tmp/SHA256SUMS
-(cd /tmp && grep " ${ASSET}\$" SHA256SUMS | sha256sum -c -)
+curl --proto '=https' --tlsv1.2 -fsSL "${BASE}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
+curl --proto '=https' --tlsv1.2 -fsSL "${BASE}/SHA256SUMS" -o "${TMP_DIR}/SHA256SUMS"
+(cd "${TMP_DIR}" && awk -v asset="${ASSET}" '$2 == asset { print $1 "  " $2; exit }' SHA256SUMS | sha256sum -c -)
 
-tar -xzf "/tmp/${ASSET}" -C /tmp
-sudo install -o root -g root -m 0755 /tmp/caddy /usr/local/bin/caddy
-rm -f "/tmp/${ASSET}" /tmp/SHA256SUMS /tmp/caddy
+tar -xzf "${TMP_DIR}/${ASSET}" -C "${TMP_DIR}"
+sudo install -o root -g root -m 0755 "${TMP_DIR}/caddy" /usr/local/bin/.caddy.new
+sudo mv -f /usr/local/bin/.caddy.new /usr/local/bin/caddy
+rm -rf "${TMP_DIR}"
 
 # Verify module registration
 caddy version
-caddy list-modules | grep aegis
+caddy list-modules | grep -E '^(aegis|http\.handlers\.aegis|tls\.ca_pool\.source\.aegis)$'
 ```
 
 ---
@@ -112,8 +114,12 @@ Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=5s
 LimitNOFILE=1048576
+NoNewPrivileges=true
 PrivateTmp=true
-ProtectSystem=full
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/caddy
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 
 [Install]
@@ -131,16 +137,14 @@ aegis scope init <scope>
 aegis export --scope <scope> -o ./aegis-bundle --caddy-snippet
 ```
 
-### Step 2: Copy Public Bundle to the Server with Exact Permissions
+### Step 2: Stream Public Bundle to the Server (No `/tmp/` Staging)
+
+Stream directly over SSH stdin into `/etc/aegis/` and `/etc/caddy/` (avoids predictable world-writable `/tmp/` staging on multi-user hosts):
 
 ```sh
-scp ./aegis-bundle/ca.pem ./aegis-bundle/crl.pem ./aegis-bundle/aegis.caddy <user>@<host>:/tmp/
-ssh <user>@<host> '
-  sudo install -o root -g caddy -m 0640 /tmp/ca.pem /etc/aegis/ca.pem
-  sudo install -o root -g caddy -m 0640 /tmp/crl.pem /etc/aegis/crl.pem
-  sudo install -o root -g caddy -m 0644 /tmp/aegis.caddy /etc/caddy/aegis.caddy
-  rm -f /tmp/ca.pem /tmp/crl.pem /tmp/aegis.caddy
-'
+ssh <user>@<host> 'sudo install -o root -g caddy -m 0640 /dev/stdin /etc/aegis/ca.pem' < ./aegis-bundle/ca.pem
+ssh <user>@<host> 'sudo install -o root -g caddy -m 0640 /dev/stdin /etc/aegis/crl.pem' < ./aegis-bundle/crl.pem
+ssh <user>@<host> 'sudo install -o root -g caddy -m 0644 /dev/stdin /etc/caddy/aegis.caddy' < ./aegis-bundle/aegis.caddy
 ```
 
 > **Never copy `<scope>.aegis` or any CA private key to the server.**
@@ -184,13 +188,17 @@ sudo systemctl enable --now caddy
 
 ### Issuing a New User Certificate
 ```sh
-aegis new --scope <scope> --username alice --groups admin,ops -o ./alice-cert
+# For browser / OS keychain users (recommended: emits only encrypted .p12, no unencrypted .key on disk)
+aegis new --scope <scope> --username alice --groups admin,ops --format p12 -o ./alice-cert
+
+# For CLI / curl / service clients needing raw PEM files too (default: --format all)
+aegis new --scope <scope> --username ci-bot --groups ops -o ./ci-bot-cert
 ```
 
 Verify from CLI with `curl`:
 ```sh
 # Succeeds (200)
-curl --cert ./alice-cert/alice.crt --key ./alice-cert/alice.key https://admin.example.com
+curl --cert ./ci-bot-cert/ci-bot.crt --key ./ci-bot-cert/ci-bot.key https://admin.example.com
 
 # Without client cert: rejected at TLS handshake (require_and_verify) or 401 (verify_if_given)
 curl https://admin.example.com
@@ -201,13 +209,11 @@ curl https://admin.example.com
 # 1. Revoke locally and export updated crl.pem
 aegis revoke --scope <scope> <serial> --reason key-compromise -o ./crl-update
 
-# 2. Atomically replace /etc/aegis/crl.pem on the server
-scp ./crl-update/crl.pem <user>@<host>:/tmp/crl.pem.new
+# 2. Stream over SSH stdin and atomically replace /etc/aegis/crl.pem (no /tmp/ staging)
 ssh <user>@<host> '
-  sudo install -o root -g caddy -m 0640 /tmp/crl.pem.new /etc/aegis/crl.pem.new
-  sudo mv -f /etc/aegis/crl.pem.new /etc/aegis/crl.pem
-  rm -f /tmp/crl.pem.new
-'
+  sudo install -o root -g caddy -m 0640 /dev/stdin /etc/aegis/.crl.pem.new &&
+  sudo mv -f /etc/aegis/.crl.pem.new /etc/aegis/crl.pem
+' < ./crl-update/crl.pem
 ```
 Within `reload_interval` (default `5s`), `caddy-aegis` detects the new CRL, verifies its signature against `ca.pem` and monotonic `crlNumber`, swaps the revocation map atomically, and begins returning `403 Forbidden` even on active HTTP/2 connections.
 

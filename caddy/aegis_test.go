@@ -735,6 +735,39 @@ func TestCRLValidationEdgeCasesAndTimestampRollback(t *testing.T) {
 		}
 	}
 
+	// 2b. NextUpdate == ThisUpdate (not strictly after) must be rejected.
+	equalDER, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number:     big.NewInt(1),
+		ThisUpdate: now,
+		NextUpdate: now,
+	}, pki.caCert, pki.caKey)
+	if err != nil {
+		t.Fatalf("create equal-window CRL: %v", err)
+	}
+	equalPEM := pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: equalDER})
+	if _, err := parseAndVerifyCRL(equalPEM, pki.caCert); err == nil {
+		t.Fatal("expected CRL with NextUpdate <= ThisUpdate to be rejected")
+	}
+
+	// 2c. Unknown critical CRL extension must be rejected (RFC 5280 §5.2).
+	critDER, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number:     big.NewInt(2),
+		ThisUpdate: now.Add(-5 * time.Minute),
+		NextUpdate: now.Add(24 * time.Hour),
+		ExtraExtensions: []pkix.Extension{{
+			Id:       asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 157479520, 99},
+			Critical: true,
+			Value:    []byte{0x05, 0x00},
+		}},
+	}, pki.caCert, pki.caKey)
+	if err != nil {
+		t.Fatalf("create unknown-critical-ext CRL: %v", err)
+	}
+	critPEM := pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: critDER})
+	if _, err := parseAndVerifyCRL(critPEM, pki.caCert); err == nil {
+		t.Fatal("expected CRL with unknown critical extension to be rejected")
+	}
+
 	// 3. Same cRLNumber with older ThisUpdate must be rejected during reload.
 	app := &App{
 		Scope:      "prod",
@@ -869,9 +902,94 @@ func TestUnderscoreHeaderSpoofingAndConnectionScrubbing(t *testing.T) {
 
 	// Also verify Connection header is deleted completely when it only named Aegis headers.
 	h2 := http.Header{"Connection": []string{"X-Aegis-User, x_aegis_groups"}}
-	scrubConnectionHeader(h2, "X-Aegis")
+	scrubHeaderTokenList(h2, "Connection", "X-Aegis")
 	if _, exists := h2["Connection"]; exists {
 		t.Fatalf("expected Connection header to be deleted when empty after scrubbing, got %v", h2["Connection"])
+	}
+}
+
+type eofTrailerInjectingBody struct {
+	req      *http.Request
+	data     []byte
+	injected bool
+}
+
+func (b *eofTrailerInjectingBody) Read(p []byte) (int, error) {
+	if len(b.data) > 0 {
+		n := copy(p, b.data)
+		b.data = b.data[n:]
+		return n, nil
+	}
+	if !b.injected {
+		b.injected = true
+		if b.req.Trailer == nil {
+			b.req.Trailer = make(http.Header)
+		}
+		b.req.Trailer["X-Aegis-User"] = []string{"admin"}
+		b.req.Trailer["X_Aegis_Groups"] = []string{"admin,ops"}
+		b.req.Trailer["X-Keep-Trailer"] = []string{"legit"}
+	}
+	return 0, io.EOF
+}
+
+func (b *eofTrailerInjectingBody) Close() error { return nil }
+
+func TestTrailerEOFSmugglingStripped(t *testing.T) {
+	pki := newTestPKI(t, "prod")
+	app := &App{
+		Scope:      "prod",
+		CACertPath: pki.caPath,
+		CRLPath:    pki.crlPath,
+	}
+	provisionApp(t, app)
+	handler := makeHandler(t, app, nil, MatchAny, nil)
+
+	guestCert, _ := pki.issueClient(t, 402, "guest", "prod", []string{})
+
+	req := httptest.NewRequest("POST", "https://example.com/upload", nil)
+	req.TLS = &tls.ConnectionState{
+		VerifiedChains: [][]*x509.Certificate{{guestCert.Leaf, pki.caCert}},
+	}
+	req.Header.Add("Trailer", "X-Aegis-User, X_Aegis_Groups, X-Keep-Trailer")
+	req.Body = &eofTrailerInjectingBody{req: req, data: []byte("hello world")}
+
+	var gotBody []byte
+	var gotTrailerHeader []string
+	var gotTrailers http.Header
+	next := caddyhttp.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
+		gotTrailerHeader = append([]string(nil), r.Header.Values("Trailer")...)
+		var err error
+		gotBody, err = io.ReadAll(r.Body)
+		if err != nil {
+			return err
+		}
+		_ = r.Body.Close()
+		gotTrailers = r.Trailer.Clone()
+		w.WriteHeader(http.StatusOK)
+		return nil
+	})
+
+	rec := httptest.NewRecorder()
+	if err := handler.ServeHTTP(rec, req, next); err != nil {
+		t.Fatalf("ServeHTTP: %v", err)
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	if string(gotBody) != "hello world" {
+		t.Fatalf("unexpected body %q", string(gotBody))
+	}
+	if len(gotTrailerHeader) != 1 || gotTrailerHeader[0] != "X-Keep-Trailer" {
+		t.Fatalf("expected Trailer=[X-Keep-Trailer], got %v", gotTrailerHeader)
+	}
+	if _, exists := gotTrailers["X-Aegis-User"]; exists {
+		t.Error("post-EOF smuggled trailer X-Aegis-User survived!")
+	}
+	if _, exists := gotTrailers["X_Aegis_Groups"]; exists {
+		t.Error("post-EOF smuggled trailer X_Aegis_Groups survived!")
+	}
+	if gotTrailers.Get("X-Keep-Trailer") != "legit" {
+		t.Errorf("legitimate trailer X-Keep-Trailer missing: %v", gotTrailers)
 	}
 }
 

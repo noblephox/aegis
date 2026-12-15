@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -429,6 +430,14 @@ func parseAndVerifyCRL(raw []byte, caCert *x509.Certificate) (*crlSnapshot, erro
 	if crl.NextUpdate.IsZero() {
 		return nil, errors.New("CRL is missing required nextUpdate timestamp")
 	}
+	if !crl.NextUpdate.After(crl.ThisUpdate) {
+		return nil, errors.New("CRL nextUpdate must be after thisUpdate")
+	}
+	for _, ext := range crl.Extensions {
+		if ext.Critical && !isKnownCRLExtension(ext.Id) {
+			return nil, fmt.Errorf("CRL contains unsupported critical extension %s", ext.Id.String())
+		}
+	}
 
 	revoked := make(map[string]revokedInfo, len(crl.RevokedCertificateEntries))
 	for _, entry := range crl.RevokedCertificateEntries {
@@ -443,6 +452,16 @@ func parseAndVerifyCRL(raw []byte, caCert *x509.Certificate) (*crlSnapshot, erro
 		nextUpdate: crl.NextUpdate,
 		revoked:    revoked,
 	}, nil
+}
+
+var (
+	oidCRLNumber         = asn1.ObjectIdentifier{2, 5, 29, 20}
+	oidAuthorityKeyID    = asn1.ObjectIdentifier{2, 5, 29, 35}
+	oidIssuingDistPoint  = asn1.ObjectIdentifier{2, 5, 29, 28}
+)
+
+func isKnownCRLExtension(oid asn1.ObjectIdentifier) bool {
+	return oid.Equal(oidCRLNumber) || oid.Equal(oidAuthorityKeyID) || oid.Equal(oidIssuingDistPoint)
 }
 
 // parseGlobalCaddyfile parses the global Caddyfile option:

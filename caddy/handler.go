@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/x509"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -111,12 +112,22 @@ func (h *Handler) Validate() error {
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp.Handler) error {
 	prefix := h.app.HeaderPrefix
 	// Step 1: Unconditionally strip any client-supplied Aegis headers (including `_`/`-`
-	// normalization variants), trailers, and hop-by-hop `Connection` tokens targeting them.
+	// normalization variants), trailers, and hop-by-hop `Connection` / `Trailer` tokens.
+	// Also wrap `r.Body` so post-body HTTP/1.1 chunked and HTTP/2 trailers merged into
+	// `r.Trailer` at `io.EOF` cannot smuggle `X-Aegis-*` values upstream.
 	stripIdentityHeaders(r.Header, prefix)
 	if r.Trailer != nil {
 		stripIdentityHeaders(r.Trailer, prefix)
 	}
-	scrubConnectionHeader(r.Header, prefix)
+	scrubHeaderTokenList(r.Header, "Connection", prefix)
+	scrubHeaderTokenList(r.Header, "Trailer", prefix)
+	if r.Body != nil {
+		r.Body = &trailerStrippingBody{
+			ReadCloser: r.Body,
+			req:        r,
+			prefix:     prefix,
+		}
+	}
 
 	// Step 2: Require a TLS-verified peer client certificate.
 	if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
@@ -294,13 +305,12 @@ func stripIdentityHeaders(h http.Header, prefix string) {
 	}
 }
 
-// scrubConnectionHeader removes any client-supplied `Connection` hop-by-hop tokens
-// naming Aegis identity headers (case-insensitively with `_`/`-` normalized), so
-// downstream `reverse_proxy` cannot be tricked into stripping verified `X-Aegis-*` headers.
-func scrubConnectionHeader(h http.Header, prefix string) {
+// scrubHeaderTokenList removes any comma-separated tokens naming Aegis identity headers
+// (case-insensitively with `_`/`-` normalized) from `targetHeader` (e.g. `Connection` or `Trailer`).
+func scrubHeaderTokenList(h http.Header, targetHeader, prefix string) {
 	lowerPrefixDash := strings.ToLower(prefix) + "-"
 	for k, vals := range h {
-		if !strings.EqualFold(k, "Connection") {
+		if !strings.EqualFold(k, targetHeader) {
 			continue
 		}
 		keptLines := make([]string, 0, len(vals))
@@ -324,6 +334,31 @@ func scrubConnectionHeader(h http.Header, prefix string) {
 			h[k] = keptLines
 		}
 	}
+}
+
+// trailerStrippingBody wraps an HTTP request body to strip Aegis identity keys from
+// `r.Trailer` as soon as `net/http` merges trailing headers upon `io.EOF` (HTTP/1.1
+// chunked trailers and HTTP/2 trailing HEADERS frames).
+type trailerStrippingBody struct {
+	io.ReadCloser
+	req    *http.Request
+	prefix string
+}
+
+func (b *trailerStrippingBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err == io.EOF && b.req.Trailer != nil {
+		stripIdentityHeaders(b.req.Trailer, b.prefix)
+	}
+	return n, err
+}
+
+func (b *trailerStrippingBody) Close() error {
+	err := b.ReadCloser.Close()
+	if b.req.Trailer != nil {
+		stripIdentityHeaders(b.req.Trailer, b.prefix)
+	}
+	return err
 }
 
 func (h *Handler) groupsAuthorized(certGroups []string) bool {
