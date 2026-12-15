@@ -211,7 +211,26 @@ On every HTTP request hitting an `aegis` handler, the middleware executes in str
 
 ---
 
-## 5. Prebuilt Caddy Binary & GitHub Releases
+## 5. Server TLS Certs vs. Aegis Client Verification Files
+
+Caddy handles **server-side HTTPS certificates** completely normally using whatever you prefer (default automatic Let's Encrypt/ZeroSSL ACME, Cloudflare DNS-01 plugin, custom cert/key, etc.). Aegis does **not** touch or replace Caddy's server TLS provisioning.
+
+Aegis only adds **client-side verification** (`client_auth` + `aegis` middleware) using two **public** files exported from `aegis export`:
+
+| Server Path | Owner | Mode | Contents |
+|---|---|---|---|
+| `/etc/aegis/` | `root:caddy` | `0750` | Directory holding Aegis public trust material for this scope. |
+| `/etc/aegis/ca.pem` | `root:caddy` | `0640` | Scope Root CA **public** certificate (never the private key). |
+| `/etc/aegis/crl.pem` | `root:caddy` | `0640` | Signed X.509 v2 CRL (hot-reloaded by `caddy-aegis` without restart). |
+| `/etc/caddy/aegis.caddy` | `root:caddy` | `0644` | Optional reusable `(aegis)` Caddyfile snippet. |
+| `/etc/caddy/Caddyfile` | `root:caddy` | `0640` | Caddy configuration (use `0640` if it references DNS tokens/env). |
+| `/var/lib/caddy/` | `caddy:caddy` | `0700` | Caddy's own ACME server cert storage (managed by Caddy itself). |
+
+> **Why `root:caddy` `0640` on `/etc/aegis/*`?** The `caddy` service needs read-only access to verify client certificates and reload CRLs, while keeping files non-writable by the `caddy` process itself. Even if the Caddy process were compromised, it cannot tamper with `ca.pem` or `crl.pem`.
+
+---
+
+## 6. Prebuilt Caddy Binary & GitHub Releases
 
 The `caddy/` Go module compiles into a standard, drop-in `caddy` binary using `xcaddy`:
 
@@ -221,12 +240,12 @@ xcaddy build v2.x.y \
   --output dist/caddy
 ```
 
-Published on every GitHub Release (`vX.Y.Z`):
-- `caddy-aegis_vX.Y.Z_linux_amd64.tar.gz`
-- `caddy-aegis_vX.Y.Z_linux_arm64.tar.gz`
-- `caddy-aegis_vX.Y.Z_darwin_amd64.tar.gz`
-- `caddy-aegis_vX.Y.Z_darwin_arm64.tar.gz`
-- `aegis_vX.Y.Z_<os>_<arch>.tar.gz` (Rust CLI binaries)
+Published on every GitHub Release (`vX.Y.Z`) using **version-less asset filenames** so GitHub's `/releases/latest/download/<asset>` URLs stay permanently stable:
+- `caddy-aegis-linux-amd64.tar.gz`
+- `caddy-aegis-linux-arm64.tar.gz`
+- `caddy-aegis-darwin-amd64.tar.gz`
+- `caddy-aegis-darwin-arm64.tar.gz`
+- `aegis-linux-amd64.tar.gz` / `aegis-linux-arm64.tar.gz` / `aegis-darwin-amd64.tar.gz` / `aegis-darwin-arm64.tar.gz`
 - `SHA256SUMS`
 
 Running `caddy list-modules | grep aegis` on any release binary confirms:

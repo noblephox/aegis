@@ -71,8 +71,12 @@ grafana.example.com {
 
 ## Roadmap
 
-1. **Phase 1 — Design & Specs** *(current)*: Architecture, crypto/storage format, CLI spec, Caddy module spec, and deployment guide.
-2. **Phase 2 — Interactive Mock CLI**: Polished terminal UX prototype of `aegis` for hands-on workflow testing.
+1. **Phase 1 — Design & Specs** *(done)*: Architecture, crypto/storage format, CLI spec, Caddy module spec, and deployment guide.
+2. **Phase 2 — Interactive Mock CLI** *(current)*: Polished terminal UX prototype of `aegis` in `cli/` for hands-on workflow testing.
 3. **Phase 3 — Rust CA Backend & CLI**: Full cryptographic vault, X.509/CRL/PKCS#12 engine, and integration test suite.
 4. **Phase 4 — Caddy Module & Releases**: `caddy-aegis` Go module, `xcaddy` release pipeline, and mTLS end-to-end tests.
 5. **Phase 5 — Production Deployment**: Live server rollout with real browser & CLI mTLS verification.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

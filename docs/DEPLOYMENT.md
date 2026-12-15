@@ -1,58 +1,100 @@
 # Packaging & Deployment Guide
 
-This document describes how `aegis` and `caddy-aegis` are built, published to GitHub Releases, installed on a Linux host, and operated in production.
+This document describes the GitHub Releases pipeline for `aegis` and `caddy-aegis`, stable download URLs, server filesystem layout & permissions, systemd setup, and day-to-day operations.
 
 ---
 
-## 1. GitHub Releases Pipeline
+## 1. GitHub Releases Pipeline & Download URLs
 
-Tagged releases (`git tag v0.1.0 && git push origin v0.1.0`) trigger `.github/workflows/release.yml`, which builds and attaches:
+### Why Unified `vX.Y.Z` Releases with Version-less Asset Names
+On GitHub, `https://github.com/noblephox/aegis/releases/latest/download/<asset>` always redirects to `<asset>` in the most recent non-prerelease GitHub Release.
+To guarantee **both** `caddy-aegis` and `aegis` binaries are always downloadable from evergreen `latest` URLs (as well as version-pinned URLs):
 
-1. **Custom `caddy` binaries** (built via `xcaddy` pinning a specific Caddy v2 release + `./caddy` module):
-   - `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`
-2. **`aegis` CLI binaries** (Rust `--release`, stripped):
-   - `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`
-3. **`SHA256SUMS`** covering every archive.
+- Pushing a tag `vX.Y.Z` (e.g., `v0.1.0`) triggers `.github/workflows/release.yml` (using `GITHUB_TOKEN` with `contents: write`).
+- One workflow builds **both** components in parallel matrix jobs and attaches all archives + `SHA256SUMS` to the same GitHub Release:
+  - **Custom Caddy binary** (via `xcaddy` pinning a specific Caddy v2 version + `./caddy`):
+    - `caddy-aegis-linux-amd64.tar.gz`
+    - `caddy-aegis-linux-arm64.tar.gz`
+    - `caddy-aegis-darwin-amd64.tar.gz`
+    - `caddy-aegis-darwin-arm64.tar.gz`
+  - **Rust `aegis` CLI binary** (`cargo build --release`, stripped):
+    - `aegis-linux-amd64.tar.gz`
+    - `aegis-linux-arm64.tar.gz`
+    - `aegis-darwin-amd64.tar.gz`
+    - `aegis-darwin-arm64.tar.gz`
+  - **`SHA256SUMS`** covering all 8 tarballs.
+
+### Direct Download URLs
+
+| Artifact | Evergreen Latest URL | Version-Pinned URL |
+|---|---|---|
+| `caddy-aegis` binary | `https://github.com/noblephox/aegis/releases/latest/download/caddy-aegis-<os>-<arch>.tar.gz` | `https://github.com/noblephox/aegis/releases/download/vX.Y.Z/caddy-aegis-<os>-<arch>.tar.gz` |
+| `aegis` CLI binary | `https://github.com/noblephox/aegis/releases/latest/download/aegis-<os>-<arch>.tar.gz` | `https://github.com/noblephox/aegis/releases/download/vX.Y.Z/aegis-<os>-<arch>.tar.gz` |
+| Checksums | `https://github.com/noblephox/aegis/releases/latest/download/SHA256SUMS` | `https://github.com/noblephox/aegis/releases/download/vX.Y.Z/SHA256SUMS` |
+| Install script (Caddy) | `https://raw.githubusercontent.com/noblephox/aegis/main/scripts/install-caddy.sh` | `https://raw.githubusercontent.com/noblephox/aegis/vX.Y.Z/scripts/install-caddy.sh` |
+| Install script (Aegis CLI) | `https://raw.githubusercontent.com/noblephox/aegis/main/scripts/install-aegis.sh` | `https://raw.githubusercontent.com/noblephox/aegis/vX.Y.Z/scripts/install-aegis.sh` |
+
+*(Binaries are served via GitHub Releases CDN — not `raw.githubusercontent.com`, which is for source files like the lightweight installer scripts.)*
 
 ---
 
 ## 2. Installing `caddy-aegis` on a Linux Server
 
-### Direct Download from GitHub Releases
+### Option A: One-Line Installer (verifies SHA-256)
+```sh
+curl -fsSL https://raw.githubusercontent.com/noblephox/aegis/main/scripts/install-caddy.sh | sudo sh
+```
 
+### Option B: Direct Download from GitHub Releases
 ```sh
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
-VERSION=latest   # or e.g. v0.1.0
+ASSET="caddy-aegis-linux-${ARCH}.tar.gz"
+BASE="https://github.com/noblephox/aegis/releases/latest/download"
 
-curl -fsSL "https://github.com/noblephox/aegis/releases/${VERSION}/download/caddy-aegis_linux_${ARCH}.tar.gz" \
-  -o /tmp/caddy-aegis.tar.gz
+curl -fsSL "${BASE}/${ASSET}" -o "/tmp/${ASSET}"
+curl -fsSL "${BASE}/SHA256SUMS" -o /tmp/SHA256SUMS
+(cd /tmp && grep " ${ASSET}\$" SHA256SUMS | sha256sum -c -)
 
-tar -xzf /tmp/caddy-aegis.tar.gz -C /tmp
-sudo install -m 0755 /tmp/caddy /usr/local/bin/caddy
-rm -f /tmp/caddy-aegis.tar.gz /tmp/caddy
+tar -xzf "/tmp/${ASSET}" -C /tmp
+sudo install -o root -g root -m 0755 /tmp/caddy /usr/local/bin/caddy
+rm -f "/tmp/${ASSET}" /tmp/SHA256SUMS /tmp/caddy
 
 # Verify module registration
 caddy version
 caddy list-modules | grep aegis
 ```
 
-*(Phase 4 will also include a checksum-verifying `scripts/install-caddy.sh` helper hosted in the repository.)*
+---
 
-### Capabilities & Systemd Service
+## 3. Server Filesystem Layout & Permissions
 
-Create a dedicated non-root user and directories:
+Caddy handles **server-side HTTPS certificates** normally (default ACME Let's Encrypt/ZeroSSL, Cloudflare DNS-01, etc.). Aegis files live separately under `/etc/aegis/` and contain **only public verification material** (`ca.pem` and signed `crl.pem`).
+
+| Path | Owner | Permissions | Purpose |
+|---|---|---|---|
+| `/usr/local/bin/caddy` | `root:root` | `0755` | Custom `caddy-aegis` binary. |
+| `/etc/aegis/` | `root:caddy` | `0750` | Scope verification directory (readable by `caddy`, writable only by `root`). |
+| `/etc/aegis/ca.pem` | `root:caddy` | `0640` | Scope Root CA **public** cert exported by `aegis export`. Never a private key. |
+| `/etc/aegis/crl.pem` | `root:caddy` | `0640` | Signed X.509 v2 CRL exported by `aegis export` / `aegis revoke`. Watched & hot-reloaded by Caddy. |
+| `/etc/caddy/` | `root:caddy` | `0750` | Caddy configuration directory. |
+| `/etc/caddy/Caddyfile` | `root:caddy` | `0640` | Main Caddyfile (keep `0640` if using ACME/DNS tokens or env refs). |
+| `/etc/caddy/aegis.caddy` | `root:caddy` | `0644` | Optional `(aegis)` reusable snippet from `aegis export --caddy-snippet`. |
+| `/var/lib/caddy/` | `caddy:caddy` | `0700` | Caddy's own runtime state & ACME server TLS certs/keys (managed automatically by Caddy). |
+
+> **Security note:** Keeping `/etc/aegis/*` owned by `root:caddy` with mode `0640` ensures the unprivileged `caddy` daemon can read `ca.pem` and hot-reload `crl.pem`, while preventing a compromised `caddy` process from modifying its own trust root or erasing revocations.
+
+### Creating the User, Directories & Systemd Unit
 
 ```sh
 sudo groupadd --system caddy
 sudo useradd --system --gid caddy --create-home --home-dir /var/lib/caddy \
   --shell /usr/sbin/nologin caddy
+sudo chmod 0700 /var/lib/caddy
 
-sudo mkdir -p /etc/caddy /etc/aegis
-sudo chown root:caddy /etc/aegis
-sudo chmod 0750 /etc/aegis
+sudo install -d -o root -g caddy -m 0750 /etc/caddy /etc/aegis
 ```
 
-Standard hardened systemd unit (`/etc/systemd/system/caddy.service`):
+Hardened systemd unit (`/etc/systemd/system/caddy.service`):
 
 ```ini
 [Unit]
@@ -78,21 +120,16 @@ WantedBy=multi-user.target
 
 ---
 
-## 3. Provisioning a Scope onto Caddy
+## 4. Provisioning a Scope onto Caddy (`scp` + `ssh`)
 
-### Step 1: Initialize Scope Locally (Operator Workstation)
+### Step 1: Initialize Scope & Export Bundle Locally
 
 ```sh
 aegis scope init <scope>
 aegis export --scope <scope> -o ./aegis-bundle --caddy-snippet
 ```
 
-This creates:
-- `./aegis-bundle/ca.pem` (public Scope Root CA certificate)
-- `./aegis-bundle/crl.pem` (signed X.509 v2 CRL)
-- `./aegis-bundle/aegis.caddy` (ready-to-import Caddy snippet)
-
-### Step 2: Upload Public Bundle to the Server
+### Step 2: Copy Public Bundle to the Server with Exact Permissions
 
 ```sh
 scp ./aegis-bundle/ca.pem ./aegis-bundle/crl.pem ./aegis-bundle/aegis.caddy <user>@<host>:/tmp/
@@ -104,7 +141,7 @@ ssh <user>@<host> '
 '
 ```
 
-> **Important:** Only `ca.pem` and `crl.pem` ever touch the server. `<scope>.aegis` and the Root CA private key stay exclusively on the operator's workstation.
+> **Never copy `<scope>.aegis` or any CA private key to the server.**
 
 ### Step 3: Configure `/etc/caddy/Caddyfile`
 
@@ -120,13 +157,13 @@ ssh <user>@<host> '
 
 import /etc/caddy/aegis.caddy
 
-# Example 1: any valid user in this scope
+# Any valid user in this scope (no groups indicated = all groups allowed)
 whoami.example.com {
     import aegis
     respond "Hello {http.aegis.user} (groups: {http.aegis.groups})" 200
 }
 
-# Example 2: restricted to `admin` or `ops`
+# Restricted to `admin` or `ops`
 admin.example.com {
     import aegis admin ops
     reverse_proxy 127.0.0.1:8080
@@ -141,22 +178,23 @@ sudo systemctl enable --now caddy
 
 ---
 
-## 4. Operational Runbook
+## 5. Operational Runbook
 
 ### Issuing a New User Certificate
 ```sh
 aegis new --scope <scope> --username alice --groups admin,ops -o ./alice-cert
 ```
+
 Verify from CLI with `curl`:
 ```sh
-# Should succeed (200)
+# Succeeds (200)
 curl --cert ./alice-cert/alice.crt --key ./alice-cert/alice.key https://admin.example.com
 
-# Without client cert: TLS handshake rejected (require_and_verify) or 401 (verify_if_given)
+# Without client cert: rejected at TLS handshake (require_and_verify) or 401 (verify_if_given)
 curl https://admin.example.com
 ```
 
-### Revoking a Certificate & Updating CRL Without Restarting Caddy
+### Revoking a Certificate & Hot-Reloading CRL (Zero Downtime)
 ```sh
 # 1. Revoke locally and export updated crl.pem
 aegis revoke --scope <scope> <serial> --reason key-compromise -o ./crl-update
@@ -164,12 +202,12 @@ aegis revoke --scope <scope> <serial> --reason key-compromise -o ./crl-update
 # 2. Atomically replace /etc/aegis/crl.pem on the server
 scp ./crl-update/crl.pem <user>@<host>:/tmp/crl.pem.new
 ssh <user>@<host> '
-  sudo chown root:caddy /tmp/crl.pem.new
-  sudo chmod 0640 /tmp/crl.pem.new
-  sudo mv -f /tmp/crl.pem.new /etc/aegis/crl.pem
+  sudo install -o root -g caddy -m 0640 /tmp/crl.pem.new /etc/aegis/crl.pem.new
+  sudo mv -f /etc/aegis/crl.pem.new /etc/aegis/crl.pem
+  rm -f /tmp/crl.pem.new
 '
 ```
-Within `reload_interval` (default `5s`), `caddy-aegis` detects the new CRL, verifies its CA signature and monotonic `crlNumber`, swaps the revocation map atomically, and begins returning `403 Forbidden` even on existing HTTP/2 connections.
+Within `reload_interval` (default `5s`), `caddy-aegis` detects the new CRL, verifies its signature against `ca.pem` and monotonic `crlNumber`, swaps the revocation map atomically, and begins returning `403 Forbidden` even on active HTTP/2 connections.
 
 ### Backing Up Scopes
-Back up `$AEGIS_HOME/scopes/*.aegis` anywhere safe (encrypted cloud storage, offline drive). Because each `.aegis` file is already AEAD-encrypted with Argon2id + XChaCha20-Poly1305, backups do not leak CA keys or user records as long as scope passphrases remain strong and stored separately (e.g., in a password manager).
+Back up `$AEGIS_HOME/scopes/*.aegis` anywhere safe. Every `.aegis` file is already AEAD-encrypted with Argon2id + XChaCha20-Poly1305; keep scope passphrases stored separately (e.g., in a password manager).
