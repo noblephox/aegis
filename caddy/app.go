@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"os"
 	"sync"
@@ -25,6 +26,7 @@ const (
 	defaultReloadInterval = 5 * time.Second
 	minReloadInterval     = 250 * time.Millisecond
 	defaultHeaderPrefix   = "X-Aegis"
+	maxPEMFileBytes       = 16 << 20 // 16 MiB safety cap for ca.pem and crl.pem
 )
 
 func init() {
@@ -64,6 +66,7 @@ type appRuntime struct {
 	crlState     atomic.Pointer[crlSnapshot]
 	reloadMu     sync.Mutex
 	lastCRLHash  [32]byte
+	lastCRLInfo  os.FileInfo
 	lastCRLMod   time.Time
 	lastCRLSize  int64
 	lastStaleLog atomic.Int64 // unix seconds for rate-limiting stale CRL warnings
@@ -103,6 +106,9 @@ func (a *App) Provision(ctx caddy.Context) error {
 	if a.CACertPath == "" {
 		return errors.New("aegis: ca_cert is required")
 	}
+	if a.CRLEnforceExpiry && a.CRLPath == "" {
+		return errors.New("aegis: crl_enforce_expiry requires crl to be configured")
+	}
 	if a.HeaderPrefix == "" {
 		a.HeaderPrefix = defaultHeaderPrefix
 	}
@@ -116,10 +122,19 @@ func (a *App) Provision(ctx caddy.Context) error {
 		return fmt.Errorf("aegis: reload_interval must be at least %s", minReloadInterval)
 	}
 
-	caCert, err := loadCACertFile(a.CACertPath)
+	caCert, err := loadCACertFile(a.CACertPath, a.CRLPath != "")
 	if err != nil {
 		return fmt.Errorf("aegis: loading ca_cert %q: %w", a.CACertPath, err)
 	}
+	now := time.Now()
+	if now.Before(caCert.NotBefore) || now.After(caCert.NotAfter) {
+		a.logger.Warn("aegis scope Root CA certificate is outside its validity window",
+			zap.String("scope", a.Scope),
+			zap.Time("not_before", caCert.NotBefore),
+			zap.Time("not_after", caCert.NotAfter),
+		)
+	}
+
 	pool := x509.NewCertPool()
 	pool.AddCert(caCert)
 	a.caCert = caCert
@@ -129,6 +144,10 @@ func (a *App) Provision(ctx caddy.Context) error {
 		if err := a.loadCRLInitial(); err != nil {
 			return fmt.Errorf("aegis: loading crl %q: %w", a.CRLPath, err)
 		}
+	} else {
+		a.logger.Warn("aegis configured without crl; certificate revocations will not be enforced",
+			zap.String("scope", a.Scope),
+		)
 	}
 
 	return nil
@@ -184,7 +203,7 @@ func (a *App) CheckRevoked(serial *big.Int, now time.Time) CRLCheckResult {
 	}
 
 	res := CRLCheckResult{}
-	if !snap.nextUpdate.IsZero() && now.After(snap.nextUpdate) {
+	if now.After(snap.nextUpdate) {
 		if a.CRLEnforceExpiry {
 			res.CRLExpired = true
 			return res
@@ -211,11 +230,7 @@ func (a *App) CheckRevoked(serial *big.Int, now time.Time) CRLCheckResult {
 }
 
 func (a *App) loadCRLInitial() error {
-	info, err := os.Stat(a.CRLPath)
-	if err != nil {
-		return err
-	}
-	data, err := os.ReadFile(a.CRLPath)
+	info, data, err := readFileLimited(a.CRLPath, maxPEMFileBytes)
 	if err != nil {
 		return err
 	}
@@ -225,11 +240,12 @@ func (a *App) loadCRLInitial() error {
 	}
 	a.rt.crlState.Store(snap)
 	a.rt.lastCRLHash = sha256.Sum256(data)
+	a.rt.lastCRLInfo = info
 	a.rt.lastCRLMod = info.ModTime()
 	a.rt.lastCRLSize = info.Size()
 	a.logger.Info("loaded aegis CRL",
 		zap.String("scope", a.Scope),
-		zap.String("crl_number", formatBigInt(snap.number)),
+		zap.String("crl_number", snap.number.String()),
 		zap.Int("revoked_count", len(snap.revoked)),
 		zap.Time("next_update", snap.nextUpdate),
 	)
@@ -265,7 +281,17 @@ func (a *App) tryReloadCRL() {
 		return
 	}
 
-	data, err := os.ReadFile(a.CRLPath)
+	// Fast path: skip reading if same inode, mtime, and size.
+	// Atomic rename (`mv`) changes the inode, so `os.SameFile` detects replacements
+	// even if mtime and size coincide on coarse-granularity filesystems.
+	if a.rt.lastCRLInfo != nil &&
+		os.SameFile(a.rt.lastCRLInfo, info) &&
+		info.ModTime().Equal(a.rt.lastCRLMod) &&
+		info.Size() == a.rt.lastCRLSize {
+		return
+	}
+
+	info, data, err := readFileLimited(a.CRLPath, maxPEMFileBytes)
 	if err != nil {
 		a.logger.Error("failed to read aegis CRL; keeping previous CRL",
 			zap.String("scope", a.Scope),
@@ -276,10 +302,8 @@ func (a *App) tryReloadCRL() {
 	}
 
 	hash := sha256.Sum256(data)
-	if hash == a.rt.lastCRLHash && info.ModTime().Equal(a.rt.lastCRLMod) && info.Size() == a.rt.lastCRLSize {
-		return
-	}
 	if hash == a.rt.lastCRLHash {
+		a.rt.lastCRLInfo = info
 		a.rt.lastCRLMod = info.ModTime()
 		a.rt.lastCRLSize = info.Size()
 		return
@@ -295,8 +319,9 @@ func (a *App) tryReloadCRL() {
 		return
 	}
 
-	if prev := a.rt.crlState.Load(); prev != nil && prev.number != nil && snap.number != nil {
-		if snap.number.Cmp(prev.number) < 0 {
+	if prev := a.rt.crlState.Load(); prev != nil {
+		cmp := snap.number.Cmp(prev.number)
+		if cmp < 0 {
 			a.logger.Error("rejected aegis CRL rollback (older cRLNumber); keeping previous CRL",
 				zap.String("scope", a.Scope),
 				zap.String("current_crl_number", prev.number.String()),
@@ -304,22 +329,56 @@ func (a *App) tryReloadCRL() {
 			)
 			return
 		}
+		if cmp == 0 && snap.thisUpdate.Before(prev.thisUpdate) {
+			a.logger.Error("rejected aegis CRL timestamp rollback (older thisUpdate for same cRLNumber); keeping previous CRL",
+				zap.String("scope", a.Scope),
+				zap.String("crl_number", snap.number.String()),
+				zap.Time("current_this_update", prev.thisUpdate),
+				zap.Time("candidate_this_update", snap.thisUpdate),
+			)
+			return
+		}
 	}
 
 	a.rt.crlState.Store(snap)
 	a.rt.lastCRLHash = hash
+	a.rt.lastCRLInfo = info
 	a.rt.lastCRLMod = info.ModTime()
 	a.rt.lastCRLSize = info.Size()
 	a.logger.Info("reloaded aegis CRL",
 		zap.String("scope", a.Scope),
-		zap.String("crl_number", formatBigInt(snap.number)),
+		zap.String("crl_number", snap.number.String()),
 		zap.Int("revoked_count", len(snap.revoked)),
 		zap.Time("next_update", snap.nextUpdate),
 	)
 }
 
-func loadCACertFile(path string) (*x509.Certificate, error) {
-	raw, err := os.ReadFile(path)
+func readFileLimited(path string, maxBytes int64) (os.FileInfo, []byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	if info.Size() > maxBytes {
+		return nil, nil, fmt.Errorf("file %q exceeds maximum allowed size (%d bytes)", path, maxBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, nil, fmt.Errorf("file %q exceeds maximum allowed size (%d bytes)", path, maxBytes)
+	}
+	return info, data, nil
+}
+
+func loadCACertFile(path string, requireCRLSign bool) (*x509.Certificate, error) {
+	_, raw, err := readFileLimited(path, maxPEMFileBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -336,6 +395,12 @@ func loadCACertFile(path string) (*x509.Certificate, error) {
 	}
 	if !cert.IsCA {
 		return nil, errors.New("certificate in ca_cert does not have BasicConstraints CA:TRUE")
+	}
+	if cert.KeyUsage&x509.KeyUsageCertSign == 0 {
+		return nil, errors.New("certificate in ca_cert lacks KeyUsage keyCertSign")
+	}
+	if requireCRLSign && cert.KeyUsage&x509.KeyUsageCRLSign == 0 {
+		return nil, errors.New("certificate in ca_cert lacks KeyUsage cRLSign (required when crl is configured)")
 	}
 	return cert, nil
 }
@@ -358,6 +423,13 @@ func parseAndVerifyCRL(raw []byte, caCert *x509.Certificate) (*crlSnapshot, erro
 	if err := crl.CheckSignatureFrom(caCert); err != nil {
 		return nil, fmt.Errorf("CRL signature verification failed: %w", err)
 	}
+	if crl.Number == nil || crl.Number.Sign() <= 0 {
+		return nil, errors.New("CRL is missing required positive cRLNumber extension")
+	}
+	if crl.NextUpdate.IsZero() {
+		return nil, errors.New("CRL is missing required nextUpdate timestamp")
+	}
+
 	revoked := make(map[string]revokedInfo, len(crl.RevokedCertificateEntries))
 	for _, entry := range crl.RevokedCertificateEntries {
 		revoked[CanonicalSerialKey(entry.SerialNumber)] = revokedInfo{
@@ -365,23 +437,12 @@ func parseAndVerifyCRL(raw []byte, caCert *x509.Certificate) (*crlSnapshot, erro
 			reasonCode: entry.ReasonCode,
 		}
 	}
-	var numCopy *big.Int
-	if crl.Number != nil {
-		numCopy = new(big.Int).Set(crl.Number)
-	}
 	return &crlSnapshot{
-		number:     numCopy,
+		number:     new(big.Int).Set(crl.Number),
 		thisUpdate: crl.ThisUpdate,
 		nextUpdate: crl.NextUpdate,
 		revoked:    revoked,
 	}, nil
-}
-
-func formatBigInt(n *big.Int) string {
-	if n == nil {
-		return "(none)"
-	}
-	return n.String()
 }
 
 // parseGlobalCaddyfile parses the global Caddyfile option:

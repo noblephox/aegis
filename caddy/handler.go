@@ -63,7 +63,7 @@ func (h *Handler) Provision(ctx caddy.Context) error {
 		h.nowFunc = time.Now
 	}
 
-	rawApp, err := ctx.App("aegis")
+	rawApp, err := ctx.AppIfConfigured("aegis")
 	if err != nil {
 		return fmt.Errorf("aegis handler: global `aegis` block is required: %w", err)
 	}
@@ -90,11 +90,10 @@ func (h *Handler) Provision(ctx caddy.Context) error {
 
 	h.userSet = make(map[string]struct{}, len(h.Users))
 	for _, u := range h.Users {
-		trimmed := strings.TrimSpace(u)
-		if trimmed == "" {
-			return fmt.Errorf("aegis handler: empty username in users list")
+		if err := ValidateUsername(u); err != nil {
+			return fmt.Errorf("aegis handler: invalid username %q: %w", u, err)
 		}
-		h.userSet[trimmed] = struct{}{}
+		h.userSet[u] = struct{}{}
 	}
 
 	return nil
@@ -111,11 +110,11 @@ func (h *Handler) Validate() error {
 // ServeHTTP implements caddyhttp.MiddlewareHandler.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp.Handler) error {
 	prefix := h.app.HeaderPrefix
-	// Step 1: Unconditionally strip any client-supplied Aegis headers to prevent spoofing.
-	r.Header.Del(prefix + "-User")
-	r.Header.Del(prefix + "-Groups")
-	r.Header.Del(prefix + "-Scope")
-	r.Header.Del(prefix + "-Serial")
+	// Step 1: Unconditionally strip any client-supplied Aegis headers & trailers to prevent spoofing.
+	stripIdentityHeaders(r.Header, prefix)
+	if r.Trailer != nil {
+		stripIdentityHeaders(r.Trailer, prefix)
+	}
 
 	// Step 2: Require a TLS-verified peer client certificate.
 	if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
@@ -279,6 +278,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyht
 	return next.ServeHTTP(w, r)
 }
 
+func stripIdentityHeaders(h http.Header, prefix string) {
+	h.Del(prefix + "-User")
+	h.Del(prefix + "-Groups")
+	h.Del(prefix + "-Scope")
+	h.Del(prefix + "-Serial")
+}
+
 func (h *Handler) groupsAuthorized(certGroups []string) bool {
 	if h.Match == MatchAll {
 		certSet := make(map[string]struct{}, len(certGroups))
@@ -310,6 +316,25 @@ func writeDenied(w http.ResponseWriter, status int, msg string) error {
 	return nil
 }
 
+func parseGroupTokens(d *caddyfile.Dispenser, args []string) ([]string, error) {
+	out := make([]string, 0, len(args))
+	for _, arg := range args {
+		if arg == "" {
+			return nil, d.Err("aegis: empty group token is not allowed")
+		}
+		for _, part := range strings.Split(arg, ",") {
+			if part == "" {
+				return nil, d.Errf("aegis: empty group segment in %q is not allowed", arg)
+			}
+			if err := ValidateGroupName(part); err != nil {
+				return nil, d.Errf("aegis: invalid group %q: %v", part, err)
+			}
+			out = append(out, part)
+		}
+	}
+	return out, nil
+}
+
 // UnmarshalCaddyfile implements caddyfile.Unmarshaler.
 //
 // Syntax:
@@ -322,13 +347,13 @@ func writeDenied(w http.ResponseWriter, status int, msg string) error {
 func (h *Handler) UnmarshalCaddyfile(d *caddyfile.Dispenser) error {
 	for d.Next() {
 		// Inline positional arguments are allowed group names (supports `{args[:]}` from snippets).
-		for _, arg := range d.RemainingArgs() {
-			for _, part := range strings.Split(arg, ",") {
-				p := strings.TrimSpace(part)
-				if p != "" {
-					h.Groups = append(h.Groups, p)
-				}
+		// When `import aegis` passes zero args, RemainingArgs() is empty -> all groups allowed.
+		if args := d.RemainingArgs(); len(args) > 0 {
+			parsed, err := parseGroupTokens(d, args)
+			if err != nil {
+				return err
 			}
+			h.Groups = append(h.Groups, parsed...)
 		}
 
 		for nesting := d.Nesting(); d.NextBlock(nesting); {
@@ -338,14 +363,11 @@ func (h *Handler) UnmarshalCaddyfile(d *caddyfile.Dispenser) error {
 				if len(args) == 0 {
 					return d.ArgErr()
 				}
-				for _, arg := range args {
-					for _, part := range strings.Split(arg, ",") {
-						p := strings.TrimSpace(part)
-						if p != "" {
-							h.Groups = append(h.Groups, p)
-						}
-					}
+				parsed, err := parseGroupTokens(d, args)
+				if err != nil {
+					return err
 				}
+				h.Groups = append(h.Groups, parsed...)
 			case "match":
 				if !d.NextArg() {
 					return d.ArgErr()
@@ -359,7 +381,12 @@ func (h *Handler) UnmarshalCaddyfile(d *caddyfile.Dispenser) error {
 				if len(args) == 0 {
 					return d.ArgErr()
 				}
-				h.Users = append(h.Users, args...)
+				for _, u := range args {
+					if err := ValidateUsername(u); err != nil {
+						return d.Errf("aegis: invalid username %q: %v", u, err)
+					}
+					h.Users = append(h.Users, u)
+				}
 			default:
 				return d.Errf("unrecognized aegis subdirective %q", d.Val())
 			}

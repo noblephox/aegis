@@ -39,7 +39,7 @@ func (TrustPool) CaddyModule() caddy.ModuleInfo {
 
 // Provision implements caddy.Provisioner.
 func (tp *TrustPool) Provision(ctx caddy.Context) error {
-	rawApp, err := ctx.App("aegis")
+	rawApp, err := ctx.AppIfConfigured("aegis")
 	if err != nil {
 		return fmt.Errorf("tls.ca_pool.source.aegis: global `aegis` block is required: %w", err)
 	}

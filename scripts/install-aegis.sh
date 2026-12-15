@@ -10,6 +10,22 @@ REPO="noblephox/aegis"
 VERSION="${VERSION:-latest}"
 INSTALL_DIR="${INSTALL_DIR:-$HOME/.local/bin}"
 
+case "$VERSION" in
+  latest) ;;
+  v[0-9]*)
+    case "$VERSION" in
+      *[!0-9A-Za-z._-]*)
+        echo "error: invalid VERSION format: $VERSION" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  *)
+    echo "error: VERSION must be 'latest' or a tag like 'v0.1.0' (got: $VERSION)" >&2
+    exit 1
+    ;;
+esac
+
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
 case "$os" in
   linux|darwin) ;;
@@ -31,16 +47,20 @@ else
 fi
 
 TMP_DIR=$(mktemp -d)
-trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
+STAGED=""
+cleanup() {
+  rm -rf "$TMP_DIR"
+  if [ -n "$STAGED" ] && [ -e "$STAGED" ]; then
+    rm -f "$STAGED"
+  fi
+}
+trap cleanup EXIT INT TERM
 
 echo "Downloading ${ASSET} (${VERSION})..."
 curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
 curl -fsSL "${BASE_URL}/SHA256SUMS" -o "${TMP_DIR}/SHA256SUMS"
 
-expected=$(grep "  ${ASSET}\$" "${TMP_DIR}/SHA256SUMS" | awk '{print $1}' || true)
-if [ -z "$expected" ]; then
-  expected=$(grep " ${ASSET}\$" "${TMP_DIR}/SHA256SUMS" | awk '{print $1}' || true)
-fi
+expected=$(awk -v asset="$ASSET" '$2 == asset { print $1; exit }' "${TMP_DIR}/SHA256SUMS")
 if [ -z "$expected" ]; then
   echo "error: checksum for ${ASSET} not found in SHA256SUMS" >&2
   exit 1
@@ -65,7 +85,10 @@ echo "SHA-256 verified (${actual})."
 
 tar -xzf "${TMP_DIR}/${ASSET}" -C "${TMP_DIR}"
 mkdir -p "${INSTALL_DIR}"
-install -m 0755 "${TMP_DIR}/aegis" "${INSTALL_DIR}/aegis"
+STAGED="${INSTALL_DIR}/.aegis.new.$$"
+install -m 0755 "${TMP_DIR}/aegis" "${STAGED}"
+mv -f "${STAGED}" "${INSTALL_DIR}/aegis"
+STAGED=""
 
 echo "Installed aegis to ${INSTALL_DIR}/aegis"
 "${INSTALL_DIR}/aegis" --version

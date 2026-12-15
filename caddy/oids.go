@@ -25,17 +25,22 @@ type CertClaims struct {
 	SerialHex string
 }
 
-// ExtractClaims strictly parses `aegisScope`, `aegisGroups`, and `Subject.CommonName`
-// from an X.509 client certificate. It rejects missing extensions, duplicate OIDs,
-// malformed ASN.1 encodings, trailing bytes, and empty usernames.
+// ExtractClaims strictly parses `aegisScope`, `aegisGroups`, `Subject.CommonName`,
+// and `SerialNumber` from an X.509 client certificate. It rejects missing extensions,
+// duplicate OIDs, duplicate group claims, malformed ASN.1 encodings, trailing bytes,
+// non-positive serials, and invalid usernames.
 func ExtractClaims(cert *x509.Certificate) (*CertClaims, error) {
 	if cert == nil {
 		return nil, errors.New("nil certificate")
 	}
 
-	username := strings.TrimSpace(cert.Subject.CommonName)
-	if username == "" {
-		return nil, errors.New("certificate lacks non-empty Subject CommonName")
+	if cert.SerialNumber == nil || cert.SerialNumber.Sign() <= 0 {
+		return nil, errors.New("certificate has missing or non-positive serial number")
+	}
+
+	username := cert.Subject.CommonName
+	if err := ValidateUsername(username); err != nil {
+		return nil, fmt.Errorf("invalid certificate Subject CommonName: %w", err)
 	}
 
 	var (
@@ -119,6 +124,7 @@ func decodeStrictUTF8Sequence(der []byte) ([]string, error) {
 	}
 
 	groups := make([]string, 0)
+	seen := make(map[string]struct{})
 	cur := seq.Bytes
 	for len(cur) > 0 {
 		var elem asn1.RawValue
@@ -137,6 +143,10 @@ func decodeStrictUTF8Sequence(der []byte) ([]string, error) {
 		if err := ValidateGroupName(g); err != nil {
 			return nil, fmt.Errorf("invalid group claim %q: %w", g, err)
 		}
+		if _, dup := seen[g]; dup {
+			return nil, fmt.Errorf("duplicate group claim %q in aegisGroups", g)
+		}
+		seen[g] = struct{}{}
 		groups = append(groups, g)
 	}
 	return groups, nil
@@ -184,6 +194,23 @@ func ValidateScopeName(scope string) error {
 	return nil
 }
 
+// ValidateUsername matches Rust CLI rule: `^[a-zA-Z0-9][a-zA-Z0-9._@-]{0,127}$`.
+func ValidateUsername(username string) error {
+	if len(username) == 0 || len(username) > 128 {
+		return fmt.Errorf("username must be 1..128 characters, got %d", len(username))
+	}
+	if !isASCIIAlnum(username[0]) {
+		return fmt.Errorf("username %q must start with an ASCII letter or digit", username)
+	}
+	for i := 0; i < len(username); i++ {
+		c := username[i]
+		if !isASCIIAlnum(c) && c != '.' && c != '_' && c != '@' && c != '-' {
+			return fmt.Errorf("username %q contains invalid character %q", username, c)
+		}
+	}
+	return nil
+}
+
 // ValidateGroupName matches Rust CLI rule: `^[a-z0-9][a-z0-9._-]{0,63}$`.
 func ValidateGroupName(group string) error {
 	if len(group) == 0 || len(group) > 64 {
@@ -201,16 +228,20 @@ func ValidateGroupName(group string) error {
 	return nil
 }
 
-// ValidateHeaderPrefix validates that an HTTP header prefix contains only safe RFC 9110 tchar tokens.
+// ValidateHeaderPrefix restricts header_prefix to `[A-Za-z0-9-]` with alphanumeric
+// start and end. Underscores are rejected to prevent CGI/WSGI/PHP/nginx header
+// normalization collisions (e.g. `X_Aegis-User` vs `X-Aegis-User`).
 func ValidateHeaderPrefix(prefix string) error {
-	if prefix == "" || len(prefix) > 64 {
+	if len(prefix) == 0 || len(prefix) > 64 {
 		return fmt.Errorf("header_prefix must be 1..64 characters")
+	}
+	if !isASCIIAlnum(prefix[0]) || !isASCIIAlnum(prefix[len(prefix)-1]) {
+		return fmt.Errorf("header_prefix %q must start and end with an ASCII letter or digit", prefix)
 	}
 	for i := 0; i < len(prefix); i++ {
 		c := prefix[i]
-		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
-		if !ok {
-			return fmt.Errorf("header_prefix %q contains invalid character %q", prefix, c)
+		if !isASCIIAlnum(c) && c != '-' {
+			return fmt.Errorf("header_prefix %q contains invalid character %q (only A-Z, a-z, 0-9, '-' allowed)", prefix, c)
 		}
 	}
 	return nil
@@ -218,4 +249,8 @@ func ValidateHeaderPrefix(prefix string) error {
 
 func isLowerAlnum(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+}
+
+func isASCIIAlnum(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
 }

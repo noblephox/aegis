@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+env:
+  CADDY_VERSION: v2.11.9
+  XCADDY_VERSION: v0.4.7
+
 jobs:
   rust-cli:
     name: Rust CLI (test & clippy)
@@ -49,8 +53,8 @@ jobs:
           go test -race -v ./...
       - name: Verify xcaddy build & module registration
         run: |
-          go install github.com/caddyserver/xcaddy/cmd/xcaddy@latest
-          CGO_ENABLED=0 xcaddy build v2.11.9 \
+          go install "github.com/caddyserver/xcaddy/cmd/xcaddy@${XCADDY_VERSION}"
+          CGO_ENABLED=0 xcaddy build "${CADDY_VERSION}" \
             --with github.com/noblephox/aegis/caddy=./caddy \
             --output /tmp/caddy-aegis
           /tmp/caddy-aegis list-modules | grep -q '^aegis$'

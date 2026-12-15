@@ -574,10 +574,222 @@ func TestCRLEnforceExpiry(t *testing.T) {
 }
 
 func TestHandlerCaddyfileErrors(t *testing.T) {
-	var h Handler
-	d := caddyfile.NewTestDispenser(`aegis { unknown_option foo }`)
-	if err := h.UnmarshalCaddyfile(d); err == nil {
-		t.Fatal("expected error for unknown handler subdirective")
+	badInputs := []string{
+		`aegis { unknown_option foo }`,
+		`aegis ","`,
+		`aegis ""`,
+		`aegis admin,`,
+		`aegis ,admin`,
+		`aegis { groups , }`,
+		`aegis { groups "" }`,
+		`aegis { groups }`,
+		`aegis { users "bad user" }`,
+	}
+	for _, in := range badInputs {
+		var h Handler
+		d := caddyfile.NewTestDispenser(in)
+		if err := h.UnmarshalCaddyfile(d); err == nil {
+			t.Errorf("expected Caddyfile parse error for %q, got nil", in)
+		}
+	}
+}
+
+func TestFullCaddyProvisionContext(t *testing.T) {
+	pki := newTestPKI(t, "prod")
+
+	// 1. Valid full Caddyfile with global `aegis`, `(aegis_tls)`, `(aegis)`, and `import aegis ...`.
+	validCaddyfile := `{
+		admin off
+		auto_https off
+		aegis {
+			scope prod
+			ca_cert ` + pki.caPath + `
+			crl ` + pki.crlPath + `
+			reload_interval 2s
+		}
+	}
+
+	(aegis_tls) {
+		tls {
+			client_auth {
+				mode require_and_verify
+				trust_pool aegis
+			}
+		}
+	}
+
+	(aegis) {
+		import aegis_tls
+		aegis {args[:]}
+	}
+
+	:18443 {
+		import aegis
+		respond "ok" 200
+	}
+
+	:18444 {
+		import aegis admin ops
+		respond "ok" 200
+	}
+	`
+
+	adapter := caddyconfig.GetAdapter("caddyfile")
+	cfgJSON, _, err := adapter.Adapt([]byte(validCaddyfile), nil)
+	if err != nil {
+		t.Fatalf("adapt valid Caddyfile: %v", err)
+	}
+	var cfg caddy.Config
+	if err := json.Unmarshal(cfgJSON, &cfg); err != nil {
+		t.Fatalf("unmarshal caddy.Config: %v", err)
+	}
+	ctx, err := caddy.ProvisionContext(&cfg)
+	if err != nil {
+		t.Fatalf("ProvisionContext failed on valid config: %v", err)
+	}
+
+	// Exercise TrustPool methods directly via the provisioned context.
+	var tp TrustPool
+	if err := tp.Provision(ctx); err != nil {
+		t.Fatalf("TrustPool.Provision: %v", err)
+	}
+	if tp.CertPool() == nil || len(tp.Certificates()) != 1 {
+		t.Fatalf("TrustPool missing CA pool/certificates")
+	}
+
+	// 2. Missing global `aegis` block must fail cleanly via AppIfConfigured (ErrNotConfigured).
+	missingGlobal := `{
+		admin off
+		auto_https off
+	}
+	:18445 {
+		aegis admin
+		respond "ok" 200
+	}
+	`
+	cfgJSON2, _, err := adapter.Adapt([]byte(missingGlobal), nil)
+	if err != nil {
+		t.Fatalf("adapt missing-global Caddyfile: %v", err)
+	}
+	var cfg2 caddy.Config
+	_ = json.Unmarshal(cfgJSON2, &cfg2)
+	if _, err := caddy.ProvisionContext(&cfg2); err == nil {
+		t.Fatal("expected ProvisionContext to fail when global `aegis` block is omitted")
+	} else if !strings.Contains(err.Error(), "not configured") {
+		t.Fatalf("expected 'not configured' error for omitted global aegis block, got: %v", err)
+	}
+
+	// 3. `crl_enforce_expiry true` without `crl` must fail Provision.
+	enforceNoCRL := `{
+		admin off
+		auto_https off
+		aegis {
+			scope prod
+			ca_cert ` + pki.caPath + `
+			crl_enforce_expiry true
+		}
+	}
+	:18446 {
+		aegis
+		respond "ok" 200
+	}
+	`
+	cfgJSON3, _, err := adapter.Adapt([]byte(enforceNoCRL), nil)
+	if err != nil {
+		t.Fatalf("adapt enforce-no-crl Caddyfile: %v", err)
+	}
+	var cfg3 caddy.Config
+	_ = json.Unmarshal(cfgJSON3, &cfg3)
+	if _, err := caddy.ProvisionContext(&cfg3); err == nil {
+		t.Fatal("expected ProvisionContext to fail when crl_enforce_expiry=true without crl")
+	}
+}
+
+func TestCRLValidationEdgeCasesAndTimestampRollback(t *testing.T) {
+	pki := newTestPKI(t, "prod")
+	now := time.Now().UTC()
+
+	// 1. Non-positive cRLNumber (0) must be rejected.
+	zeroNumDER, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number:     big.NewInt(0),
+		ThisUpdate: now.Add(-5 * time.Minute),
+		NextUpdate: now.Add(24 * time.Hour),
+	}, pki.caCert, pki.caKey)
+	if err != nil {
+		t.Fatalf("create zero-number CRL: %v", err)
+	}
+	zeroNumPEM := pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: zeroNumDER})
+	if _, err := parseAndVerifyCRL(zeroNumPEM, pki.caCert); err == nil {
+		t.Fatal("expected CRL with cRLNumber=0 to be rejected")
+	}
+
+	// 2. Missing NextUpdate (zero time) must be rejected.
+	noNextDER, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number:     big.NewInt(1),
+		ThisUpdate: now.Add(-5 * time.Minute),
+	}, pki.caCert, pki.caKey)
+	if err == nil {
+		noNextPEM := pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: noNextDER})
+		if _, err := parseAndVerifyCRL(noNextPEM, pki.caCert); err == nil {
+			t.Fatal("expected CRL without NextUpdate to be rejected")
+		}
+	}
+
+	// 3. Same cRLNumber with older ThisUpdate must be rejected during reload.
+	app := &App{
+		Scope:      "prod",
+		CACertPath: pki.caPath,
+		CRLPath:    pki.crlPath,
+	}
+	provisionApp(t, app)
+	prevNext := app.rt.crlState.Load().nextUpdate
+
+	olderDER, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number:     big.NewInt(1), // same cRLNumber as initial
+		ThisUpdate: now.Add(-2 * time.Hour),
+		NextUpdate: now.Add(-1 * time.Hour), // stale nextUpdate!
+	}, pki.caCert, pki.caKey)
+	if err != nil {
+		t.Fatalf("create older same-number CRL: %v", err)
+	}
+	olderPEM := pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: olderDER})
+	tmp := pki.crlPath + ".tmp"
+	_ = os.WriteFile(tmp, olderPEM, 0o600)
+	_ = os.Rename(tmp, pki.crlPath)
+	app.tryReloadCRL()
+
+	if !app.rt.crlState.Load().nextUpdate.Equal(prevNext) {
+		t.Fatal("same-cRLNumber CRL with older ThisUpdate was accepted!")
+	}
+}
+
+func TestClaimsAndHeaderPrefixValidation(t *testing.T) {
+	if err := ValidateHeaderPrefix("X-Aegis"); err != nil {
+		t.Fatalf("valid header prefix rejected: %v", err)
+	}
+	for _, bad := range []string{"X_Aegis", "-X-Aegis", "X-Aegis-", "", "X Aegis"} {
+		if err := ValidateHeaderPrefix(bad); err == nil {
+			t.Errorf("expected invalid header_prefix %q to be rejected", bad)
+		}
+	}
+
+	for _, bad := range []string{"", " alice", "alice\nbob", "-alice", "alice bob"} {
+		if err := ValidateUsername(bad); err == nil {
+			t.Errorf("expected invalid username %q to be rejected", bad)
+		}
+	}
+
+	pki := newTestPKI(t, "prod")
+	// Duplicate group claim in aegisGroups must be rejected.
+	_, dupCert := pki.issueClient(t, 301, "alice", "prod", []string{"admin", "admin"})
+	if _, err := ExtractClaims(dupCert); err == nil {
+		t.Fatal("expected duplicate group claim in aegisGroups to be rejected")
+	}
+
+	// Bad username in Subject.CN must be rejected.
+	_, badUserCert := pki.issueClient(t, 302, " alice", "prod", []string{"admin"})
+	if _, err := ExtractClaims(badUserCert); err == nil {
+		t.Fatal("expected whitespace-prefixed username in CN to be rejected")
 	}
 }
 
