@@ -25,14 +25,9 @@ impl Ui {
         }
         println!();
         if self.color {
-            println!(
-                "  {} {}  {}",
-                "✓".green().bold(),
-                title.bold(),
-                "[mock]".dimmed()
-            );
+            println!("  {} {}", "✓".green().bold(), title.bold());
         } else {
-            println!("  [OK] {title}  [mock]");
+            println!("  [OK] {title}");
         }
         println!();
     }
@@ -44,18 +39,13 @@ impl Ui {
         println!();
         match (self.color, subtitle) {
             (true, Some(sub)) => {
-                println!(
-                    "  {}  {}  {}",
-                    title.cyan().bold(),
-                    sub.dimmed(),
-                    "[mock]".dimmed()
-                );
+                println!("  {}  {}", title.cyan().bold(), sub.dimmed());
             }
             (true, None) => {
-                println!("  {}  {}", title.cyan().bold(), "[mock]".dimmed());
+                println!("  {}", title.cyan().bold());
             }
-            (false, Some(sub)) => println!("  {title}  {sub}  [mock]"),
-            (false, None) => println!("  {title}  [mock]"),
+            (false, Some(sub)) => println!("  {title}  {sub}"),
+            (false, None) => println!("  {title}"),
         }
         println!();
     }

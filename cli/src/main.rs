@@ -1,9 +1,11 @@
 mod cli;
+mod crypto;
 mod error;
-mod mock_store;
 mod passphrase;
+mod pki;
 mod ui;
 mod validate;
+mod vault;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,20 +14,22 @@ use std::process;
 use chrono::Utc;
 use clap::Parser;
 use owo_colors::OwoColorize;
+use zeroize::Zeroizing;
 
 use crate::cli::{
     BundleFormat, Cli, Command, ExportArgs, InspectArgs, ListArgs, NewArgs, RevokeArgs,
     ScopeCommand, StatusFilter, VerifyArgs,
 };
 use crate::error::{AegisError, Result};
-use crate::mock_store::{
-    check_output_conflicts, default_aegis_home, resolve_serial, write_file_mode, MockStore,
-    RevocationRecord, OID_AEGIS_GROUPS, OID_AEGIS_SCOPE,
-};
 use crate::passphrase::{generate_p12_passphrase, prompt_hidden, prompt_line, PassphraseSource};
+use crate::pki::{OID_AEGIS_GROUPS_STR, OID_AEGIS_SCOPE_STR};
 use crate::ui::Ui;
 use crate::validate::{
     normalize_groups, validate_group, validate_scope, validate_serial_query, validate_username,
+};
+use crate::vault::{
+    check_output_conflicts, default_aegis_home, resolve_serial, write_file_mode, RevocationRecord,
+    VaultStore,
 };
 
 fn main() {
@@ -43,7 +47,7 @@ fn run(cli: Cli, ui: &Ui) -> Result<()> {
         Some(path) => path,
         None => default_aegis_home()?,
     };
-    let store = MockStore::new(&home);
+    let store = VaultStore::new(&home);
     let pass_src = PassphraseSource::from_args(cli.passphrase_file, cli.passphrase_fd)?;
 
     match cli.command {
@@ -72,7 +76,7 @@ fn run(cli: Cli, ui: &Ui) -> Result<()> {
 }
 
 fn cmd_scope_init(
-    store: &MockStore,
+    store: &VaultStore,
     pass_src: &PassphraseSource,
     ui: &Ui,
     scope: &str,
@@ -81,6 +85,11 @@ fn cmd_scope_init(
     crl_days: u32,
 ) -> Result<()> {
     validate_scope(scope)?;
+    if ca_days == 0 || default_ttl == 0 || crl_days == 0 {
+        return Err(AegisError::validation(
+            "--ca-days, --default-ttl, and --crl-days must all be greater than 0",
+        ));
+    }
     if store.scope_path(scope).exists() {
         return Err(
             AegisError::already_exists(format!("scope \"{scope}\" already exists"))
@@ -98,7 +107,6 @@ fn cmd_scope_init(
 
     if ui.json {
         ui.print_json(&serde_json::json!({
-            "mock": true,
             "scope": vault.scope,
             "vault_path": vault_path,
             "ca_subject": vault.ca.subject_cn,
@@ -125,7 +133,10 @@ fn cmd_scope_init(
     ui.kv("Fingerprint", &vault.ca.fingerprint_sha256);
     ui.kv(
         "CA Expires",
-        &format!("{} ({ca_days} days)", vault.ca.not_after.format("%Y-%m-%d %H:%M UTC")),
+        &format!(
+            "{} ({ca_days} days)",
+            vault.ca.not_after.format("%Y-%m-%d %H:%M UTC")
+        ),
     );
     ui.kv("Default TTL", &format!("{default_ttl} days"));
     ui.kv("Vault", &vault_path.display().to_string());
@@ -135,12 +146,11 @@ fn cmd_scope_init(
     Ok(())
 }
 
-fn cmd_scope_list(store: &MockStore, ui: &Ui) -> Result<()> {
+fn cmd_scope_list(store: &VaultStore, ui: &Ui) -> Result<()> {
     let scopes = store.list_scopes()?;
 
     if ui.json {
         ui.print_json(&serde_json::json!({
-            "mock": true,
             "scopes": scopes,
         }));
         return Ok(());
@@ -172,7 +182,7 @@ fn cmd_scope_list(store: &MockStore, ui: &Ui) -> Result<()> {
 }
 
 fn cmd_scope_info(
-    store: &MockStore,
+    store: &VaultStore,
     pass_src: &PassphraseSource,
     ui: &Ui,
     scope: &str,
@@ -190,7 +200,6 @@ fn cmd_scope_info(
 
     if ui.json {
         ui.print_json(&serde_json::json!({
-            "mock": true,
             "scope": vault.scope,
             "created_at": vault.created_at,
             "ca": {
@@ -244,13 +253,16 @@ fn cmd_scope_info(
 }
 
 fn cmd_scope_passwd(
-    store: &MockStore,
+    store: &VaultStore,
     pass_src: &PassphraseSource,
     ui: &Ui,
     scope: &str,
 ) -> Result<()> {
     validate_scope(scope)?;
-    let current = pass_src.read_existing(&format!("Current passphrase for scope \"{scope}\": "))?;
+    let current =
+        pass_src.read_existing(&format!("Current passphrase for scope \"{scope}\": "))?;
+
+    let _lock = store.acquire_lock(scope)?;
     let vault = store.load_scope(scope, &current)?;
 
     let new_pass = PassphraseSource::Interactive.read_new_confirmed(
@@ -258,11 +270,10 @@ fn cmd_scope_passwd(
         "Confirm new passphrase: ",
     )?;
 
-    store.save_scope(scope, &new_pass, &vault)?;
+    store.save_scope_unlocked(scope, &new_pass, &vault)?;
 
     if ui.json {
         ui.print_json(&serde_json::json!({
-            "mock": true,
             "scope": scope,
             "passphrase_updated": true,
         }));
@@ -276,7 +287,7 @@ fn cmd_scope_passwd(
 }
 
 fn cmd_scope_delete(
-    store: &MockStore,
+    store: &VaultStore,
     pass_src: &PassphraseSource,
     ui: &Ui,
     scope: &str,
@@ -302,7 +313,6 @@ fn cmd_scope_delete(
 
     if ui.json {
         ui.print_json(&serde_json::json!({
-            "mock": true,
             "scope": scope,
             "deleted": true,
         }));
@@ -314,7 +324,7 @@ fn cmd_scope_delete(
 }
 
 fn cmd_export(
-    store: &MockStore,
+    store: &VaultStore,
     pass_src: &PassphraseSource,
     ui: &Ui,
     args: ExportArgs,
@@ -336,12 +346,12 @@ fn cmd_export(
     fs::create_dir_all(&args.output)?;
 
     write_file_mode(&ca_path, vault.ca.cert_pem.as_bytes(), 0o644)?;
-    let crl_pem = MockStore::render_crl_pem(&vault);
+    let crl_pem = VaultStore::generate_crl_pem(&vault)?;
     write_file_mode(&crl_path, crl_pem.as_bytes(), 0o644)?;
 
     let mut written_json = vec![ca_path.clone(), crl_path.clone()];
     if args.caddy_snippet {
-        let snippet = MockStore::render_caddy_snippet(&vault.scope, &args.caddy_dir);
+        let snippet = VaultStore::render_caddy_snippet(&vault.scope, &args.caddy_dir);
         write_file_mode(&snippet_path, snippet.as_bytes(), 0o644)?;
         written_json.push(snippet_path.clone());
     }
@@ -350,7 +360,6 @@ fn cmd_export(
 
     if ui.json {
         ui.print_json(&serde_json::json!({
-            "mock": true,
             "scope": vault.scope,
             "crl_number": vault.crl_number,
             "revoked_count": revoked_count,
@@ -392,7 +401,7 @@ fn cmd_export(
 }
 
 fn cmd_new(
-    store: &MockStore,
+    store: &VaultStore,
     pass_src: &PassphraseSource,
     ui: &Ui,
     args: NewArgs,
@@ -408,7 +417,6 @@ fn cmd_new(
 
     let passphrase =
         pass_src.read_existing(&format!("Passphrase for scope \"{}\": ", args.scope))?;
-    let mut vault = store.load_scope(&args.scope, &passphrase)?;
 
     let out_dir = args
         .output
@@ -432,15 +440,15 @@ fn cmd_new(
     }
     check_output_conflicts(&target_paths, args.force)?;
 
-    let p12_pass = if !write_p12 {
+    let p12_pass: Option<Zeroizing<String>> = if !write_p12 {
         None
     } else if args.no_p12_passphrase {
         ui.warn("Creating PKCS#12 bundle with an empty passphrase (--no-p12-passphrase).");
-        Some(String::new())
+        Some(Zeroizing::new(String::new()))
     } else if args.p12_prompt {
         let first = prompt_hidden("PKCS#12 import passphrase: ")?;
         let second = prompt_hidden("Confirm PKCS#12 passphrase: ")?;
-        if first != second {
+        if *first != *second {
             return Err(AegisError::validation("PKCS#12 passphrases do not match"));
         }
         Some(first)
@@ -448,37 +456,40 @@ fn cmd_new(
         Some(generate_p12_passphrase())
     };
 
-    let cert = store.issue_cert(&mut vault, &args.username, groups, args.days, args.note);
-    store.save_scope(&args.scope, &passphrase, &vault)?;
+    let _lock = store.acquire_lock(&args.scope)?;
+    let mut vault = store.load_scope(&args.scope, &passphrase)?;
+
+    let (cert, generated) =
+        store.issue_cert(&mut vault, &args.username, groups, args.days, args.note)?;
+
+    // Build PKCS#12 before mutating the persisted vault so any packaging error leaves vault untouched.
+    let p12_bytes = if let Some(pass) = &p12_pass {
+        let friendly_name = format!("{} (aegis:{})", cert.username, vault.scope);
+        Some(pki::build_pkcs12(
+            &friendly_name,
+            &generated.cert_der,
+            &generated.key_der,
+            &vault.ca.cert_pem,
+            pass,
+        )?)
+    } else {
+        None
+    };
 
     fs::create_dir_all(&out_dir)?;
+    store.save_scope_unlocked(&args.scope, &passphrase, &vault)?;
 
     let mut file_rows: Vec<(String, &'static str)> = Vec::new();
-    if write_p12 {
-        let mock_p12 = format!(
-            "AEGIS-MOCK-PKCS12\nscope={}\nuser={}\nserial={}\ngroups={}\npassphrase_protected={}\n",
-            vault.scope,
-            cert.username,
-            cert.serial_hex,
-            cert.groups.join(","),
-            !p12_pass.as_deref().unwrap_or("").is_empty()
-        );
-        write_file_mode(&p12_path, mock_p12.as_bytes(), 0o600)?;
+    if let Some(bytes) = &p12_bytes {
+        write_file_mode(&p12_path, bytes, 0o600)?;
         file_rows.push((
             format!("{}.p12", cert.username),
             "PKCS#12 bundle (browser / OS keychain, mode 0600)",
         ));
     }
     if write_pem {
-        let mock_key = format!(
-            "-----BEGIN PRIVATE KEY-----\n\
-             # AEGIS MOCK CLIENT PRIVATE KEY (Phase 2 UX prototype — not real key)\n\
-             # User: {} | Scope: {} | Serial: {}\n\
-             -----END PRIVATE KEY-----\n",
-            cert.username, vault.scope, cert.serial_hex
-        );
-        write_file_mode(&crt_path, cert.cert_pem.as_bytes(), 0o600)?;
-        write_file_mode(&key_path, mock_key.as_bytes(), 0o600)?;
+        write_file_mode(&crt_path, generated.cert_pem.as_bytes(), 0o600)?;
+        write_file_mode(&key_path, generated.key_pem.as_bytes(), 0o600)?;
         write_file_mode(&ca_path, vault.ca.cert_pem.as_bytes(), 0o644)?;
         file_rows.push((
             format!("{}.crt", cert.username),
@@ -493,7 +504,6 @@ fn cmd_new(
 
     if ui.json {
         ui.print_json(&serde_json::json!({
-            "mock": true,
             "scope": vault.scope,
             "username": cert.username,
             "groups": cert.groups,
@@ -504,7 +514,7 @@ fn cmd_new(
             "note": cert.note,
             "output_dir": out_dir,
             "files": target_paths,
-            "p12_passphrase": p12_pass,
+            "p12_passphrase": p12_pass.as_deref().map(|s| s.as_str()),
         }));
         return Ok(());
     }
@@ -544,7 +554,7 @@ fn cmd_new(
 }
 
 fn cmd_list(
-    store: &MockStore,
+    store: &VaultStore,
     pass_src: &PassphraseSource,
     ui: &Ui,
     args: ListArgs,
@@ -605,7 +615,6 @@ fn cmd_list(
             })
             .collect();
         ui.print_json(&serde_json::json!({
-            "mock": true,
             "scope": vault.scope,
             "certificates": items,
         }));
@@ -663,7 +672,7 @@ fn cmd_list(
             let groups_cell = (ui.format_groups(&c.groups), groups_plain.len());
 
             let st = c.status(now);
-            let status_vis_len = st.len() + 2; // "● " + status
+            let status_vis_len = st.len() + 2;
             let status_cell = (ui.status_badge(st), status_vis_len);
 
             let issued = c.issued_at.format("%Y-%m-%d").to_string();
@@ -696,29 +705,39 @@ fn cmd_list(
 }
 
 fn cmd_inspect(
-    store: &MockStore,
+    store: &VaultStore,
     pass_src: &PassphraseSource,
     ui: &Ui,
     args: InspectArgs,
 ) -> Result<()> {
     let as_path = Path::new(&args.target);
     if as_path.exists() && as_path.is_file() {
-        let parsed = MockStore::parse_mock_cert_file(as_path)?;
+        let pem = fs::read_to_string(as_path).map_err(|e| {
+            AegisError::not_found(format!(
+                "failed to read certificate file {}: {e}",
+                as_path.display()
+            ))
+        })?;
+        let parsed = pki::parse_cert_pem(&pem)?;
+        let groups_vec = parsed.groups.clone().unwrap_or_default();
+
         if ui.json {
             ui.print_json(&serde_json::json!({
-                "mock": true,
                 "source": "file",
                 "path": as_path,
+                "subject_cn": parsed.subject_cn,
+                "subject_o": parsed.subject_o,
                 "scope": parsed.scope,
-                "username": parsed.username,
                 "groups": parsed.groups,
                 "serial": parsed.serial_hex,
                 "not_before": parsed.not_before,
                 "not_after": parsed.not_after,
                 "fingerprint_sha256": parsed.fingerprint_sha256,
+                "is_ca": parsed.is_ca,
+                "client_auth_eku": parsed.has_client_auth_eku,
                 "oids": {
-                    "aegisScope": OID_AEGIS_SCOPE,
-                    "aegisGroups": OID_AEGIS_GROUPS,
+                    "aegisScope": OID_AEGIS_SCOPE_STR,
+                    "aegisGroups": OID_AEGIS_GROUPS_STR,
                 }
             }));
             return Ok(());
@@ -726,11 +745,24 @@ fn cmd_inspect(
 
         ui.section_header("CERTIFICATE (offline file)", None);
         ui.kv("File", &as_path.display().to_string());
-        ui.kv_accent("Scope", &parsed.scope);
-        ui.kv("Username", &parsed.username);
-        ui.kv("Groups", &ui.format_groups(&parsed.groups));
+        if let Some(scope) = &parsed.scope {
+            ui.kv_accent("Scope", scope);
+        } else {
+            ui.kv("Scope", "(not an Aegis client cert)");
+        }
+        ui.kv(
+            "Subject CN",
+            parsed.subject_cn.as_deref().unwrap_or("(none)"),
+        );
+        if let Some(org) = &parsed.subject_o {
+            ui.kv("Subject O", org);
+        }
+        if parsed.groups.is_some() {
+            ui.kv("Groups", &ui.format_groups(&groups_vec));
+        }
         ui.kv("Serial", &parsed.serial_hex);
         ui.kv("Fingerprint", &parsed.fingerprint_sha256);
+        ui.kv("Is CA", if parsed.is_ca { "yes" } else { "no" });
         ui.kv(
             "Valid From",
             &parsed.not_before.format("%Y-%m-%d %H:%M UTC").to_string(),
@@ -739,7 +771,10 @@ fn cmd_inspect(
             "Valid Until",
             &parsed.not_after.format("%Y-%m-%d %H:%M UTC").to_string(),
         );
-        ui.kv("OIDs", &format!("scope={OID_AEGIS_SCOPE}, groups={OID_AEGIS_GROUPS}"));
+        ui.kv(
+            "OIDs",
+            &format!("scope={OID_AEGIS_SCOPE_STR}, groups={OID_AEGIS_GROUPS_STR}"),
+        );
         println!();
         return Ok(());
     }
@@ -761,7 +796,6 @@ fn cmd_inspect(
 
     if ui.json {
         ui.print_json(&serde_json::json!({
-            "mock": true,
             "source": "vault",
             "scope": vault.scope,
             "status": status,
@@ -800,7 +834,7 @@ fn cmd_inspect(
 }
 
 fn cmd_revoke(
-    store: &MockStore,
+    store: &VaultStore,
     pass_src: &PassphraseSource,
     ui: &Ui,
     args: RevokeArgs,
@@ -808,6 +842,8 @@ fn cmd_revoke(
     validate_scope(&args.scope)?;
     let passphrase =
         pass_src.read_existing(&format!("Passphrase for scope \"{}\": ", args.scope))?;
+
+    let _lock = store.acquire_lock(&args.scope)?;
     let mut vault = store.load_scope(&args.scope, &passphrase)?;
     let now = Utc::now();
 
@@ -862,20 +898,19 @@ fn cmd_revoke(
         }
     }
     vault.crl_number += 1;
-    store.save_scope(&args.scope, &passphrase, &vault)?;
+    store.save_scope_unlocked(&args.scope, &passphrase, &vault)?;
 
     let mut crl_written: Option<PathBuf> = None;
     if let Some(out_dir) = &args.output {
         fs::create_dir_all(out_dir)?;
         let crl_path = out_dir.join("crl.pem");
-        let crl_pem = MockStore::render_crl_pem(&vault);
+        let crl_pem = VaultStore::generate_crl_pem(&vault)?;
         write_file_mode(&crl_path, crl_pem.as_bytes(), 0o644)?;
         crl_written = Some(crl_path);
     }
 
     if ui.json {
         ui.print_json(&serde_json::json!({
-            "mock": true,
             "scope": vault.scope,
             "revoked_serials": target_serials,
             "reason": reason,
@@ -901,7 +936,9 @@ fn cmd_revoke(
             &format!("{}/", path.parent().unwrap_or(Path::new(".")).display()),
             &[("crl.pem", "Updated signed X.509 v2 CRL")],
         );
-        ui.hint("Atomically copy crl.pem to /etc/aegis/crl.pem on your Caddy host (0640 root:caddy).");
+        ui.hint(
+            "Atomically copy crl.pem to /etc/aegis/crl.pem on your Caddy host (0640 root:caddy).",
+        );
     } else {
         ui.hint(&format!(
             "Export updated CRL for Caddy: aegis export --scope {} -o ./bundle --force",
@@ -912,14 +949,20 @@ fn cmd_revoke(
 }
 
 fn cmd_verify(
-    store: &MockStore,
+    store: &VaultStore,
     pass_src: &PassphraseSource,
     ui: &Ui,
     args: VerifyArgs,
 ) -> Result<()> {
     validate_scope(&args.scope)?;
     let required_groups = normalize_groups(&args.require_groups)?;
-    let parsed = MockStore::parse_mock_cert_file(&args.cert)?;
+    let pem = fs::read_to_string(&args.cert).map_err(|e| {
+        AegisError::not_found(format!(
+            "failed to read certificate file {}: {e}",
+            args.cert.display()
+        ))
+    })?;
+    let parsed = pki::parse_cert_pem(&pem)?;
 
     let passphrase =
         pass_src.read_existing(&format!("Passphrase for scope \"{}\": ", args.scope))?;
@@ -927,19 +970,36 @@ fn cmd_verify(
     let now = Utc::now();
 
     let mut failures: Vec<String> = Vec::new();
-    if parsed.ca_fingerprint_sha256 != vault.ca.fingerprint_sha256 {
-        failures.push("INVALID_SIGNATURE: certificate was not signed by this scope's Root CA".into());
+    if !pki::verify_cert_signature(&parsed.raw_cert, &vault.ca.cert_pem)? {
+        failures.push(
+            "INVALID_SIGNATURE: certificate was not signed by this scope's Root CA".into(),
+        );
     }
-    if parsed.scope != vault.scope {
-        failures.push(format!(
-            "WRONG_SCOPE: certificate scope is \"{}\" (expected \"{}\")",
-            parsed.scope, vault.scope
-        ));
+    if parsed.is_ca {
+        failures.push("INVALID_CERT: CA certificate cannot be used as a client certificate".into());
+    }
+    if !parsed.has_client_auth_eku {
+        failures.push("INVALID_EKU: missing id-kp-clientAuth extended key usage".into());
+    }
+    match &parsed.scope {
+        Some(s) if s == &vault.scope => {}
+        Some(other) => failures.push(format!(
+            "WRONG_SCOPE: certificate scope is \"{other}\" (expected \"{}\")",
+            vault.scope
+        )),
+        None => failures.push("MISSING_SCOPE: certificate lacks aegisScope extension".into()),
+    }
+    if parsed.groups.is_none() {
+        failures.push("MISSING_GROUPS: certificate lacks aegisGroups extension".into());
     }
     if now < parsed.not_before || now > parsed.not_after {
         failures.push("EXPIRED: certificate is outside its validity window".into());
     }
-    if let Some(rec) = vault.certs.iter().find(|c| c.serial_hex == parsed.serial_hex) {
+    if let Some(rec) = vault
+        .certs
+        .iter()
+        .find(|c| c.serial_hex == parsed.serial_hex)
+    {
         if let Some(rev) = &rec.revoked {
             failures.push(format!(
                 "REVOKED: revoked at {} (reason: {})",
@@ -948,27 +1008,29 @@ fn cmd_verify(
             ));
         }
     }
+    let cert_groups = parsed.groups.clone().unwrap_or_default();
     if !required_groups.is_empty() {
         let has_match = required_groups
             .iter()
-            .any(|rg| parsed.groups.iter().any(|g| g == rg));
+            .any(|rg| cert_groups.iter().any(|g| g == rg));
         if !has_match {
             failures.push(format!(
                 "UNAUTHORIZED: requires one of [{}], certificate has [{}]",
                 required_groups.join(", "),
-                parsed.groups.join(", ")
+                cert_groups.join(", ")
             ));
         }
     }
 
     let valid = failures.is_empty();
+    let username = parsed.subject_cn.as_deref().unwrap_or("(unknown)");
+
     if ui.json {
         ui.print_json(&serde_json::json!({
-            "mock": true,
             "valid": valid,
             "scope": vault.scope,
-            "username": parsed.username,
-            "groups": parsed.groups,
+            "username": username,
+            "groups": cert_groups,
             "serial": parsed.serial_hex,
             "failures": failures,
         }));
@@ -981,8 +1043,8 @@ fn cmd_verify(
     if valid {
         ui.ok_header("Certificate is VALID");
         ui.kv_accent("Scope", &vault.scope);
-        ui.kv("Username", &parsed.username);
-        ui.kv("Groups", &ui.format_groups(&parsed.groups));
+        ui.kv("Username", username);
+        ui.kv("Groups", &ui.format_groups(&cert_groups));
         ui.kv("Serial", &parsed.serial_hex);
         println!();
         Ok(())

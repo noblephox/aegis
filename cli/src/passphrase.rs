@@ -3,6 +3,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::PathBuf;
 
 use rand::Rng;
+use zeroize::Zeroizing;
 
 use crate::error::{AegisError, Result};
 
@@ -25,7 +26,7 @@ impl PassphraseSource {
         }
     }
 
-    pub fn read_existing(&self, prompt: &str) -> Result<String> {
+    pub fn read_existing(&self, prompt: &str) -> Result<Zeroizing<String>> {
         match self {
             Self::Interactive => prompt_hidden(prompt),
             Self::File(path) => read_first_line_file(path),
@@ -33,7 +34,11 @@ impl PassphraseSource {
         }
     }
 
-    pub fn read_new_confirmed(&self, prompt: &str, confirm_prompt: &str) -> Result<String> {
+    pub fn read_new_confirmed(
+        &self,
+        prompt: &str,
+        confirm_prompt: &str,
+    ) -> Result<Zeroizing<String>> {
         match self {
             Self::Interactive => {
                 let first = prompt_hidden(prompt)?;
@@ -41,7 +46,7 @@ impl PassphraseSource {
                     return Err(AegisError::validation("passphrase cannot be empty"));
                 }
                 let second = prompt_hidden(confirm_prompt)?;
-                if first != second {
+                if *first != *second {
                     return Err(AegisError::validation("passphrases do not match"));
                 }
                 Ok(first)
@@ -64,14 +69,14 @@ impl PassphraseSource {
     }
 }
 
-pub fn prompt_hidden(prompt: &str) -> Result<String> {
+pub fn prompt_hidden(prompt: &str) -> Result<Zeroizing<String>> {
     eprint!("{prompt}");
     io::stderr().flush()?;
     let pass = rpassword::read_password().map_err(|e| {
         AegisError::general(format!("failed to read passphrase from terminal: {e}"))
             .with_hint("Use --passphrase-file or --passphrase-fd in non-interactive environments.")
     })?;
-    Ok(pass)
+    Ok(Zeroizing::new(pass))
 }
 
 pub fn prompt_line(prompt: &str) -> Result<String> {
@@ -82,23 +87,25 @@ pub fn prompt_line(prompt: &str) -> Result<String> {
     Ok(line.trim().to_string())
 }
 
-fn read_first_line_file(path: &PathBuf) -> Result<String> {
-    let contents = fs::read_to_string(path).map_err(|e| {
+fn read_first_line_file(path: &PathBuf) -> Result<Zeroizing<String>> {
+    let contents = Zeroizing::new(fs::read_to_string(path).map_err(|e| {
         AegisError::general(format!(
             "failed to read passphrase file {}: {e}",
             path.display()
         ))
-    })?;
-    Ok(contents
-        .lines()
-        .next()
-        .unwrap_or("")
-        .trim_end_matches(&['\r', '\n'][..])
-        .to_string())
+    })?);
+    Ok(Zeroizing::new(
+        contents
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim_end_matches(&['\r', '\n'][..])
+            .to_string(),
+    ))
 }
 
 #[cfg(unix)]
-fn read_first_line_fd(fd: i32) -> Result<String> {
+fn read_first_line_fd(fd: i32) -> Result<Zeroizing<String>> {
     use std::os::unix::io::FromRawFd;
     if fd < 0 {
         return Err(AegisError::validation(format!(
@@ -106,20 +113,22 @@ fn read_first_line_fd(fd: i32) -> Result<String> {
         )));
     }
     // SAFETY: Caller explicitly provided an open file descriptor via --passphrase-fd.
-    // We wrap with ManuallyDrop if fd is stdin (0) so we don't close stdin prematurely.
+    // We avoid closing stdin (0) so interactive prompts later still work if needed.
     let file = unsafe { fs::File::from_raw_fd(fd) };
     let mut reader = BufReader::new(&file);
-    let mut line = String::new();
+    let mut line = Zeroizing::new(String::new());
     let res = reader.read_line(&mut line);
     if fd == 0 {
         std::mem::forget(file);
     }
     res.map_err(|e| AegisError::general(format!("failed to read passphrase from fd {fd}: {e}")))?;
-    Ok(line.trim_end_matches(&['\r', '\n'][..]).to_string())
+    Ok(Zeroizing::new(
+        line.trim_end_matches(&['\r', '\n'][..]).to_string(),
+    ))
 }
 
 #[cfg(not(unix))]
-fn read_first_line_fd(_fd: i32) -> Result<String> {
+fn read_first_line_fd(_fd: i32) -> Result<Zeroizing<String>> {
     Err(AegisError::general(
         "--passphrase-fd is only supported on Unix platforms",
     ))
@@ -138,13 +147,13 @@ const WORDS: &[&str] = &[
     "wren", "zenith", "zephyr",
 ];
 
-/// Generate a readable, high-entropy one-time PKCS#12 import passphrase (4 words + 2-digit number).
-pub fn generate_p12_passphrase() -> String {
-    let mut rng = rand::thread_rng();
+/// Generate a high-entropy one-time PKCS#12 import passphrase using OS CSPRNG.
+pub fn generate_p12_passphrase() -> Zeroizing<String> {
+    let mut rng = rand::rngs::OsRng;
     let w1 = WORDS[rng.gen_range(0..WORDS.len())];
     let w2 = WORDS[rng.gen_range(0..WORDS.len())];
     let w3 = WORDS[rng.gen_range(0..WORDS.len())];
     let w4 = WORDS[rng.gen_range(0..WORDS.len())];
     let num: u8 = rng.gen_range(10..100);
-    format!("{w1}-{w2}-{w3}-{w4}-{num}")
+    Zeroizing::new(format!("{w1}-{w2}-{w3}-{w4}-{num}"))
 }

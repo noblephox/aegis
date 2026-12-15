@@ -1,26 +1,17 @@
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use zeroize::{Zeroize, Zeroizing};
 
+use crate::crypto::{decrypt_vault, encrypt_vault, VaultEnvelope};
 use crate::error::{AegisError, Result};
+use crate::pki::{self, GeneratedClient, RevokedEntry};
 
-/// Fixed Aegis OIDs from docs/STORAGE_AND_CRYPTO.md §4.5.
-pub const OID_AEGIS_GROUPS: &str = "1.3.6.1.4.1.157479520.1";
-pub const OID_AEGIS_SCOPE: &str = "1.3.6.1.4.1.157479520.2";
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MockVaultEnvelope {
-    pub format: String,
-    pub version: u32,
-    pub mock: bool,
-    pub salt_hex: String,
-    pub passphrase_hash_hex: String,
-    pub payload: VaultPayload,
-}
+pub const VAULT_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VaultPayload {
@@ -31,6 +22,12 @@ pub struct VaultPayload {
     pub ca: CaRecord,
     pub crl_number: u64,
     pub certs: Vec<CertRecord>,
+}
+
+impl Drop for VaultPayload {
+    fn drop(&mut self) {
+        self.ca.key_pem.zeroize();
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,6 +45,7 @@ pub struct CaRecord {
     pub not_after: DateTime<Utc>,
     pub fingerprint_sha256: String,
     pub cert_pem: String,
+    pub key_pem: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -86,23 +84,16 @@ pub struct RevocationRecord {
     pub reason: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ParsedMockCert {
-    pub serial_hex: String,
-    pub scope: String,
-    pub username: String,
-    pub groups: Vec<String>,
-    pub not_before: DateTime<Utc>,
-    pub not_after: DateTime<Utc>,
-    pub fingerprint_sha256: String,
-    pub ca_fingerprint_sha256: String,
+/// Exclusive advisory file lock guard for a scope.
+pub struct ScopeLock {
+    _file: File,
 }
 
-pub struct MockStore {
+pub struct VaultStore {
     scopes_dir: PathBuf,
 }
 
-impl MockStore {
+impl VaultStore {
     pub fn new(home: &Path) -> Self {
         Self {
             scopes_dir: home.join("scopes"),
@@ -113,6 +104,31 @@ impl MockStore {
         self.scopes_dir.join(format!("{scope}.aegis"))
     }
 
+    fn lock_path(&self, scope: &str) -> PathBuf {
+        self.scopes_dir.join(format!(".{scope}.lock"))
+    }
+
+    pub fn acquire_lock(&self, scope: &str) -> Result<ScopeLock> {
+        ensure_dir_0700(self.scopes_dir.parent().unwrap_or(&self.scopes_dir))?;
+        ensure_dir_0700(&self.scopes_dir)?;
+        let path = self.lock_path(scope);
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        }
+        file.lock()
+            .map_err(|e| AegisError::general(format!("failed to lock scope \"{scope}\": {e}")))?;
+        Ok(ScopeLock { _file: file })
+    }
+
+    /// List all scope names on disk without unlocking any vault.
     pub fn list_scopes(&self) -> Result<Vec<String>> {
         if !self.scopes_dir.exists() {
             return Ok(Vec::new());
@@ -123,7 +139,9 @@ impl MockStore {
             let path = entry.path();
             if path.extension().and_then(|s| s.to_str()) == Some("aegis") {
                 if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                    names.push(stem.to_string());
+                    if !stem.starts_with('.') {
+                        names.push(stem.to_string());
+                    }
                 }
             }
         }
@@ -139,52 +157,39 @@ impl MockStore {
         default_ttl: u32,
         crl_days: u32,
     ) -> Result<VaultPayload> {
+        let _lock = self.acquire_lock(scope)?;
         let path = self.scope_path(scope);
         if path.exists() {
             return Err(
                 AegisError::already_exists(format!("scope \"{scope}\" already exists"))
-                    .with_hint("Use `aegis scope info --scope <name>` to inspect it."),
+                    .with_hint(format!("Inspect it with `aegis scope info --scope {scope}`.")),
             );
         }
 
-        ensure_dir_0700(self.scopes_dir.parent().unwrap_or(&self.scopes_dir))?;
-        ensure_dir_0700(&self.scopes_dir)?;
-
-        let now = Utc::now();
-        let serial_hex = random_serial_hex();
-        let fingerprint_sha256 = random_fingerprint();
-        let cert_pem = format!(
-            "-----BEGIN CERTIFICATE-----\n\
-             # AEGIS MOCK ROOT CA (Phase 2 UX prototype — not real X.509)\n\
-             # Subject: CN=Aegis Scope CA - {scope}, O=Aegis\n\
-             # Serial: {serial_hex}\n\
-             # Fingerprint: {fingerprint_sha256}\n\
-             # BasicConstraints: CA:TRUE, pathlen:0\n\
-             -----END CERTIFICATE-----\n"
-        );
-
+        let ca = pki::generate_scope_ca(scope, ca_days)?;
         let payload = VaultPayload {
-            schema_version: 1,
+            schema_version: VAULT_SCHEMA_VERSION,
             scope: scope.to_string(),
-            created_at: now,
+            created_at: Utc::now(),
             defaults: ScopeDefaults {
                 cert_ttl_days: default_ttl,
                 crl_ttl_days: crl_days,
             },
             ca: CaRecord {
                 algorithm: "ecdsa-p256".to_string(),
-                subject_cn: format!("Aegis Scope CA - {scope}"),
-                serial_hex,
-                not_before: now - Duration::minutes(5),
-                not_after: now + Duration::days(i64::from(ca_days)),
-                fingerprint_sha256,
-                cert_pem,
+                subject_cn: ca.subject_cn,
+                serial_hex: ca.serial_hex,
+                not_before: ca.not_before,
+                not_after: ca.not_after,
+                fingerprint_sha256: ca.fingerprint_sha256,
+                cert_pem: ca.cert_pem,
+                key_pem: (*ca.key_pem).clone(),
             },
             crl_number: 1,
             certs: Vec::new(),
         };
 
-        self.save_scope(scope, passphrase, &payload)?;
+        self.save_scope_unlocked(scope, passphrase, &payload)?;
         Ok(payload)
     }
 
@@ -199,51 +204,58 @@ impl MockStore {
         }
 
         let raw = fs::read_to_string(&path)?;
-        let env: MockVaultEnvelope = serde_json::from_str(&raw).map_err(|_| {
+        let env: VaultEnvelope = serde_json::from_str(&raw).map_err(|_| {
             AegisError::auth(format!(
-                "failed to unlock scope \"{scope}\": corrupted vault"
+                "failed to unlock scope \"{scope}\": wrong passphrase or corrupted vault"
             ))
         })?;
 
-        let expected = hash_passphrase(scope, &env.salt_hex, passphrase);
-        if expected != env.passphrase_hash_hex || env.payload.scope != scope {
+        let plaintext = decrypt_vault(scope, passphrase, &env)?;
+        let payload: VaultPayload = serde_json::from_slice(&plaintext).map_err(|_| {
+            AegisError::auth(format!(
+                "failed to unlock scope \"{scope}\": corrupted vault payload"
+            ))
+        })?;
+
+        if payload.scope != scope {
             return Err(AegisError::auth(format!(
-                "failed to unlock scope \"{scope}\": wrong passphrase or corrupted vault"
+                "failed to unlock scope \"{scope}\": scope name mismatch in vault"
             )));
         }
 
-        Ok(env.payload)
+        Ok(payload)
     }
 
-    pub fn save_scope(&self, scope: &str, passphrase: &str, payload: &VaultPayload) -> Result<()> {
+    pub fn save_scope_unlocked(
+        &self,
+        scope: &str,
+        passphrase: &str,
+        payload: &VaultPayload,
+    ) -> Result<()> {
         ensure_dir_0700(self.scopes_dir.parent().unwrap_or(&self.scopes_dir))?;
         ensure_dir_0700(&self.scopes_dir)?;
 
-        let salt_hex = random_hex(16);
-        let passphrase_hash_hex = hash_passphrase(scope, &salt_hex, passphrase);
-
-        let env = MockVaultEnvelope {
-            format: "aegis-mock-vault".to_string(),
-            version: 1,
-            mock: true,
-            salt_hex,
-            passphrase_hash_hex,
-            payload: payload.clone(),
-        };
-
+        let plaintext = Zeroizing::new(
+            serde_json::to_vec(payload)
+                .map_err(|e| AegisError::general(format!("failed to serialize vault: {e}")))?,
+        );
+        let env = encrypt_vault(scope, passphrase, &plaintext)?;
         let bytes = serde_json::to_vec_pretty(&env)
-            .map_err(|e| AegisError::general(format!("failed to serialize vault: {e}")))?;
+            .map_err(|e| AegisError::general(format!("failed to serialize envelope: {e}")))?;
 
         let dest = self.scope_path(scope);
         let tmp = self
             .scopes_dir
-            .join(format!(".{scope}.aegis.tmp.{}", random_hex(6)));
-        write_file_mode(&tmp, &bytes, 0o600)?;
+            .join(format!(".{scope}.aegis.tmp.{}", random_hex(8)));
+
+        write_file_atomic_sync(&tmp, &bytes, 0o600)?;
         fs::rename(&tmp, &dest)?;
+        sync_dir(&self.scopes_dir);
         Ok(())
     }
 
     pub fn delete_scope(&self, scope: &str) -> Result<()> {
+        let _lock = self.acquire_lock(scope)?;
         let path = self.scope_path(scope);
         if !path.exists() {
             return Err(AegisError::not_found(format!(
@@ -251,9 +263,13 @@ impl MockStore {
             )));
         }
         fs::remove_file(&path)?;
+        let _ = fs::remove_file(self.lock_path(scope));
         Ok(())
     }
 
+    /// Issue a real ECDSA P-256 client cert and append ONLY the public cert + metadata
+    /// into `vault.certs`. Returns both the stored `CertRecord` and the transient
+    /// `GeneratedClient` (holding the private key for writing to `-o <output_dir>`).
     pub fn issue_cert(
         &self,
         vault: &mut VaultPayload,
@@ -261,80 +277,58 @@ impl MockStore {
         groups: Vec<String>,
         days: Option<u32>,
         note: Option<String>,
-    ) -> CertRecord {
-        let now = Utc::now();
+    ) -> Result<(CertRecord, GeneratedClient)> {
         let ttl = days.unwrap_or(vault.defaults.cert_ttl_days);
-        let serial_hex = random_serial_hex();
-        let fingerprint_sha256 = random_fingerprint();
+        let mut existing_serials: Vec<String> =
+            vault.certs.iter().map(|c| c.serial_hex.clone()).collect();
+        existing_serials.push(vault.ca.serial_hex.clone());
 
-        let meta = ParsedMockCert {
-            serial_hex: serial_hex.clone(),
-            scope: vault.scope.clone(),
-            username: username.to_string(),
-            groups: groups.clone(),
-            not_before: now - Duration::minutes(5),
-            not_after: now + Duration::days(i64::from(ttl)),
-            fingerprint_sha256: fingerprint_sha256.clone(),
-            ca_fingerprint_sha256: vault.ca.fingerprint_sha256.clone(),
-        };
-        let meta_json = serde_json::to_string(&meta).unwrap_or_default();
-
-        let cert_pem = format!(
-            "-----BEGIN CERTIFICATE-----\n\
-             # AEGIS MOCK CLIENT CERT (Phase 2 UX prototype — not real X.509)\n\
-             # AEGIS-MOCK-META:{meta_json}\n\
-             # Subject: CN={username}, O=aegis:{scope}\n\
-             # OID {OID_AEGIS_SCOPE}: {scope}\n\
-             # OID {OID_AEGIS_GROUPS}: {groups:?}\n\
-             # Serial: {serial_hex}\n\
-             -----END CERTIFICATE-----\n",
-            scope = vault.scope
-        );
+        let generated = pki::issue_client_cert(
+            &vault.ca.cert_pem,
+            &vault.ca.key_pem,
+            &vault.scope,
+            username,
+            &groups,
+            ttl,
+            &existing_serials,
+        )?;
 
         let record = CertRecord {
-            serial_hex,
+            serial_hex: generated.serial_hex.clone(),
             username: username.to_string(),
             groups,
-            issued_at: now,
-            not_before: meta.not_before,
-            not_after: meta.not_after,
-            fingerprint_sha256,
-            cert_pem,
+            issued_at: Utc::now(),
+            not_before: generated.not_before,
+            not_after: generated.not_after,
+            fingerprint_sha256: generated.fingerprint_sha256.clone(),
+            cert_pem: generated.cert_pem.clone(),
             note,
             revoked: None,
         };
         vault.certs.push(record.clone());
-        record
+        Ok((record, generated))
     }
 
-    pub fn render_crl_pem(vault: &VaultPayload) -> String {
-        let now = Utc::now();
-        let next = now + Duration::days(i64::from(vault.defaults.crl_ttl_days));
-        let mut revoked_lines = String::new();
-        for c in &vault.certs {
-            if let Some(rev) = &c.revoked {
-                revoked_lines.push_str(&format!(
-                    "# Revoked: serial={} user={} at={} reason={}\n",
-                    c.serial_hex,
-                    c.username,
-                    rev.revoked_at.to_rfc3339(),
-                    rev.reason
-                ));
-            }
-        }
-        format!(
-            "-----BEGIN X509 CRL-----\n\
-             # AEGIS MOCK CRL v2 (Phase 2 UX prototype — not real X.509)\n\
-             # Issuer: {issuer}\n\
-             # CRL Number: {num}\n\
-             # ThisUpdate: {this}\n\
-             # NextUpdate: {next}\n\
-             {revoked_lines}\
-             -----END X509 CRL-----\n",
-            issuer = vault.ca.subject_cn,
-            num = vault.crl_number,
-            this = now.to_rfc3339(),
-            next = next.to_rfc3339(),
+    /// Generate a freshly signed X.509 v2 CRL (PEM) for `vault`.
+    pub fn generate_crl_pem(vault: &VaultPayload) -> Result<String> {
+        let entries: Vec<RevokedEntry<'_>> = vault
+            .certs
+            .iter()
+            .filter_map(|c| {
+                c.revoked.as_ref().map(|rev| RevokedEntry {
+                    serial_hex: c.serial_hex.as_str(),
+                    revoked_at: rev.revoked_at,
+                    reason: rev.reason.as_str(),
+                })
+            })
+            .collect();
+
+        pki::generate_crl_pem(
+            &vault.ca.cert_pem,
+            &vault.ca.key_pem,
+            vault.crl_number,
+            vault.defaults.crl_ttl_days,
+            &entries,
         )
     }
 
@@ -366,29 +360,6 @@ impl MockStore {
                  aegis {{args[:]}}\n\
              }}\n"
         )
-    }
-
-    pub fn parse_mock_cert_file(path: &Path) -> Result<ParsedMockCert> {
-        let content = fs::read_to_string(path).map_err(|e| {
-            AegisError::not_found(format!(
-                "failed to read certificate file {}: {e}",
-                path.display()
-            ))
-        })?;
-        for line in content.lines() {
-            if let Some(json_str) = line.strip_prefix("# AEGIS-MOCK-META:") {
-                return serde_json::from_str(json_str).map_err(|e| {
-                    AegisError::general(format!(
-                        "failed to parse mock certificate metadata in {}: {e}",
-                        path.display()
-                    ))
-                });
-            }
-        }
-        Err(AegisError::general(format!(
-            "{} is not a valid Aegis mock certificate file",
-            path.display()
-        )))
     }
 }
 
@@ -426,15 +397,38 @@ pub fn check_output_conflicts(paths: &[PathBuf], force: bool) -> Result<()> {
 }
 
 pub fn write_file_mode(path: &Path, data: &[u8], mode: u32) -> Result<()> {
-    fs::write(path, data)?;
+    write_file_atomic_sync(path, data, mode)
+}
+
+fn write_file_atomic_sync(path: &Path, data: &[u8], mode: u32) -> Result<()> {
+    let mut opts = OpenOptions::new();
+    opts.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(mode);
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+
+    let mut file = opts.open(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
     }
-    #[cfg(not(unix))]
-    let _ = mode;
+    file.write_all(data)?;
+    file.sync_all()?;
     Ok(())
+}
+
+fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    if let Ok(f) = File::open(dir) {
+        let _ = f.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
 }
 
 pub fn ensure_dir_0700(path: &Path) -> Result<()> {
@@ -461,38 +455,8 @@ pub fn default_aegis_home() -> Result<PathBuf> {
     ))
 }
 
-fn hash_passphrase(scope: &str, salt_hex: &str, passphrase: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(b"aegis-mock-kdf-v1:");
-    hasher.update(scope.as_bytes());
-    hasher.update(b":");
-    hasher.update(salt_hex.as_bytes());
-    hasher.update(b":");
-    hasher.update(passphrase.as_bytes());
-    hex::encode(hasher.finalize())
-}
-
 fn random_hex(num_bytes: usize) -> String {
     let mut buf = vec![0u8; num_bytes];
-    rand::thread_rng().fill_bytes(&mut buf);
+    rand::rngs::OsRng.fill_bytes(&mut buf);
     hex::encode(buf)
-}
-
-fn random_serial_hex() -> String {
-    let mut buf = [0u8; 16];
-    rand::thread_rng().fill_bytes(&mut buf);
-    buf[0] &= 0x7f; // positive ASN.1 INTEGER
-    if buf.iter().all(|&b| b == 0) {
-        buf[15] = 1;
-    }
-    hex::encode(buf)
-}
-
-fn random_fingerprint() -> String {
-    let mut buf = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut buf);
-    buf.iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<Vec<_>>()
-        .join(":")
 }

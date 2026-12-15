@@ -1,6 +1,6 @@
 [package]
 name = "aegis"
-version = "0.1.0-mock"
+version = "0.1.0"
 edition = "2021"
 description = "Local encrypted mTLS CA with group-based certificates for Caddy"
 license = "MIT"
@@ -11,12 +11,26 @@ name = "aegis"
 path = "src/main.rs"
 
 [dependencies]
+argon2 = "0.5"
+base64 = "0.22"
+chacha20poly1305 = "0.10"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.5", features = ["derive", "env", "wrap_help"] }
+const-oid = { version = "0.9", features = ["db"] }
+der = { version = "0.7", features = ["alloc", "derive", "pem", "oid", "std"] }
 hex = "0.4"
 owo-colors = "4.1"
+p12-keystore = "0.4"
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8", "pem"] }
 rand = "0.8"
 rpassword = "7.3"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
+signature = "2.2"
+spki = { version = "0.7", features = ["pem", "std"] }
+x509-cert = { version = "0.2", features = ["pem"] }
+zeroize = { version = "1.8", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3.14"
