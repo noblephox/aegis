@@ -1,0 +1,18 @@
+# Target & build artifacts
+/cli/target/
+/caddy/caddy
+/caddy/dist/
+*.p12
+*.pem
+*.key
+*.aegis
+
+# Local machine config
+local.env
+.magic/
+
+# OS & editor junk
+.DS_Store
+.idea/
+.vscode/
+*.swp
