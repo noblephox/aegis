@@ -2,8 +2,8 @@
 # Install the prebuilt aegis CLI binary from GitHub Releases with SHA-256 verification.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/noblephox/aegis/main/scripts/install-aegis.sh | sh
-#   VERSION=v0.1.0 INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.githubusercontent.com/noblephox/aegis/main/scripts/install-aegis.sh | sudo sh
+#   curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/noblephox/aegis/main/scripts/install-aegis.sh | sh
+#   VERSION=v0.1.0 INSTALL_DIR=/usr/local/bin curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/noblephox/aegis/main/scripts/install-aegis.sh | sudo sh
 set -eu
 
 REPO="noblephox/aegis"
@@ -57,8 +57,8 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 echo "Downloading ${ASSET} (${VERSION})..."
-curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
-curl -fsSL "${BASE_URL}/SHA256SUMS" -o "${TMP_DIR}/SHA256SUMS"
+curl --proto '=https' --tlsv1.2 -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
+curl --proto '=https' --tlsv1.2 -fsSL "${BASE_URL}/SHA256SUMS" -o "${TMP_DIR}/SHA256SUMS"
 
 expected=$(awk -v asset="$ASSET" '$2 == asset { print $1; exit }' "${TMP_DIR}/SHA256SUMS")
 if [ -z "$expected" ]; then

@@ -2,8 +2,8 @@
 # Install the prebuilt caddy-aegis binary from GitHub Releases with SHA-256 verification.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/noblephox/aegis/main/scripts/install-caddy.sh | sudo sh
-#   VERSION=v0.1.0 curl -fsSL https://raw.githubusercontent.com/noblephox/aegis/main/scripts/install-caddy.sh | sudo sh
+#   curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/noblephox/aegis/main/scripts/install-caddy.sh | sudo sh
+#   VERSION=v0.1.0 curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/noblephox/aegis/main/scripts/install-caddy.sh | sudo sh
 set -eu
 
 REPO="noblephox/aegis"
@@ -57,8 +57,8 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 echo "Downloading ${ASSET} (${VERSION})..."
-curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
-curl -fsSL "${BASE_URL}/SHA256SUMS" -o "${TMP_DIR}/SHA256SUMS"
+curl --proto '=https' --tlsv1.2 -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
+curl --proto '=https' --tlsv1.2 -fsSL "${BASE_URL}/SHA256SUMS" -o "${TMP_DIR}/SHA256SUMS"
 
 expected=$(awk -v asset="$ASSET" '$2 == asset { print $1; exit }' "${TMP_DIR}/SHA256SUMS")
 if [ -z "$expected" ]; then
@@ -85,12 +85,22 @@ echo "SHA-256 verified (${actual})."
 
 tar -xzf "${TMP_DIR}/${ASSET}" -C "${TMP_DIR}"
 mkdir -p "${INSTALL_DIR}"
-# Stage inside INSTALL_DIR and rename atomically to avoid ETXTBSY on running binaries.
+# Stage inside INSTALL_DIR, verify required modules before swapping, then rename atomically
+# to avoid ETXTBSY on running binaries or replacing a working binary with a broken one.
 STAGED="${INSTALL_DIR}/.caddy.new.$$"
 install -m 0755 "${TMP_DIR}/caddy" "${STAGED}"
+
+modules=$("${STAGED}" list-modules)
+for required in aegis http.handlers.aegis tls.ca_pool.source.aegis; do
+  if ! printf '%s\n' "$modules" | grep -qx "$required"; then
+    echo "error: downloaded caddy binary is missing required module: ${required}" >&2
+    exit 1
+  fi
+done
+
 mv -f "${STAGED}" "${INSTALL_DIR}/caddy"
 STAGED=""
 
 echo "Installed caddy-aegis to ${INSTALL_DIR}/caddy"
 "${INSTALL_DIR}/caddy" version
-"${INSTALL_DIR}/caddy" list-modules | grep -E '^(aegis|http\.handlers\.aegis|tls\.ca_pool\.source\.aegis)$' || true
+echo "Verified Aegis modules: aegis, http.handlers.aegis, tls.ca_pool.source.aegis"

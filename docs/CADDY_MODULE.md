@@ -129,6 +129,10 @@ app.example.com {
 }
 ```
 
+> **Mixed public + protected routes warning:** When using `verify_if_given` so public routes (such as `/health`) coexist with `aegis`-protected routes on the same site, any route **without** an `aegis` directive will **not** strip client-supplied `X-Aegis-*` headers. Never proxy an unauthenticated route to an upstream that trusts `X-Aegis-*` without explicitly stripping those headers (or keeping public routes handled directly by Caddy).
+
+> **Custom `tls` blocks:** Because `(aegis_tls)` emits its own `tls { ... }` block, sites that already configure custom TLS options (such as `tls internal` or a DNS-01 provider like `tls { dns cloudflare ... }`) should embed `client_auth { mode require_and_verify; trust_pool aegis }` directly inside that `tls` block and call `aegis [groups...]` instead of `import aegis`.
+
 ### 2.4 Full `aegis` Handler Directive Grammar
 
 Short form (any-of group matching):
@@ -154,7 +158,7 @@ aegis [group1 group2 ...] {
 
 On every HTTP request hitting an `aegis` handler, the middleware executes in strict fail-closed order:
 
-1. **Strip untrusted headers**: Unconditionally delete any client-supplied `X-Aegis-User`, `X-Aegis-Groups`, `X-Aegis-Scope`, and `X-Aegis-Serial` headers (using configured `header_prefix`) before any check.
+1. **Strip untrusted headers, trailers & hop-by-hop `Connection` tokens**: Unconditionally delete any client-supplied header or trailer whose `_`/`-`-normalized name starts with `<header_prefix>-` (preventing CGI/WSGI/PHP/FastCGI underscore normalization spoofing like `X_Aegis_User`), and scrub matching tokens from the `Connection` header so downstream `reverse_proxy` cannot be tricked into stripping verified `X-Aegis-*` headers.
 2. **Require verified TLS client certificate**:
    - Inspect `r.TLS` and `r.TLS.VerifiedChains` (populated by Go's TLS handshake using `trust_pool aegis`).
    - If `r.TLS == nil` or `len(r.TLS.VerifiedChains) == 0`: return **`401 Unauthorized`**.
@@ -208,6 +212,7 @@ On every HTTP request hitting an `aegis` handler, the middleware executes in str
   3. Verify `crl.Number >= currentCRLNumber` — **rejects rollback to an older CRL** (unless `crl.Number` is equal, e.g. file touched).
   4. Build a new immutable `map[string]revokedEntry` keyed by normalized hex serial and swap via `atomic.Pointer[crlState]`.
 - If the new file is partially written or invalid, `caddy-aegis` logs an `ERROR` and **keeps the previous valid CRL active** (retried on the next tick). Operators should still replace `crl.pem` atomically (`mv crl.pem.tmp crl.pem`).
+- Monotonic `cRLNumber` and `ThisUpdate` rollback checks are enforced in memory across hot-reloads; a full Caddy restart or `caddy reload` initializes from whatever `crl.pem` is on disk (protected by `root:caddy` `0640` permissions so Caddy itself cannot modify it).
 
 ---
 

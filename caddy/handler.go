@@ -110,11 +110,13 @@ func (h *Handler) Validate() error {
 // ServeHTTP implements caddyhttp.MiddlewareHandler.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp.Handler) error {
 	prefix := h.app.HeaderPrefix
-	// Step 1: Unconditionally strip any client-supplied Aegis headers & trailers to prevent spoofing.
+	// Step 1: Unconditionally strip any client-supplied Aegis headers (including `_`/`-`
+	// normalization variants), trailers, and hop-by-hop `Connection` tokens targeting them.
 	stripIdentityHeaders(r.Header, prefix)
 	if r.Trailer != nil {
 		stripIdentityHeaders(r.Trailer, prefix)
 	}
+	scrubConnectionHeader(r.Header, prefix)
 
 	// Step 2: Require a TLS-verified peer client certificate.
 	if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
@@ -278,11 +280,50 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyht
 	return next.ServeHTTP(w, r)
 }
 
+func isIdentityHeaderKey(key, lowerPrefixDash string) bool {
+	normalized := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(key)), "_", "-")
+	return strings.HasPrefix(normalized, lowerPrefixDash)
+}
+
 func stripIdentityHeaders(h http.Header, prefix string) {
-	h.Del(prefix + "-User")
-	h.Del(prefix + "-Groups")
-	h.Del(prefix + "-Scope")
-	h.Del(prefix + "-Serial")
+	lowerPrefixDash := strings.ToLower(prefix) + "-"
+	for k := range h {
+		if isIdentityHeaderKey(k, lowerPrefixDash) {
+			delete(h, k)
+		}
+	}
+}
+
+// scrubConnectionHeader removes any client-supplied `Connection` hop-by-hop tokens
+// naming Aegis identity headers (case-insensitively with `_`/`-` normalized), so
+// downstream `reverse_proxy` cannot be tricked into stripping verified `X-Aegis-*` headers.
+func scrubConnectionHeader(h http.Header, prefix string) {
+	lowerPrefixDash := strings.ToLower(prefix) + "-"
+	for k, vals := range h {
+		if !strings.EqualFold(k, "Connection") {
+			continue
+		}
+		keptLines := make([]string, 0, len(vals))
+		for _, v := range vals {
+			parts := strings.Split(v, ",")
+			keptTokens := make([]string, 0, len(parts))
+			for _, part := range parts {
+				tok := strings.TrimSpace(part)
+				if tok == "" || isIdentityHeaderKey(tok, lowerPrefixDash) {
+					continue
+				}
+				keptTokens = append(keptTokens, tok)
+			}
+			if len(keptTokens) > 0 {
+				keptLines = append(keptLines, strings.Join(keptTokens, ", "))
+			}
+		}
+		if len(keptLines) == 0 {
+			delete(h, k)
+		} else {
+			h[k] = keptLines
+		}
+	}
 }
 
 func (h *Handler) groupsAuthorized(certGroups []string) bool {

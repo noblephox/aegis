@@ -129,7 +129,7 @@ Passphrase for scope "prod": ••••••••
     ca.pem       Scope CA certificate (PEM)
 
   PKCS#12 import passphrase (shown once):
-    amber-cedar-falcon-94
+    H7KP-4M9W-QX2N-8V5R-B3TJ
 ```
 
 ---

@@ -793,6 +793,88 @@ func TestClaimsAndHeaderPrefixValidation(t *testing.T) {
 	}
 }
 
+func TestUnderscoreHeaderSpoofingAndConnectionScrubbing(t *testing.T) {
+	pki := newTestPKI(t, "prod")
+	app := &App{
+		Scope:      "prod",
+		CACertPath: pki.caPath,
+		CRLPath:    pki.crlPath,
+	}
+	provisionApp(t, app)
+	handler := makeHandler(t, app, nil, MatchAny, nil)
+
+	guestCert, _ := pki.issueClient(t, 401, "guest", "prod", []string{})
+
+	var capturedHeader http.Header
+	var capturedTrailer http.Header
+	next := caddyhttp.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
+		capturedHeader = r.Header.Clone()
+		if r.Trailer != nil {
+			capturedTrailer = r.Trailer.Clone()
+		}
+		w.WriteHeader(http.StatusOK)
+		return nil
+	})
+
+	// Build a direct request with underscore-normalized spoof headers, spoofed trailers,
+	// and a Connection header attempting to trick reverse_proxy into stripping X-Aegis-*.
+	req := httptest.NewRequest("GET", "https://example.com/app", nil)
+	req.TLS = &tls.ConnectionState{
+		VerifiedChains: [][]*x509.Certificate{{guestCert.Leaf, pki.caCert}},
+	}
+	req.Header["X_Aegis_User"] = []string{"admin"}
+	req.Header["X-Aegis_Groups"] = []string{"admin,ops"}
+	req.Header["x_aegis_scope"] = []string{"other"}
+	req.Header["X_Aegis_Serial"] = []string{"deadbeef"}
+	req.Header["X_Aegis_Custom"] = []string{"spoof"}
+	req.Header.Add("Connection", "keep-alive, X-Aegis-User, X_Aegis_Groups, x-aegis-scope, X-Aegis-Serial")
+	req.Header.Add("Connection", "X-Aegis-User")
+	req.Trailer = http.Header{
+		"X_Aegis_User": []string{"trailer-spoof"},
+		"X-Keep-Me":    []string{"ok"},
+	}
+
+	rec := httptest.NewRecorder()
+	if err := handler.ServeHTTP(rec, req, next); err != nil {
+		t.Fatalf("ServeHTTP: %v", err)
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+
+	// All underscore/mixed spoof headers must be gone; only verified canonical headers remain.
+	for _, badKey := range []string{"X_Aegis_User", "X-Aegis_Groups", "x_aegis_scope", "X_Aegis_Serial", "X_Aegis_Custom"} {
+		if _, exists := capturedHeader[badKey]; exists {
+			t.Errorf("spoofed header %q was not stripped", badKey)
+		}
+	}
+	if capturedHeader.Get("X-Aegis-User") != "guest" || capturedHeader.Get("X-Aegis-Groups") != "" {
+		t.Fatalf("unexpected verified headers: user=%q groups=%q",
+			capturedHeader.Get("X-Aegis-User"), capturedHeader.Get("X-Aegis-Groups"))
+	}
+
+	// Connection header must have scrubbed all X-Aegis-* tokens while preserving keep-alive.
+	connVals := capturedHeader.Values("Connection")
+	if len(connVals) != 1 || connVals[0] != "keep-alive" {
+		t.Fatalf("expected Connection=[keep-alive], got %v", connVals)
+	}
+
+	// Trailer spoofing must be stripped while preserving unrelated trailers.
+	if _, exists := capturedTrailer["X_Aegis_User"]; exists {
+		t.Error("spoofed trailer X_Aegis_User was not stripped")
+	}
+	if capturedTrailer.Get("X-Keep-Me") != "ok" {
+		t.Errorf("unrelated trailer X-Keep-Me was unexpectedly modified: %v", capturedTrailer)
+	}
+
+	// Also verify Connection header is deleted completely when it only named Aegis headers.
+	h2 := http.Header{"Connection": []string{"X-Aegis-User, x_aegis_groups"}}
+	scrubConnectionHeader(h2, "X-Aegis")
+	if _, exists := h2["Connection"]; exists {
+		t.Fatalf("expected Connection header to be deleted when empty after scrubbing, got %v", h2["Connection"])
+	}
+}
+
 // TestRustCLIInterop verifies end-to-end interoperability with the compiled Rust `aegis` CLI
 // when available at ../cli/target/{release,debug}/aegis.
 func TestRustCLIInterop(t *testing.T) {
