@@ -148,7 +148,7 @@ jobs:
   build-cli-macos:
     name: Build aegis CLI (darwin-arm64 & darwin-amd64)
     needs: [resolve-tag, test]
-    runs-on: macos-15-intel
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -159,13 +159,18 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: cli -> target
+      - name: Install cargo-zigbuild (includes Zig macOS cross-linker)
+        run: |
+          python3 -m venv /tmp/zigbuild-venv
+          /tmp/zigbuild-venv/bin/pip install --no-cache-dir cargo-zigbuild
+          echo "/tmp/zigbuild-venv/bin" >> "$GITHUB_PATH"
       - name: Build & package macOS aegis binaries
         run: |
           mkdir -p dist
           for pair in arm64:aarch64-apple-darwin amd64:x86_64-apple-darwin; do
             arch=${pair%%:*}
             target=${pair#*:}
-            cargo build --manifest-path cli/Cargo.toml --release --target "$target"
+            cargo zigbuild --manifest-path cli/Cargo.toml --release --target "$target"
             rm -rf dist/pkg && mkdir -p dist/pkg
             cp "cli/target/${target}/release/aegis" dist/pkg/aegis
             cp LICENSE README.md dist/pkg/
