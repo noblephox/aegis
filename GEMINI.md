@@ -10,8 +10,10 @@ Local encrypted mTLS Certificate Authority (`aegis` CLI in Rust) paired with a c
   - `docs/CLI_SPEC.md` — Full `aegis` CLI commands, flags, exit codes, and Phase 2 mock spec.
   - `docs/CADDY_MODULE.md` — `caddy-aegis` Go plugin (`aegis` app, `tls.ca_pool.source.aegis`, `http.handlers.aegis`), Caddyfile syntax, headers, CRL hot-reload.
   - `docs/DEPLOYMENT.md` — GitHub Releases packaging, server installation, systemd setup, and operational runbook.
-- `cli/` — Rust `aegis` CLI crate (Phase 2 mock → Phase 3 full implementation).
-- `caddy/` — Go `caddy-aegis` Caddy v2 module (Phase 4).
+- `cli/` — Rust `aegis` CLI crate (Argon2id + XChaCha20-Poly1305 vault, ECDSA P-256 X.509/CRL/PKCS#12).
+- `caddy/` — Go `caddy-aegis` Caddy v2 module (`github.com/noblephox/aegis/caddy`).
+- `scripts/` — POSIX installers (`install-caddy.sh`, `install-aegis.sh`) verifying GitHub Release `SHA256SUMS`.
+- `.github/workflows/` — CI (`ci.yml`) and unified GitHub Releases (`release.yml`, triggered on `v*` tags).
 
 ## Rules
 

@@ -1,0 +1,385 @@
+package aegis
+
+import (
+	"bytes"
+	"crypto/x509"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/caddyserver/caddy/v2"
+	"github.com/caddyserver/caddy/v2/caddyconfig/caddyfile"
+	"github.com/caddyserver/caddy/v2/caddyconfig/httpcaddyfile"
+	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
+	"go.uber.org/zap"
+)
+
+const (
+	MatchAny = "any"
+	MatchAll = "all"
+)
+
+func init() {
+	caddy.RegisterModule(Handler{})
+	httpcaddyfile.RegisterHandlerDirective("aegis", parseHandlerCaddyfile)
+	httpcaddyfile.RegisterDirectiveOrder("aegis", httpcaddyfile.Before, "basic_auth")
+}
+
+// Handler is the `http.handlers.aegis` middleware that validates mTLS client
+// certificates against the configured Aegis scope, enforces hot-reloaded CRLs,
+// checks optional group/user policies, and injects verified identity headers.
+type Handler struct {
+	// Allowed group names. Empty means all valid certificates in the scope are
+	// allowed (including certificates carrying no groups).
+	Groups []string `json:"groups,omitempty"`
+
+	// Group matching mode: "any" (default) or "all".
+	Match string `json:"match,omitempty"`
+
+	// Optional explicit username allowlist.
+	Users []string `json:"users,omitempty"`
+
+	app      *App
+	logger   *zap.Logger
+	groupSet map[string]struct{}
+	userSet  map[string]struct{}
+	nowFunc  func() time.Time
+}
+
+// CaddyModule implements caddy.Module.
+func (Handler) CaddyModule() caddy.ModuleInfo {
+	return caddy.ModuleInfo{
+		ID:  "http.handlers.aegis",
+		New: func() caddy.Module { return new(Handler) },
+	}
+}
+
+// Provision implements caddy.Provisioner.
+func (h *Handler) Provision(ctx caddy.Context) error {
+	h.logger = ctx.Logger()
+	if h.nowFunc == nil {
+		h.nowFunc = time.Now
+	}
+
+	rawApp, err := ctx.App("aegis")
+	if err != nil {
+		return fmt.Errorf("aegis handler: global `aegis` block is required: %w", err)
+	}
+	app, ok := rawApp.(*App)
+	if !ok {
+		return fmt.Errorf("aegis handler: unexpected aegis app type %T", rawApp)
+	}
+	h.app = app
+
+	if h.Match == "" {
+		h.Match = MatchAny
+	}
+	if h.Match != MatchAny && h.Match != MatchAll {
+		return fmt.Errorf("aegis handler: invalid match mode %q (expected \"any\" or \"all\")", h.Match)
+	}
+
+	h.groupSet = make(map[string]struct{}, len(h.Groups))
+	for _, g := range h.Groups {
+		if err := ValidateGroupName(g); err != nil {
+			return fmt.Errorf("aegis handler: invalid group %q: %w", g, err)
+		}
+		h.groupSet[g] = struct{}{}
+	}
+
+	h.userSet = make(map[string]struct{}, len(h.Users))
+	for _, u := range h.Users {
+		trimmed := strings.TrimSpace(u)
+		if trimmed == "" {
+			return fmt.Errorf("aegis handler: empty username in users list")
+		}
+		h.userSet[trimmed] = struct{}{}
+	}
+
+	return nil
+}
+
+// Validate implements caddy.Validator.
+func (h *Handler) Validate() error {
+	if h.app == nil {
+		return fmt.Errorf("aegis handler: not provisioned")
+	}
+	return nil
+}
+
+// ServeHTTP implements caddyhttp.MiddlewareHandler.
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp.Handler) error {
+	prefix := h.app.HeaderPrefix
+	// Step 1: Unconditionally strip any client-supplied Aegis headers to prevent spoofing.
+	r.Header.Del(prefix + "-User")
+	r.Header.Del(prefix + "-Groups")
+	r.Header.Del(prefix + "-Scope")
+	r.Header.Del(prefix + "-Serial")
+
+	// Step 2: Require a TLS-verified peer client certificate.
+	if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
+		h.logger.Info("aegis denied request",
+			zap.String("reason", "missing_client_cert"),
+			zap.String("scope", h.app.Scope),
+			zap.String("remote_addr", r.RemoteAddr),
+		)
+		return writeDenied(w, http.StatusUnauthorized, "aegis: client certificate required")
+	}
+
+	leaf := r.TLS.VerifiedChains[0][0]
+	caCert := h.app.CACert()
+	now := h.nowFunc()
+
+	// Step 3: Defense-in-depth certificate & CA checks (catches misconfigured trust_pool
+	// and certificates that expired during long-lived HTTP/2 or HTTP/3 connections).
+	if now.Before(caCert.NotBefore) || now.After(caCert.NotAfter) {
+		h.logger.Error("aegis denied request: scope Root CA outside validity window",
+			zap.String("reason", "ca_expired"),
+			zap.String("scope", h.app.Scope),
+			zap.Time("ca_not_after", caCert.NotAfter),
+		)
+		return writeDenied(w, http.StatusServiceUnavailable, "aegis: scope CA unavailable")
+	}
+	if !bytes.Equal(leaf.RawIssuer, caCert.RawSubject) {
+		h.logger.Warn("aegis denied request: leaf issuer DN does not match scope CA subject",
+			zap.String("reason", "issuer_mismatch"),
+			zap.String("scope", h.app.Scope),
+		)
+		return writeDenied(w, http.StatusForbidden, "aegis: access denied")
+	}
+	if err := leaf.CheckSignatureFrom(caCert); err != nil {
+		h.logger.Warn("aegis denied request: leaf not directly signed by scope CA",
+			zap.String("reason", "invalid_issuer"),
+			zap.String("scope", h.app.Scope),
+			zap.Error(err),
+		)
+		return writeDenied(w, http.StatusForbidden, "aegis: access denied")
+	}
+	if leaf.IsCA {
+		h.logger.Warn("aegis denied request: CA certificate presented as client cert",
+			zap.String("reason", "is_ca"),
+			zap.String("scope", h.app.Scope),
+		)
+		return writeDenied(w, http.StatusForbidden, "aegis: access denied")
+	}
+	if leaf.KeyUsage&x509.KeyUsageDigitalSignature == 0 {
+		h.logger.Warn("aegis denied request: missing digitalSignature KeyUsage",
+			zap.String("reason", "missing_key_usage"),
+			zap.String("scope", h.app.Scope),
+		)
+		return writeDenied(w, http.StatusForbidden, "aegis: access denied")
+	}
+	if !slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageClientAuth) {
+		h.logger.Warn("aegis denied request: missing clientAuth ExtKeyUsage",
+			zap.String("reason", "missing_eku"),
+			zap.String("scope", h.app.Scope),
+		)
+		return writeDenied(w, http.StatusForbidden, "aegis: access denied")
+	}
+	if len(leaf.UnhandledCriticalExtensions) > 0 {
+		h.logger.Warn("aegis denied request: unhandled critical extensions",
+			zap.String("reason", "unhandled_critical_ext"),
+			zap.String("scope", h.app.Scope),
+		)
+		return writeDenied(w, http.StatusForbidden, "aegis: access denied")
+	}
+	if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
+		h.logger.Info("aegis denied request: client certificate expired",
+			zap.String("reason", "cert_expired"),
+			zap.String("scope", h.app.Scope),
+			zap.String("serial", FormatSerialHex(leaf.SerialNumber)),
+			zap.Time("not_after", leaf.NotAfter),
+		)
+		return writeDenied(w, http.StatusUnauthorized, "aegis: client certificate expired")
+	}
+
+	// Step 4: Check hot-reloaded CRL (immediately cuts off active HTTP/2 & HTTP/3 sessions).
+	crlRes := h.app.CheckRevoked(leaf.SerialNumber, now)
+	if crlRes.CRLExpired {
+		h.logger.Error("aegis denied request: CRL expired and crl_enforce_expiry is enabled",
+			zap.String("reason", "crl_expired"),
+			zap.String("scope", h.app.Scope),
+		)
+		return writeDenied(w, http.StatusServiceUnavailable, "aegis: revocation check unavailable")
+	}
+	if crlRes.Revoked {
+		h.logger.Info("aegis denied request: client certificate revoked",
+			zap.String("reason", "revoked"),
+			zap.String("scope", h.app.Scope),
+			zap.String("user", leaf.Subject.CommonName),
+			zap.String("serial", FormatSerialHex(leaf.SerialNumber)),
+			zap.Time("revoked_at", crlRes.RevokedAt),
+			zap.Int("crl_reason_code", crlRes.ReasonCode),
+		)
+		return writeDenied(w, http.StatusForbidden, "aegis: access denied")
+	}
+
+	// Step 5: Parse & verify Aegis X.509 claims.
+	claims, err := ExtractClaims(leaf)
+	if err != nil {
+		h.logger.Warn("aegis denied request: invalid Aegis certificate claims",
+			zap.String("reason", "invalid_claims"),
+			zap.String("scope", h.app.Scope),
+			zap.String("serial", FormatSerialHex(leaf.SerialNumber)),
+			zap.Error(err),
+		)
+		return writeDenied(w, http.StatusForbidden, "aegis: access denied")
+	}
+	if claims.Scope != h.app.Scope {
+		h.logger.Warn("aegis denied request: certificate scope mismatch",
+			zap.String("reason", "wrong_scope"),
+			zap.String("expected_scope", h.app.Scope),
+			zap.String("cert_scope", claims.Scope),
+			zap.String("user", claims.Username),
+			zap.String("serial", claims.SerialHex),
+		)
+		return writeDenied(w, http.StatusForbidden, "aegis: access denied")
+	}
+
+	// Step 6: Evaluate user and group authorization policies.
+	if len(h.userSet) > 0 {
+		if _, ok := h.userSet[claims.Username]; !ok {
+			h.logger.Info("aegis denied request: user not in allowlist",
+				zap.String("reason", "user_denied"),
+				zap.String("scope", claims.Scope),
+				zap.String("user", claims.Username),
+			)
+			return writeDenied(w, http.StatusForbidden, "aegis: access denied")
+		}
+	}
+
+	if len(h.groupSet) > 0 && !h.groupsAuthorized(claims.Groups) {
+		h.logger.Info("aegis denied request: missing required group(s)",
+			zap.String("reason", "missing_group"),
+			zap.String("scope", claims.Scope),
+			zap.String("user", claims.Username),
+			zap.Strings("cert_groups", claims.Groups),
+			zap.Strings("required_groups", h.Groups),
+			zap.String("match", h.Match),
+		)
+		return writeDenied(w, http.StatusForbidden, "aegis: access denied")
+	}
+
+	// Step 7: Inject verified upstream headers and Caddy placeholders.
+	groupsCSV := strings.Join(claims.Groups, ",")
+	r.Header.Set(prefix+"-User", claims.Username)
+	r.Header.Set(prefix+"-Groups", groupsCSV)
+	r.Header.Set(prefix+"-Scope", claims.Scope)
+	r.Header.Set(prefix+"-Serial", claims.SerialHex)
+
+	if repl, ok := r.Context().Value(caddy.ReplacerCtxKey).(*caddy.Replacer); ok && repl != nil {
+		repl.Set("http.aegis.user", claims.Username)
+		repl.Set("http.aegis.groups", groupsCSV)
+		repl.Set("http.aegis.scope", claims.Scope)
+		repl.Set("http.aegis.serial", claims.SerialHex)
+	}
+
+	// Step 8: Continue to upstream handler.
+	return next.ServeHTTP(w, r)
+}
+
+func (h *Handler) groupsAuthorized(certGroups []string) bool {
+	if h.Match == MatchAll {
+		certSet := make(map[string]struct{}, len(certGroups))
+		for _, g := range certGroups {
+			certSet[g] = struct{}{}
+		}
+		for req := range h.groupSet {
+			if _, ok := certSet[req]; !ok {
+				return false
+			}
+		}
+		return true
+	}
+
+	// Default: MatchAny (at least one required group present).
+	for _, g := range certGroups {
+		if _, ok := h.groupSet[g]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func writeDenied(w http.ResponseWriter, status int, msg string) error {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(msg + "\n"))
+	return nil
+}
+
+// UnmarshalCaddyfile implements caddyfile.Unmarshaler.
+//
+// Syntax:
+//
+//	aegis [group1 group2 ...] {
+//	    groups group1 group2
+//	    match any|all
+//	    users alice bob
+//	}
+func (h *Handler) UnmarshalCaddyfile(d *caddyfile.Dispenser) error {
+	for d.Next() {
+		// Inline positional arguments are allowed group names (supports `{args[:]}` from snippets).
+		for _, arg := range d.RemainingArgs() {
+			for _, part := range strings.Split(arg, ",") {
+				p := strings.TrimSpace(part)
+				if p != "" {
+					h.Groups = append(h.Groups, p)
+				}
+			}
+		}
+
+		for nesting := d.Nesting(); d.NextBlock(nesting); {
+			switch d.Val() {
+			case "groups":
+				args := d.RemainingArgs()
+				if len(args) == 0 {
+					return d.ArgErr()
+				}
+				for _, arg := range args {
+					for _, part := range strings.Split(arg, ",") {
+						p := strings.TrimSpace(part)
+						if p != "" {
+							h.Groups = append(h.Groups, p)
+						}
+					}
+				}
+			case "match":
+				if !d.NextArg() {
+					return d.ArgErr()
+				}
+				h.Match = d.Val()
+				if d.NextArg() {
+					return d.ArgErr()
+				}
+			case "users":
+				args := d.RemainingArgs()
+				if len(args) == 0 {
+					return d.ArgErr()
+				}
+				h.Users = append(h.Users, args...)
+			default:
+				return d.Errf("unrecognized aegis subdirective %q", d.Val())
+			}
+		}
+	}
+	return nil
+}
+
+func parseHandlerCaddyfile(h httpcaddyfile.Helper) (caddyhttp.MiddlewareHandler, error) {
+	var handler Handler
+	if err := handler.UnmarshalCaddyfile(h.Dispenser); err != nil {
+		return nil, err
+	}
+	return &handler, nil
+}
+
+// Interface guards.
+var (
+	_ caddy.Provisioner           = (*Handler)(nil)
+	_ caddy.Validator             = (*Handler)(nil)
+	_ caddyhttp.MiddlewareHandler = (*Handler)(nil)
+	_ caddyfile.Unmarshaler       = (*Handler)(nil)
+)

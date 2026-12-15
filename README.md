@@ -69,13 +69,25 @@ grafana.example.com {
 - [docs/CADDY_MODULE.md](docs/CADDY_MODULE.md) — `caddy-aegis` Go module design, TLS trust pool, HTTP authorization middleware, Caddyfile syntax, headers, and CRL hot-reload.
 - [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) — GitHub Releases packaging, server installation, systemd setup, and operational runbook.
 
+## Installation
+
+Install prebuilt binaries (with SHA-256 verification) from GitHub Releases:
+
+```sh
+# Install custom caddy-aegis binary on a server
+curl -fsSL https://raw.githubusercontent.com/noblephox/aegis/main/scripts/install-caddy.sh | sudo sh
+
+# Install aegis CLI locally
+curl -fsSL https://raw.githubusercontent.com/noblephox/aegis/main/scripts/install-aegis.sh | sh
+```
+
 ## Roadmap
 
 1. **Phase 1 — Design & Specs** *(done)*: Architecture, crypto/storage format, CLI spec, Caddy module spec, and deployment guide.
 2. **Phase 2 — Interactive Mock CLI** *(done)*: Polished terminal UX prototype of `aegis` in `cli/` for hands-on workflow testing.
 3. **Phase 3 — Rust CA Backend & CLI** *(done)*: Full cryptographic vault (Argon2id + XChaCha20-Poly1305), ECDSA P-256 X.509/CRL/PKCS#12 engine, and OpenSSL-verified integration tests.
-4. **Phase 4 — Caddy Module & Releases** *(next)*: `caddy-aegis` Go module, `xcaddy` release pipeline, and mTLS end-to-end tests.
-5. **Phase 5 — Production Deployment**: Live server rollout with real browser & CLI mTLS verification.
+4. **Phase 4 — Caddy Module & Releases** *(done)*: `caddy-aegis` Go module (`aegis`, `tls.ca_pool.source.aegis`, `http.handlers.aegis`), cross-language mTLS & CRL hot-reload tests, installer scripts, and GitHub Releases pipeline.
+5. **Phase 5 — Production Deployment** *(next)*: Live server rollout with real browser & CLI mTLS verification.
 
 ## License
 

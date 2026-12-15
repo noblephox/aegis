@@ -25,3 +25,34 @@ jobs:
         run: cargo test --release
       - name: Run clippy
         run: cargo clippy --all-targets -- -D warnings
+
+  caddy-module:
+    name: Caddy Module (vet, race tests, Rust interop & xcaddy build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cli -> target
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: caddy/go.mod
+          cache-dependency-path: caddy/go.sum
+      - name: Build Rust aegis CLI for cross-language interop test
+        working-directory: cli
+        run: cargo build --release
+      - name: Run go vet & go test -race (incl. Rust CLI interop)
+        working-directory: caddy
+        run: |
+          go vet ./...
+          go test -race -v ./...
+      - name: Verify xcaddy build & module registration
+        run: |
+          go install github.com/caddyserver/xcaddy/cmd/xcaddy@latest
+          CGO_ENABLED=0 xcaddy build v2.11.9 \
+            --with github.com/noblephox/aegis/caddy=./caddy \
+            --output /tmp/caddy-aegis
+          /tmp/caddy-aegis list-modules | grep -q '^aegis$'
+          /tmp/caddy-aegis list-modules | grep -q '^http\.handlers\.aegis$'
+          /tmp/caddy-aegis list-modules | grep -q '^tls\.ca_pool\.source\.aegis$'

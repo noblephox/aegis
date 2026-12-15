@@ -1,0 +1,130 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build & publish (optional)"
+        required: false
+
+permissions:
+  contents: write
+
+env:
+  CADDY_VERSION: v2.11.9
+
+jobs:
+  build-caddy:
+    name: Build caddy-aegis (${{ matrix.goos }}-${{ matrix.goarch }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: darwin
+            goarch: amd64
+          - goos: darwin
+            goarch: arm64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: caddy/go.mod
+          cache-dependency-path: caddy/go.sum
+      - name: Install xcaddy
+        run: go install github.com/caddyserver/xcaddy/cmd/xcaddy@latest
+      - name: Build caddy-aegis binary
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          mkdir -p dist/pkg
+          xcaddy build "${CADDY_VERSION}" \
+            --with github.com/noblephox/aegis/caddy=./caddy \
+            --output dist/pkg/caddy
+          cp LICENSE README.md dist/pkg/
+          tar -C dist/pkg -czf "dist/caddy-aegis-${GOOS}-${GOARCH}.tar.gz" caddy LICENSE README.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: caddy-aegis-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/caddy-aegis-*.tar.gz
+
+  build-cli:
+    name: Build aegis CLI (${{ matrix.os }}-${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux
+            arch: amd64
+            target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+          - os: linux
+            arch: arm64
+            target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+          - os: darwin
+            arch: arm64
+            target: aarch64-apple-darwin
+            runner: macos-15
+          - os: darwin
+            arch: amd64
+            target: x86_64-apple-darwin
+            runner: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cli -> target
+      - name: Build & package aegis binary
+        run: |
+          cargo build --manifest-path cli/Cargo.toml --release --target "${{ matrix.target }}"
+          mkdir -p dist/pkg
+          cp "cli/target/${{ matrix.target }}/release/aegis" dist/pkg/aegis
+          strip dist/pkg/aegis || true
+          cp LICENSE README.md dist/pkg/
+          tar -C dist/pkg -czf "dist/aegis-${{ matrix.os }}-${{ matrix.arch }}.tar.gz" aegis LICENSE README.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aegis-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/aegis-*.tar.gz
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build-caddy, build-cli]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Generate SHA256SUMS
+        working-directory: release-assets
+        run: |
+          sha256sum *.tar.gz | sort -k2 > SHA256SUMS
+          cat SHA256SUMS
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber
+          else
+            gh release create "${TAG}" release-assets/* \
+              --title "Aegis ${TAG}" \
+              --generate-notes
+          fi
