@@ -107,40 +107,25 @@ jobs:
           name: caddy-aegis-${{ matrix.goos }}-${{ matrix.goarch }}
           path: dist/caddy-aegis-*.tar.gz
 
-  build-cli:
-    name: Build aegis CLI (${{ matrix.os }}-${{ matrix.arch }})
+  build-cli-linux:
+    name: Build aegis CLI (linux-${{ matrix.arch }})
     needs: [resolve-tag, test]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: linux
-            arch: amd64
+          - arch: amd64
             target: x86_64-unknown-linux-musl
             runner: ubuntu-latest
-            musl: true
-          - os: linux
-            arch: arm64
+          - arch: arm64
             target: aarch64-unknown-linux-musl
             runner: ubuntu-24.04-arm
-            musl: true
-          - os: darwin
-            arch: arm64
-            target: aarch64-apple-darwin
-            runner: macos-15
-            musl: false
-          - os: darwin
-            arch: amd64
-            target: x86_64-apple-darwin
-            runner: macos-15
-            musl: false
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.resolve-tag.outputs.tag }}
       - name: Install musl-tools for static Linux builds
-        if: matrix.musl
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
@@ -154,15 +139,46 @@ jobs:
           mkdir -p dist/pkg
           cp "cli/target/${{ matrix.target }}/release/aegis" dist/pkg/aegis
           cp LICENSE README.md dist/pkg/
-          tar -C dist/pkg -czf "dist/aegis-${{ matrix.os }}-${{ matrix.arch }}.tar.gz" aegis LICENSE README.md
+          tar -C dist/pkg -czf "dist/aegis-linux-${{ matrix.arch }}.tar.gz" aegis LICENSE README.md
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: aegis-${{ matrix.os }}-${{ matrix.arch }}
+          name: aegis-linux-${{ matrix.arch }}
           path: dist/aegis-*.tar.gz
+
+  build-cli-macos:
+    name: Build aegis CLI (darwin-arm64 & darwin-amd64)
+    needs: [resolve-tag, test]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.resolve-tag.outputs.tag }}
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: cli -> target
+      - name: Build & package macOS aegis binaries
+        run: |
+          mkdir -p dist
+          for pair in arm64:aarch64-apple-darwin amd64:x86_64-apple-darwin; do
+            arch=${pair%%:*}
+            target=${pair#*:}
+            cargo build --manifest-path cli/Cargo.toml --release --target "$target"
+            rm -rf dist/pkg && mkdir -p dist/pkg
+            cp "cli/target/${target}/release/aegis" dist/pkg/aegis
+            cp LICENSE README.md dist/pkg/
+            tar -C dist/pkg -czf "dist/aegis-darwin-${arch}.tar.gz" aegis LICENSE README.md
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: aegis-darwin
+          path: dist/aegis-darwin-*.tar.gz
 
   publish:
     name: Publish GitHub Release
-    needs: [resolve-tag, build-caddy, build-cli]
+    needs: [resolve-tag, build-caddy, build-cli-linux, build-cli-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
