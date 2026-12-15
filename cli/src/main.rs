@@ -97,6 +97,11 @@ fn cmd_scope_init(
     validate_days("--ca-days", ca_days)?;
     validate_days("--default-ttl", default_ttl)?;
     validate_days("--crl-days", crl_days)?;
+    if default_ttl > ca_days {
+        return Err(AegisError::validation(format!(
+            "--default-ttl ({default_ttl} days) cannot exceed --ca-days ({ca_days} days)"
+        )));
+    }
 
     if store.scope_path(scope).exists() {
         return Err(

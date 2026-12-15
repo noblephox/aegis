@@ -160,10 +160,12 @@ fn read_line_zeroized<R: Read>(reader: &mut R, source_label: &str) -> Result<Zer
     if buf.last() == Some(&b'\r') {
         buf.pop();
     }
-    let s = String::from_utf8(std::mem::take(&mut *buf)).map_err(|_| {
+    // Validate UTF-8 while `buf` is still wrapped in `Zeroizing` so invalid bytes
+    // are scrubbed on drop instead of escaping inside `FromUtf8Error`.
+    let text = std::str::from_utf8(&buf).map_err(|_| {
         AegisError::validation(format!("passphrase from {source_label} is not valid UTF-8"))
     })?;
-    Ok(Zeroizing::new(s))
+    Ok(Zeroizing::new(text.to_owned()))
 }
 
 /// 32-character unambiguous alphabet (Crockford-style: no 0/O/1/I).

@@ -268,13 +268,18 @@ mod tests {
             ExitCode::Auth
         );
 
-        // Invalid Argon2 combination (m_cost < 8 * p_cost) maps to Auth, not General.
-        let mut bad_combo = env.clone();
-        bad_combo.kdf.m_cost_kib = 1024;
-        bad_combo.kdf.p_cost = 16;
-        // Ensure even if Params rejects an invalid combo, it returns Auth.
+        // Memory cost below MIN_M_COST_KIB and zero p_cost are rejected immediately with Auth.
+        let mut tiny_m = env.clone();
+        tiny_m.kdf.m_cost_kib = 512;
         assert_eq!(
-            decrypt_vault("prod", "pass", &bad_combo).unwrap_err().code,
+            decrypt_vault("prod", "pass", &tiny_m).unwrap_err().code,
+            ExitCode::Auth
+        );
+
+        let mut zero_p = env.clone();
+        zero_p.kdf.p_cost = 0;
+        assert_eq!(
+            decrypt_vault("prod", "pass", &zero_p).unwrap_err().code,
             ExitCode::Auth
         );
     }

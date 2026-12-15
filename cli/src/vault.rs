@@ -131,15 +131,17 @@ impl VaultStore {
         self.scopes_dir.join(format!("{scope}.aegis"))
     }
 
-    fn lock_path(&self, scope: &str) -> PathBuf {
-        self.scopes_dir.join(format!(".{scope}.lock"))
+    fn lock_path(&self) -> PathBuf {
+        self.scopes_dir.join(".lock")
     }
 
-    /// Acquire an exclusive lock for a scope that may be created (`scope init`).
+    /// Acquire the exclusive vault directory lock (`scopes/.lock`).
+    /// Using a single shared lockfile avoids leaking scope names (including
+    /// deleted scopes) in hidden dotfiles and eliminates flock+unlink races.
     pub fn acquire_lock(&self, scope: &str) -> Result<ScopeLock> {
         ensure_dir_0700(self.scopes_dir.parent().unwrap_or(&self.scopes_dir))?;
         ensure_dir_0700(&self.scopes_dir)?;
-        let path = self.lock_path(scope);
+        let path = self.lock_path();
         let mut opts = OpenOptions::new();
         opts.create(true).read(true).write(true).truncate(false);
         #[cfg(unix)]
@@ -158,8 +160,7 @@ impl VaultStore {
         Ok(ScopeLock { _file: file })
     }
 
-    /// Acquire an exclusive lock only if `<scope>.aegis` already exists,
-    /// avoiding stray `.<name>.lock` files for misspelled/nonexistent scopes.
+    /// Acquire the vault lock only if `<scope>.aegis` already exists.
     pub fn acquire_lock_existing(&self, scope: &str) -> Result<ScopeLock> {
         if !self.scope_path(scope).exists() {
             return Err(
