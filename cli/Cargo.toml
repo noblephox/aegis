@@ -37,4 +37,4 @@ tempfile = "3.14"
 
 [profile.release]
 lto = "thin"
-strip = "symbols"
+strip = true
