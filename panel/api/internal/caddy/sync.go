@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/noblephox/aegis/panel/api/internal/store"
@@ -27,12 +28,49 @@ type Syncer struct {
 	mu sync.Mutex
 }
 
+// SnapshotOpts returns a race-free copy of the current RenderOptions.
+func (s *Syncer) SnapshotOpts() RenderOptions {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.Opts
+}
+
+// SetHeaderPrefix updates Opts.HeaderPrefix under Syncer.mu and returns true if it changed.
+func (s *Syncer) SetHeaderPrefix(prefix string) bool {
+	p := strings.TrimSpace(prefix)
+	if p == "" {
+		p = "X-Aegis"
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Opts.HeaderPrefix == p {
+		return false
+	}
+	s.Opts.HeaderPrefix = p
+	return true
+}
+
 // Apply writes `00-panel.caddy` and `10-projects.caddy` atomically and reloads Caddy.
 // If Caddy rejects the config, the previous snippet files are restored immediately.
 func (s *Syncer) Apply(ctx context.Context, projects []store.Project) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.applyLocked(ctx, projects)
+}
 
+// ApplyFromStore acquires Syncer.mu and reads the latest projects from st inside the lock
+// so concurrent reloads or project mutations can never overwrite newer state with stale snapshots.
+func (s *Syncer) ApplyFromStore(ctx context.Context, st *store.Store) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	projects, err := st.ListProjects(ctx)
+	if err != nil {
+		return err
+	}
+	return s.applyLocked(ctx, projects)
+}
+
+func (s *Syncer) applyLocked(ctx context.Context, projects []store.Project) error {
 	if err := os.MkdirAll(s.PanelDir, 0o770); err != nil {
 		return fmt.Errorf("ensure caddy panel dir %q: %w", s.PanelDir, err)
 	}

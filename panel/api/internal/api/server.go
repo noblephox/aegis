@@ -34,6 +34,13 @@ type Server struct {
 	Caddy    *caddy.Client
 	Syncer   *caddy.Syncer
 	mux      *http.ServeMux
+	authMux  *http.ServeMux
+	apiMux   *http.ServeMux
+
+	// projectMu serializes project mutations and Caddy reloads outside SQLite
+	// transactions so Caddy /load never stalls /internal/verify reads and
+	// concurrent reloads cannot overwrite newer mutations with stale snapshots.
+	projectMu sync.Mutex
 
 	caddyCfgMu        sync.RWMutex
 	cachedAppCfg      caddy.AegisAppConfig
@@ -50,7 +57,7 @@ func NewServer(cfg *config.Config, st *store.Store, client *caddy.Client, syncer
 		cachedAppCfg: caddy.AegisAppConfig{HeaderPrefix: "X-Aegis"},
 	}
 	// Prime cached Caddy scope & header_prefix once at construction (non-fatal if Caddy isn't up yet).
-	s.refreshCaddyAppConfig(context.Background())
+	s.refreshCaddyAppConfig(context.Background(), false)
 
 	s.Verifier = auth.NewVerifier(
 		st,
@@ -60,10 +67,26 @@ func NewServer(cfg *config.Config, st *store.Store, client *caddy.Client, syncer
 		s.cachedHeaderPrefix,
 	)
 
+	authMux := http.NewServeMux()
+	authMux.HandleFunc("GET /healthz", s.handleHealth)
+	authMux.Handle("/internal/verify", s.Verifier)
+
+	apiMux := http.NewServeMux()
+	apiMux.HandleFunc("GET /healthz", s.handleHealth)
+	s.registerAPIRoutes(apiMux)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.Handle("/internal/verify", s.Verifier)
+	s.registerAPIRoutes(mux)
 
+	s.authMux = authMux
+	s.apiMux = apiMux
+	s.mux = mux
+	return s
+}
+
+func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/overview", s.withAPIAuth(s.handleOverview))
 	mux.HandleFunc("POST /api/caddy/reload", s.withAPIAuth(s.handleReloadCaddy))
 
@@ -87,16 +110,25 @@ func NewServer(cfg *config.Config, st *store.Store, client *caddy.Client, syncer
 	mux.HandleFunc("POST /api/tokens/{id}/secret", s.withAPIAuth(s.handleRevealTokenSecret))
 	mux.HandleFunc("PUT /api/tokens/{id}", s.withAPIAuth(s.handleUpdateToken))
 	mux.HandleFunc("DELETE /api/tokens/{id}", s.withAPIAuth(s.handleDeleteToken))
-
-	s.mux = mux
-	return s
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
-func (s *Server) refreshCaddyAppConfig(ctx context.Context) (caddy.AegisAppConfig, bool) {
+// AuthHandler returns a handler exposing only /healthz and /internal/verify
+// (used on the host-reachable loopback port when API_LISTEN_ADDR is set).
+func (s *Server) AuthHandler() http.Handler {
+	return s.authMux
+}
+
+// APIHandler returns a handler exposing only /healthz and /api/*
+// (used on the internal Docker-network-only port when API_LISTEN_ADDR is set).
+func (s *Server) APIHandler() http.Handler {
+	return s.apiMux
+}
+
+func (s *Server) refreshCaddyAppConfig(ctx context.Context, triggerResync bool) (caddy.AegisAppConfig, bool) {
 	if s.Cfg.SkipCaddySync || s.Caddy == nil {
 		return caddy.AegisAppConfig{HeaderPrefix: "X-Aegis"}, false
 	}
@@ -112,7 +144,19 @@ func (s *Server) refreshCaddyAppConfig(ctx context.Context) (caddy.AegisAppConfi
 	out := s.cachedAppCfg
 	s.caddyCfgMu.Unlock()
 	if reachable && s.Syncer != nil {
-		s.Syncer.Opts.HeaderPrefix = out.HeaderPrefix
+		if changed := s.Syncer.SetHeaderPrefix(out.HeaderPrefix); changed && triggerResync {
+			go func(prefix string) {
+				s.projectMu.Lock()
+				defer s.projectMu.Unlock()
+				resyncCtx, resyncCancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer resyncCancel()
+				if err := s.Syncer.ApplyFromStore(resyncCtx, s.Store); err != nil {
+					log.Printf("aegis-panel-api: WARNING failed to resync Caddy snippets after header_prefix change to %q: %v", prefix, err)
+				} else {
+					log.Printf("aegis-panel-api: resynchronized Caddy snippets for updated header_prefix=%q", prefix)
+				}
+			}(out.HeaderPrefix)
+		}
 	}
 	return out, reachable
 }
@@ -127,7 +171,7 @@ func (s *Server) getCachedAppConfig() caddy.AegisAppConfig {
 		s.caddyCfgMu.Lock()
 		if time.Now().After(s.cachedAppCfgUntil) {
 			s.cachedAppCfgUntil = time.Now().Add(10 * time.Second)
-			go s.refreshCaddyAppConfig(context.Background())
+			go s.refreshCaddyAppConfig(context.Background(), true)
 		}
 		s.caddyCfgMu.Unlock()
 	}
@@ -187,7 +231,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	var reachable bool
 	var external []caddy.DiscoveredSite
 	if !s.Cfg.SkipCaddySync && s.Caddy != nil {
-		appCfg, ok := s.refreshCaddyAppConfig(ctx)
+		appCfg, ok := s.refreshCaddyAppConfig(ctx, true)
 		scope = appCfg.Scope
 		reachable = ok
 		if reachable {
@@ -254,17 +298,14 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleReloadCaddy(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	projects, err := s.Store.ListProjects(ctx)
-	if err != nil {
-		log.Printf("aegis-panel-api: reload list projects error: %v", err)
-		writeError(w, http.StatusInternalServerError, "internal server error")
-		return
-	}
-	s.refreshCaddyAppConfig(ctx)
-	if err := s.Syncer.Apply(ctx, projects); err != nil {
+	s.projectMu.Lock()
+	defer s.projectMu.Unlock()
+	s.refreshCaddyAppConfig(ctx, false)
+	if err := s.Syncer.ApplyFromStore(ctx, s.Store); err != nil {
 		writeMutationError(w, err)
 		return
 	}
+	auditLog(r, "caddy.reload", s.Cfg.PanelDomain, "manual reload")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -296,7 +337,7 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 	external := []caddy.DiscoveredSite{}
 	reachable := false
 	if !s.Cfg.SkipCaddySync && s.Caddy != nil {
-		_, reachable = s.refreshCaddyAppConfig(ctx)
+		_, reachable = s.refreshCaddyAppConfig(ctx, true)
 		if reachable {
 			if discovered, err := s.Caddy.DiscoverSites(ctx); err == nil {
 				external = s.filterExternalSites(discovered, managed)
@@ -334,7 +375,7 @@ func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"project":           p,
-		"caddyfile_preview": caddy.RenderProjectBlock(p, s.Syncer.Opts, true),
+		"caddyfile_preview": caddy.RenderProjectBlock(p, s.Syncer.SnapshotOpts(), true),
 	})
 }
 
@@ -471,7 +512,7 @@ func (s *Server) handlePreviewProject(w http.ResponseWriter, r *http.Request) {
 		p.ID = pid
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"caddyfile": caddy.RenderProjectBlock(p, s.Syncer.Opts, true),
+		"caddyfile": caddy.RenderProjectBlock(p, s.Syncer.SnapshotOpts(), true),
 	})
 }
 
@@ -504,6 +545,9 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
+	s.projectMu.Lock()
+	defer s.projectMu.Unlock()
+
 	existingManaged, err := s.Store.ListProjects(ctx)
 	if err != nil {
 		log.Printf("aegis-panel-api: create project list error: %v", err)
@@ -519,24 +563,31 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	err = s.Store.RunInTx(ctx, func(tx *store.Tx) error {
 		var txErr error
 		created, txErr = tx.CreateProject(ctx, proj)
-		if txErr != nil {
-			return txErr
-		}
-		all, txErr := tx.ListProjects(ctx)
-		if txErr != nil {
-			return txErr
-		}
-		return s.Syncer.Apply(ctx, all)
+		return txErr
 	})
 	if err != nil {
 		writeMutationError(w, err)
 		return
 	}
 
+	if err := s.Syncer.ApplyFromStore(ctx, s.Store); err != nil {
+		rbCtx, rbCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if rbErr := s.Store.RunInTx(rbCtx, func(tx *store.Tx) error {
+			_, dErr := tx.DeleteProject(rbCtx, created.ID)
+			return dErr
+		}); rbErr != nil {
+			log.Printf("aegis-panel-api: CRITICAL compensating rollback failed after create project %s: %v", created.ID, rbErr)
+		}
+		rbCancel()
+		writeMutationError(w, err)
+		return
+	}
+
 	s.Verifier.Cache.Flush()
+	auditLog(r, "project.create", created.Domain, fmt.Sprintf("id=%s upstream=%s auth=%s", created.ID, created.Upstream, created.AuthMode))
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"project":           created,
-		"caddyfile_preview": caddy.RenderProjectBlock(created, s.Syncer.Opts, true),
+		"caddyfile_preview": caddy.RenderProjectBlock(created, s.Syncer.SnapshotOpts(), true),
 	})
 }
 
@@ -555,6 +606,9 @@ func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 	proj.ID = id
 
 	ctx := r.Context()
+	s.projectMu.Lock()
+	defer s.projectMu.Unlock()
+
 	existingManaged, err := s.Store.ListProjects(ctx)
 	if err != nil {
 		log.Printf("aegis-panel-api: update project list error: %v", err)
@@ -566,28 +620,38 @@ func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var updated store.Project
+	var prev, updated store.Project
 	err = s.Store.RunInTx(ctx, func(tx *store.Tx) error {
 		var txErr error
+		prev, txErr = tx.GetProject(ctx, id)
+		if txErr != nil {
+			return txErr
+		}
 		updated, txErr = tx.UpdateProject(ctx, proj)
-		if txErr != nil {
-			return txErr
-		}
-		all, txErr := tx.ListProjects(ctx)
-		if txErr != nil {
-			return txErr
-		}
-		return s.Syncer.Apply(ctx, all)
+		return txErr
 	})
 	if err != nil {
 		writeMutationError(w, err)
 		return
 	}
 
+	if err := s.Syncer.ApplyFromStore(ctx, s.Store); err != nil {
+		rbCtx, rbCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if rbErr := s.Store.RunInTx(rbCtx, func(tx *store.Tx) error {
+			return tx.RestoreProject(rbCtx, prev)
+		}); rbErr != nil {
+			log.Printf("aegis-panel-api: CRITICAL compensating rollback failed after update project %s: %v", id, rbErr)
+		}
+		rbCancel()
+		writeMutationError(w, err)
+		return
+	}
+
 	s.Verifier.Cache.Flush()
+	auditLog(r, "project.update", updated.Domain, fmt.Sprintf("id=%s upstream=%s auth=%s", updated.ID, updated.Upstream, updated.AuthMode))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"project":           updated,
-		"caddyfile_preview": caddy.RenderProjectBlock(updated, s.Syncer.Opts, true),
+		"caddyfile_preview": caddy.RenderProjectBlock(updated, s.Syncer.SnapshotOpts(), true),
 	})
 }
 
@@ -595,22 +659,34 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	ctx := r.Context()
 
+	s.projectMu.Lock()
+	defer s.projectMu.Unlock()
+
+	var deleted store.Project
 	err := s.Store.RunInTx(ctx, func(tx *store.Tx) error {
-		if _, txErr := tx.DeleteProject(ctx, id); txErr != nil {
-			return txErr
-		}
-		all, txErr := tx.ListProjects(ctx)
-		if txErr != nil {
-			return txErr
-		}
-		return s.Syncer.Apply(ctx, all)
+		var txErr error
+		deleted, txErr = tx.DeleteProject(ctx, id)
+		return txErr
 	})
 	if err != nil {
 		writeMutationError(w, err)
 		return
 	}
 
+	if err := s.Syncer.ApplyFromStore(ctx, s.Store); err != nil {
+		rbCtx, rbCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if rbErr := s.Store.RunInTx(rbCtx, func(tx *store.Tx) error {
+			return tx.RestoreProject(rbCtx, deleted)
+		}); rbErr != nil {
+			log.Printf("aegis-panel-api: CRITICAL compensating rollback failed after delete project %s: %v", id, rbErr)
+		}
+		rbCancel()
+		writeMutationError(w, err)
+		return
+	}
+
 	s.Verifier.Cache.Flush()
+	auditLog(r, "project.delete", deleted.Domain, fmt.Sprintf("id=%s", deleted.ID))
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -671,6 +747,7 @@ func (s *Server) handleRevealUserSecret(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, "failed to decrypt stored credential")
 		return
 	}
+	auditLog(r, "user.secret_reveal", user.Login, fmt.Sprintf("id=%s", user.ID))
 	writeJSON(w, http.StatusOK, map[string]string{"secret": pt})
 }
 
@@ -731,6 +808,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Verifier.Cache.Flush()
+	auditLog(r, "user.create", user.Login, fmt.Sprintf("id=%s enabled=%t", user.ID, user.Enabled))
 	writeJSON(w, http.StatusCreated, map[string]any{"user": user})
 }
 
@@ -791,16 +869,19 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Verifier.Cache.Flush()
+	auditLog(r, "user.update", user.Login, fmt.Sprintf("id=%s enabled=%t password_rotated=%t", user.ID, user.Enabled, newHash != nil))
 	writeJSON(w, http.StatusOK, map[string]any{"user": user})
 }
 
 func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, err := s.Store.DeleteUser(r.Context(), id); err != nil {
+	deleted, err := s.Store.DeleteUser(r.Context(), id)
+	if err != nil {
 		writeMutationError(w, err)
 		return
 	}
 	s.Verifier.Cache.Flush()
+	auditLog(r, "user.delete", deleted.Login, fmt.Sprintf("id=%s", deleted.ID))
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -853,6 +934,7 @@ func (s *Server) handleRevealTokenSecret(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "failed to decrypt stored credential")
 		return
 	}
+	auditLog(r, "token.secret_reveal", tok.Name, fmt.Sprintf("id=%s prefix=%s", tok.ID, tok.Prefix))
 	writeJSON(w, http.StatusOK, map[string]string{"secret": pt})
 }
 
@@ -915,6 +997,7 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		writeMutationError(w, err)
 		return
 	}
+	auditLog(r, "token.create", tok.Name, fmt.Sprintf("id=%s prefix=%s", tok.ID, tok.Prefix))
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"token":  tok,
 		"secret": plaintext,
@@ -960,16 +1043,27 @@ func (s *Server) handleUpdateToken(w http.ResponseWriter, r *http.Request) {
 		writeMutationError(w, err)
 		return
 	}
+	auditLog(r, "token.update", tok.Name, fmt.Sprintf("id=%s enabled=%t", tok.ID, tok.Enabled))
 	writeJSON(w, http.StatusOK, map[string]any{"token": tok})
 }
 
 func (s *Server) handleDeleteToken(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, err := s.Store.DeleteToken(r.Context(), id); err != nil {
+	deleted, err := s.Store.DeleteToken(r.Context(), id)
+	if err != nil {
 		writeMutationError(w, err)
 		return
 	}
+	auditLog(r, "token.delete", deleted.Name, fmt.Sprintf("id=%s prefix=%s", deleted.ID, deleted.Prefix))
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func auditLog(r *http.Request, action, target, detail string) {
+	actor := strings.TrimSpace(r.Header.Get("X-Auth-Username"))
+	if actor == "" {
+		actor = "unknown"
+	}
+	log.Printf("aegis-panel-api: AUDIT actor=%q action=%q target=%q detail=%q", actor, action, target, detail)
 }
 
 // --- Helpers ---

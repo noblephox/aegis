@@ -4,7 +4,7 @@
 
 services:
   panel-api:
-    image: ghcr.io/noblephox/aegis-panel-api:${AEGIS_PANEL_VERSION:-latest}
+    image: ghcr.io/noblephox/aegis-panel-api:${AEGIS_PANEL_VERSION:-v0.2.2}
     restart: unless-stopped
     user: "10001:${CADDY_GID:-998}"
     read_only: true
@@ -21,8 +21,10 @@ services:
       AEGIS_PANEL_PORT: "${AEGIS_PANEL_PORT:-18080}"
       AEGIS_AUTH_PORT: "${AEGIS_AUTH_PORT:-18081}"
       AEGIS_TLS_MODE: "${AEGIS_TLS_MODE:-}"
+      AEGIS_VAULT_KEY: "${AEGIS_VAULT_KEY:-}"
     ports:
       # Loopback-only: Caddy forward_auth calls 127.0.0.1:${AEGIS_AUTH_PORT}/internal/verify
+      # (admin /api/* listens exclusively on internal container port 8082, never exposed to host)
       - "127.0.0.1:${AEGIS_AUTH_PORT:-18081}:8081"
     volumes:
       - aegis_panel_data:/data
@@ -32,7 +34,7 @@ services:
       - /run/caddy:/run/caddy:rw
 
   panel-web:
-    image: ghcr.io/noblephox/aegis-panel-web:${AEGIS_PANEL_VERSION:-latest}
+    image: ghcr.io/noblephox/aegis-panel-web:${AEGIS_PANEL_VERSION:-v0.2.2}
     restart: unless-stopped
     depends_on:
       panel-api:
@@ -45,7 +47,7 @@ services:
     security_opt:
       - no-new-privileges:true
     environment:
-      BACKEND_URL: "http://panel-api:8081/api"
+      BACKEND_URL: "http://panel-api:8082/api"
     ports:
       # Loopback-only: Caddy reverse_proxy forwards https://<AEGIS_PANEL_SUBDOMAIN>.<DOMAIN> here
       - "127.0.0.1:${AEGIS_PANEL_PORT:-18080}:3000"

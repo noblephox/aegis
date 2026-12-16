@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"sort"
 	"sync"
 	"time"
 )
@@ -53,14 +54,28 @@ func (l *FailureLimiter) RecordFailure(key string, now time.Time) {
 				delete(l.buckets, k)
 			}
 		}
-		// Hard bound even under active distinct-key flood: evict oldest half if still full.
+		// Hard bound even under active distinct-key flood: deterministically evict
+		// the half with the oldest last-attempt timestamps (LRU-like) rather than
+		// iterating the Go map in random order.
 		if len(l.buckets) >= maxLimiterBuckets {
-			target := maxLimiterBuckets / 2
-			for k := range l.buckets {
-				delete(l.buckets, k)
-				if len(l.buckets) <= target {
-					break
+			type bucketAge struct {
+				key  string
+				last time.Time
+			}
+			entries := make([]bucketAge, 0, len(l.buckets))
+			for k, times := range l.buckets {
+				var last time.Time
+				if len(times) > 0 {
+					last = times[len(times)-1]
 				}
+				entries = append(entries, bucketAge{key: k, last: last})
+			}
+			sort.Slice(entries, func(i, j int) bool {
+				return entries[i].last.Before(entries[j].last)
+			})
+			evict := len(entries) - maxLimiterBuckets/2
+			for i := 0; i < evict; i++ {
+				delete(l.buckets, entries[i].key)
 			}
 		}
 	}

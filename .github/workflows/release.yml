@@ -16,6 +16,7 @@ permissions:
 env:
   CADDY_VERSION: v2.11.9
   XCADDY_VERSION: v0.4.7
+  CARGO_ZIGBUILD_VERSION: "0.25.0"
 
 jobs:
   resolve-tag:
@@ -187,10 +188,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: cli -> target
-      - name: Install cargo-zigbuild (includes Zig macOS cross-linker)
+      - name: Install pinned cargo-zigbuild (includes Zig macOS cross-linker)
         run: |
           python3 -m venv /tmp/zigbuild-venv
-          /tmp/zigbuild-venv/bin/pip install --no-cache-dir cargo-zigbuild
+          /tmp/zigbuild-venv/bin/pip install --no-cache-dir "cargo-zigbuild==${CARGO_ZIGBUILD_VERSION}"
           echo "/tmp/zigbuild-venv/bin" >> "$GITHUB_PATH"
       - name: Build & package macOS aegis binaries
         run: |

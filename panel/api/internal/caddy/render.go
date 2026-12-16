@@ -27,6 +27,9 @@ func RenderPanelSite(opts RenderOptions) string {
 	b.WriteString(opts.PanelDomain)
 	b.WriteString(" {\n")
 	writeTLSBlock(&b, opts.TLSMode, "require_and_verify")
+	if opts.TLSMode != "internal" {
+		b.WriteString("\theader Strict-Transport-Security \"max-age=31536000; includeSubDomains\"\n")
+	}
 	if len(opts.PanelGroups) == 0 {
 		b.WriteString("\taegis\n")
 	} else {
@@ -80,6 +83,8 @@ func RenderProjectBlock(p store.Project, opts RenderOptions, redactSecret bool) 
 		if opts.TLSMode == "internal" {
 			b.WriteString("\ttls internal\n")
 		}
+		// Even on public projects, strip spoofed incoming X-Aegis-* headers/trailers/Connection tokens.
+		b.WriteString("\taegis {\n\t\tmode optional\n\t}\n")
 		b.WriteString("\treverse_proxy ")
 		b.WriteString(p.Upstream)
 		b.WriteString("\n}\n")

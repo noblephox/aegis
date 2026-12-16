@@ -73,9 +73,11 @@ type Token struct {
 	UpdatedAt    string  `json:"updated_at"`
 }
 
-// Store wraps SQLite persistence.
+// Store wraps SQLite persistence with separate reader and writer pools so
+// WAL-mode reads (such as /internal/verify) never block behind writers.
 type Store struct {
-	db *sql.DB
+	db  *sql.DB // single-connection writer pool
+	rdb *sql.DB // concurrent read-only WAL pool
 }
 
 type queryer interface {
@@ -86,12 +88,12 @@ type queryer interface {
 
 // Open opens (or creates) the SQLite database at path with WAL mode and foreign keys enabled.
 func Open(path string) (*Store, error) {
-	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)", path)
-	db, err := sql.Open("sqlite", dsn)
+	writeDSN := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_txlock=immediate", path)
+	db, err := sql.Open("sqlite", writeDSN)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %q: %w", path, err)
 	}
-	// Single serialized SQLite connection avoids BEGIN DEFERRED upgrade SQLITE_BUSY races.
+	// Single serialized writer pool with IMMEDIATE transactions avoids SQLITE_BUSY upgrade races.
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 
@@ -106,12 +108,37 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate sqlite: %w", err)
 	}
+
+	readDSN := fmt.Sprintf("file:%s?_pragma=query_only(ON)&_pragma=busy_timeout(5000)&mode=ro", path)
+	rdb, err := sql.Open("sqlite", readDSN)
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open sqlite reader %q: %w", path, err)
+	}
+	rdb.SetMaxOpenConns(8)
+	rdb.SetMaxIdleConns(4)
+	if err := rdb.Ping(); err != nil {
+		_ = rdb.Close()
+		_ = db.Close()
+		return nil, fmt.Errorf("ping sqlite reader %q: %w", path, err)
+	}
+	s.rdb = rdb
 	return s, nil
 }
 
-// Close closes the underlying SQLite connection.
+// Close closes the underlying SQLite reader and writer connections.
 func (s *Store) Close() error {
-	return s.db.Close()
+	var err1, err2 error
+	if s.rdb != nil {
+		err1 = s.rdb.Close()
+	}
+	if s.db != nil {
+		err2 = s.db.Close()
+	}
+	if err1 != nil {
+		return err1
+	}
+	return err2
 }
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -258,7 +285,7 @@ func isUniqueConstraintErr(err error) bool {
 // --- Projects ---
 
 func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
-	return listProjectsQ(ctx, s.db)
+	return listProjectsQ(ctx, s.rdb)
 }
 
 func (t *Tx) ListProjects(ctx context.Context) ([]Project, error) {
@@ -306,7 +333,7 @@ func listProjectsQ(ctx context.Context, q queryer) ([]Project, error) {
 }
 
 func (s *Store) GetProject(ctx context.Context, id string) (Project, error) {
-	return getProjectQ(ctx, s.db, id)
+	return getProjectQ(ctx, s.rdb, id)
 }
 
 func (t *Tx) GetProject(ctx context.Context, id string) (Project, error) {
@@ -339,7 +366,7 @@ func getProjectQ(ctx context.Context, q queryer, id string) (Project, error) {
 }
 
 func (s *Store) GetProjectByDomain(ctx context.Context, domain string) (Project, error) {
-	row := s.db.QueryRowContext(ctx, `
+	row := s.rdb.QueryRowContext(ctx, `
 		SELECT id, name, domain, upstream, enabled, auth_mode,
 		       mtls_enabled, mtls_groups_json, mtls_match,
 		       users_enabled, tokens_enabled, note, created_at, updated_at
@@ -352,11 +379,11 @@ func (s *Store) GetProjectByDomain(ctx context.Context, domain string) (Project,
 	if err != nil {
 		return Project{}, err
 	}
-	p.UserIDs, err = projectUserIDsQ(ctx, s.db, p.ID)
+	p.UserIDs, err = projectUserIDsQ(ctx, s.rdb, p.ID)
 	if err != nil {
 		return Project{}, err
 	}
-	p.TokenIDs, err = projectTokenIDsQ(ctx, s.db, p.ID)
+	p.TokenIDs, err = projectTokenIDsQ(ctx, s.rdb, p.ID)
 	if err != nil {
 		return Project{}, err
 	}
@@ -462,6 +489,45 @@ func (t *Tx) DeleteProject(ctx context.Context, id string) (Project, error) {
 	return existing, nil
 }
 
+// RestoreProject upserts a previously captured Project snapshot (used as a
+// compensating rollback if an external Caddy reload fails after commit).
+func (t *Tx) RestoreProject(ctx context.Context, p Project) error {
+	if p.MTLSGroups == nil {
+		p.MTLSGroups = []string{}
+	}
+	groupsJSON, err := json.Marshal(p.MTLSGroups)
+	if err != nil {
+		return err
+	}
+	_, err = t.tx.ExecContext(ctx, `
+		INSERT INTO projects (
+			id, name, domain, upstream, enabled, auth_mode,
+			mtls_enabled, mtls_groups_json, mtls_match,
+			users_enabled, tokens_enabled, note, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			name = excluded.name,
+			domain = excluded.domain,
+			upstream = excluded.upstream,
+			enabled = excluded.enabled,
+			auth_mode = excluded.auth_mode,
+			mtls_enabled = excluded.mtls_enabled,
+			mtls_groups_json = excluded.mtls_groups_json,
+			mtls_match = excluded.mtls_match,
+			users_enabled = excluded.users_enabled,
+			tokens_enabled = excluded.tokens_enabled,
+			note = excluded.note,
+			created_at = excluded.created_at,
+			updated_at = excluded.updated_at
+	`, p.ID, p.Name, p.Domain, p.Upstream, boolToInt(p.Enabled), p.AuthMode,
+		boolToInt(p.MTLSEnabled), string(groupsJSON), p.MTLSMatch,
+		boolToInt(p.UsersEnabled), boolToInt(p.TokensEnabled), p.Note, p.CreatedAt, p.UpdatedAt)
+	if err != nil {
+		return err
+	}
+	return replaceProjectLinks(ctx, t.tx, p.ID, p.UserIDs, p.TokenIDs)
+}
+
 func replaceProjectLinks(ctx context.Context, q queryer, projectID string, userIDs, tokenIDs []string) error {
 	if _, err := q.ExecContext(ctx, `DELETE FROM project_users WHERE project_id = ?`, projectID); err != nil {
 		return err
@@ -558,7 +624,7 @@ func scanProjectRow(row rowScanner) (Project, error) {
 // --- Users ---
 
 func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.rdb.QueryContext(ctx, `
 		SELECT u.id, u.name, u.login, u.password_hash, u.password_enc, u.enabled, u.note,
 		       u.last_auth_at, u.created_at, u.updated_at,
 		       COUNT(pu.project_id) AS project_count
@@ -583,7 +649,7 @@ func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 }
 
 func (s *Store) GetUser(ctx context.Context, id string) (User, error) {
-	row := s.db.QueryRowContext(ctx, `
+	row := s.rdb.QueryRowContext(ctx, `
 		SELECT u.id, u.name, u.login, u.password_hash, u.password_enc, u.enabled, u.note,
 		       u.last_auth_at, u.created_at, u.updated_at,
 		       COUNT(pu.project_id) AS project_count
@@ -601,7 +667,7 @@ func (s *Store) GetUser(ctx context.Context, id string) (User, error) {
 
 // GetAssignedUserByLogin returns an enabled user if and only if they are assigned to projectID.
 func (s *Store) GetAssignedUserByLogin(ctx context.Context, projectID, login string) (User, error) {
-	row := s.db.QueryRowContext(ctx, `
+	row := s.rdb.QueryRowContext(ctx, `
 		SELECT u.id, u.name, u.login, u.password_hash, u.password_enc, u.enabled, u.note,
 		       u.last_auth_at, u.created_at, u.updated_at, 1
 		FROM users u
@@ -706,7 +772,7 @@ func scanUserWithCount(row rowScanner) (User, error) {
 // --- Tokens ---
 
 func (s *Store) ListTokens(ctx context.Context) ([]Token, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.rdb.QueryContext(ctx, `
 		SELECT t.id, t.name, t.prefix, t.token_hash, t.token_enc, t.enabled, t.expires_at, t.note,
 		       t.last_used_at, t.created_at, t.updated_at,
 		       COUNT(pt.project_id) AS project_count
@@ -731,7 +797,7 @@ func (s *Store) ListTokens(ctx context.Context) ([]Token, error) {
 }
 
 func (s *Store) GetToken(ctx context.Context, id string) (Token, error) {
-	row := s.db.QueryRowContext(ctx, `
+	row := s.rdb.QueryRowContext(ctx, `
 		SELECT t.id, t.name, t.prefix, t.token_hash, t.token_enc, t.enabled, t.expires_at, t.note,
 		       t.last_used_at, t.created_at, t.updated_at,
 		       COUNT(pt.project_id) AS project_count
@@ -749,7 +815,7 @@ func (s *Store) GetToken(ctx context.Context, id string) (Token, error) {
 
 // ListAssignedTokensForProject returns all enabled tokens assigned to projectID.
 func (s *Store) ListAssignedTokensForProject(ctx context.Context, projectID string) ([]Token, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.rdb.QueryContext(ctx, `
 		SELECT t.id, t.name, t.prefix, t.token_hash, t.token_enc, t.enabled, t.expires_at, t.note,
 		       t.last_used_at, t.created_at, t.updated_at, 1
 		FROM tokens t

@@ -505,7 +505,7 @@ pub fn parse_cert_pem(pem_str: &str) -> Result<ParsedCert> {
         .map_err(|e| AegisError::general(format!("failed to re-encode certificate DER: {e}")))?;
 
     let serial_hex = format_serial_hex(&cert.tbs_certificate.serial_number);
-    let subject_cn = extract_rdn_attr(&cert.tbs_certificate.subject, CN)?;
+    let subject_cn = extract_single_rdn_attr(&cert.tbs_certificate.subject, CN, "CommonName")?;
     let subject_o = extract_rdn_attr(&cert.tbs_certificate.subject, O)?;
 
     let not_before = x509_time_to_datetime(&cert.tbs_certificate.validity.not_before);
@@ -718,6 +718,27 @@ fn parse_crl_reason(reason: &str) -> Option<CrlReason> {
         "cessation_of_operation" => Some(CrlReason::CessationOfOperation),
         _ => None, // RFC 5280 §5.3.1: omit reasonCode for unspecified
     }
+}
+
+fn extract_single_rdn_attr(
+    name: &Name,
+    oid: ObjectIdentifier,
+    label: &str,
+) -> Result<Option<String>> {
+    let mut found: Option<String> = None;
+    for rdn in &name.0 {
+        for atv in rdn.0.iter() {
+            if atv.oid == oid {
+                if found.is_some() {
+                    return Err(AegisError::general(format!(
+                        "malformed certificate: multiple Subject {label} attributes"
+                    )));
+                }
+                found = Some(decode_directory_string(&atv.value)?);
+            }
+        }
+    }
+    Ok(found)
 }
 
 fn extract_rdn_attr(name: &Name, oid: ObjectIdentifier) -> Result<Option<String>> {

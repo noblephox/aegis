@@ -13,7 +13,11 @@ import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
 export const SIDEBAR_AUTO_COLLAPSE_BELOW = 1280
 
 const writeCookie = (open: boolean) => {
-  document.cookie = `sidebar_state=${open}; path=/; max-age=${60 * 60 * 24 * 7}; SameSite=Lax`
+  const secure =
+    typeof window !== "undefined" && window.location.protocol === "https:"
+      ? "; Secure"
+      : ""
+  document.cookie = `sidebar_state=${open}; path=/; max-age=${60 * 60 * 24 * 7}; SameSite=Lax${secure}`
 }
 
 /**

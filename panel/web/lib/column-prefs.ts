@@ -95,8 +95,9 @@ export function syncColumnPrefsCookie(
       const [oldest] = keys.splice(idx, 1)
       delete map[oldest]
     }
+    const secure = window.location.protocol === "https:" ? "; Secure" : ""
     if (keys.length === 0) {
-      document.cookie = `${COLUMN_PREFS_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`
+      document.cookie = `${COLUMN_PREFS_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax${secure}`
       return
     }
     let encoded = encodeURIComponent(JSON.stringify(map))
@@ -111,10 +112,10 @@ export function syncColumnPrefsCookie(
       encoded = encodeURIComponent(JSON.stringify(map))
     }
     if (keys.length === 0) {
-      document.cookie = `${COLUMN_PREFS_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`
+      document.cookie = `${COLUMN_PREFS_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax${secure}`
       return
     }
-    document.cookie = `${COLUMN_PREFS_COOKIE}=${encoded}; Path=/; Max-Age=31536000; SameSite=Lax`
+    document.cookie = `${COLUMN_PREFS_COOKIE}=${encoded}; Path=/; Max-Age=31536000; SameSite=Lax${secure}`
   } catch {
     // Restricted cookie environments: localStorage + in-memory cache still work.
   }

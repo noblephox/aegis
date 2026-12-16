@@ -29,6 +29,7 @@ type Config struct {
 	PanelPort       int
 	AuthPort        int
 	ListenAddr      string
+	APIListenAddr   string // Optional dedicated bind address for /api/* (e.g. ":8082" internal-only in Docker). Empty = serve both on ListenAddr.
 	TLSMode         string // "" (default Caddy auto HTTPS) or "internal" (for local/dev testing)
 	DataDir         string
 	SharedDir       string
@@ -112,7 +113,8 @@ func Load() (*Config, error) {
 		PanelGroups:    panelGroups,
 		PanelPort:      panelPort,
 		AuthPort:       authPort,
-		ListenAddr:     envString("LISTEN_ADDR", ":8081"),
+		ListenAddr:     envString("LISTEN_ADDR", "127.0.0.1:8081"),
+		APIListenAddr:  strings.TrimSpace(os.Getenv("API_LISTEN_ADDR")),
 		TLSMode:        tlsMode,
 		DataDir:        envString("DATA_DIR", "/data"),
 		SharedDir:      envString("SHARED_DIR", "/shared"),
@@ -126,16 +128,20 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("create DATA_DIR %q: %w", cfg.DataDir, err)
 	}
 	_ = os.Chmod(cfg.DataDir, 0o700)
-	secrets, err := loadOrInitSecrets(filepath.Join(cfg.DataDir, "secrets.json"))
+	externalVaultKey := strings.TrimSpace(os.Getenv("AEGIS_VAULT_KEY"))
+	secrets, err := loadOrInitSecrets(filepath.Join(cfg.DataDir, "secrets.json"), externalVaultKey != "")
 	if err != nil {
 		return nil, err
 	}
-	// Allow explicit overrides from environment (useful in dev/CI).
+	// Allow explicit overrides from environment (useful for external secret injection or dev/CI).
 	if v := strings.TrimSpace(os.Getenv("PROXY_SECRET")); v != "" {
 		secrets.ProxySecret = v
 	}
 	if v := strings.TrimSpace(os.Getenv("BACKEND_TOKEN")); v != "" {
 		secrets.BackendToken = v
+	}
+	if externalVaultKey != "" {
+		secrets.VaultKeyHex = externalVaultKey
 	}
 	if err := validateSecrets(secrets); err != nil {
 		return nil, fmt.Errorf("invalid secrets: %w", err)
@@ -178,7 +184,7 @@ func randomHex(nBytes int) (string, error) {
 	return hex.EncodeToString(buf), nil
 }
 
-func loadOrInitSecrets(path string) (Secrets, error) {
+func loadOrInitSecrets(path string, hasExternalVaultKey bool) (Secrets, error) {
 	raw, err := os.ReadFile(path)
 	if err == nil {
 		var s Secrets
@@ -210,7 +216,7 @@ func loadOrInitSecrets(path string) (Secrets, error) {
 			}
 			changed = true
 		}
-		if s.VaultKeyHex == "" {
+		if !hasExternalVaultKey && s.VaultKeyHex == "" {
 			if s.VaultKeyHex, err = randomHex(32); err != nil {
 				return Secrets{}, err
 			}
@@ -240,8 +246,10 @@ func loadOrInitSecrets(path string) (Secrets, error) {
 	if s.CacheHMACKeyHex, err = randomHex(32); err != nil {
 		return Secrets{}, err
 	}
-	if s.VaultKeyHex, err = randomHex(32); err != nil {
-		return Secrets{}, err
+	if !hasExternalVaultKey {
+		if s.VaultKeyHex, err = randomHex(32); err != nil {
+			return Secrets{}, err
+		}
 	}
 	if err := writeAtomic(path, s, 0o600); err != nil {
 		return Secrets{}, err

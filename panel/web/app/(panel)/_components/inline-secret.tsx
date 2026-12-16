@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { CheckIcon, CopyIcon, EyeIcon, EyeOffIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -15,11 +15,13 @@ import { describeError } from "@/lib/api"
 import { TOUCH_FIELD } from "@/lib/touch-field"
 
 const MASK = "••••••••••••"
+const AUTO_HIDE_MS = 60_000
 
 /**
  * Compact masked secret cell for table rows. Fetches the plaintext secret
  * on demand via POST only when the operator clicks Reveal or Copy, so
  * plaintext credentials never travel in SSR HTML or list payloads.
+ * Revealed values are wiped from React state on Hide, tab hide, or after 60s.
  */
 export function InlineSecret({
   hasSecret,
@@ -37,17 +39,32 @@ export function InlineSecret({
   const [busy, setBusy] = useState(false)
   const [copied, setCopied] = useState(false)
 
-  const ensureSecret = useCallback(async () => {
-    if (value !== null) return value
+  const hideAndWipe = useCallback(() => {
+    setShown(false)
+    setValue(null)
+  }, [])
+
+  useEffect(() => {
+    if (!shown) return
+    const timer = window.setTimeout(hideAndWipe, AUTO_HIDE_MS)
+    const onVisibility = () => {
+      if (document.hidden) hideAndWipe()
+    }
+    document.addEventListener("visibilitychange", onVisibility)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener("visibilitychange", onVisibility)
+    }
+  }, [shown, hideAndWipe])
+
+  const fetchSecret = useCallback(async () => {
     setBusy(true)
     try {
-      const secret = await onReveal()
-      setValue(secret)
-      return secret
+      return await onReveal()
     } finally {
       setBusy(false)
     }
-  }, [onReveal, value])
+  }, [onReveal])
 
   if (!hasSecret) {
     return (
@@ -59,11 +76,12 @@ export function InlineSecret({
 
   const toggleReveal = async () => {
     if (shown) {
-      setShown(false)
+      hideAndWipe()
       return
     }
     try {
-      await ensureSecret()
+      const secret = await fetchSecret()
+      setValue(secret)
       setShown(true)
     } catch (err) {
       toast.add({ title: describeError(err), type: "error" })
@@ -72,7 +90,7 @@ export function InlineSecret({
 
   const handleCopy = async () => {
     try {
-      const secret = await ensureSecret()
+      const secret = shown && value !== null ? value : await fetchSecret()
       await navigator.clipboard.writeText(secret)
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1500)
@@ -83,10 +101,7 @@ export function InlineSecret({
 
   return (
     <div className="relative z-10 flex min-w-0 items-center gap-1">
-      <span
-        className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground"
-        title={shown && value ? value : undefined}
-      >
+      <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
         {shown && value ? value : fallback || MASK}
       </span>
       <Button
@@ -120,7 +135,8 @@ export function InlineSecret({
 
 /**
  * Form-card masked secret field that fetches the stored credential on demand
- * via POST only when the operator clicks Reveal or Copy.
+ * via POST only when the operator clicks Reveal or Copy, and wipes it from
+ * state on Hide, tab hide, or after 60 seconds.
  */
 export function StoredSecretField({
   id,
@@ -138,26 +154,42 @@ export function StoredSecretField({
   const [busy, setBusy] = useState(false)
   const [copied, setCopied] = useState(false)
 
-  const ensureSecret = useCallback(async () => {
-    if (value !== null) return value
+  const hideAndWipe = useCallback(() => {
+    setShown(false)
+    setValue(null)
+    onRevealedValue?.(null)
+  }, [onRevealedValue])
+
+  useEffect(() => {
+    if (!shown) return
+    const timer = window.setTimeout(hideAndWipe, AUTO_HIDE_MS)
+    const onVisibility = () => {
+      if (document.hidden) hideAndWipe()
+    }
+    document.addEventListener("visibilitychange", onVisibility)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener("visibilitychange", onVisibility)
+    }
+  }, [shown, hideAndWipe])
+
+  const fetchSecret = useCallback(async () => {
     setBusy(true)
     try {
-      const secret = await onReveal()
-      setValue(secret)
-      return secret
+      return await onReveal()
     } finally {
       setBusy(false)
     }
-  }, [onReveal, value])
+  }, [onReveal])
 
   const toggleReveal = async () => {
     if (shown) {
-      setShown(false)
-      onRevealedValue?.(null)
+      hideAndWipe()
       return
     }
     try {
-      const secret = await ensureSecret()
+      const secret = await fetchSecret()
+      setValue(secret)
       setShown(true)
       onRevealedValue?.(secret)
     } catch (err) {
@@ -167,7 +199,7 @@ export function StoredSecretField({
 
   const handleCopy = async () => {
     try {
-      const secret = await ensureSecret()
+      const secret = shown && value !== null ? value : await fetchSecret()
       await navigator.clipboard.writeText(secret)
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1500)

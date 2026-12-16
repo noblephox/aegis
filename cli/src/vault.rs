@@ -247,7 +247,7 @@ impl VaultStore {
             );
         }
 
-        let raw = fs::read_to_string(&path)?;
+        let raw = read_file_to_string_limited(&path, MAX_INPUT_FILE_BYTES)?;
         let env: VaultEnvelope = serde_json::from_str(&raw).map_err(|_| {
             AegisError::auth(format!(
                 "failed to unlock scope \"{scope}\": wrong passphrase or corrupted vault"
@@ -520,6 +520,32 @@ fn sync_dir(dir: &Path) {
     }
     #[cfg(not(unix))]
     let _ = dir;
+}
+
+/// Maximum size (16 MiB) allowed when reading vaults or X.509 PEM files from disk.
+pub const MAX_INPUT_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Read a UTF-8 file from disk with a hard upper size limit to prevent memory exhaustion.
+pub fn read_file_to_string_limited(path: &Path, max_bytes: u64) -> Result<String> {
+    use std::io::Read;
+    let file = File::open(path)?;
+    let meta = file.metadata()?;
+    if meta.len() > max_bytes {
+        return Err(AegisError::general(format!(
+            "file {} exceeds maximum allowed size ({max_bytes} bytes)",
+            path.display()
+        )));
+    }
+    let mut buf = String::new();
+    let mut limited = file.take(max_bytes + 1);
+    limited.read_to_string(&mut buf)?;
+    if buf.len() as u64 > max_bytes {
+        return Err(AegisError::general(format!(
+            "file {} exceeds maximum allowed size ({max_bytes} bytes)",
+            path.display()
+        )));
+    }
+    Ok(buf)
 }
 
 /// Create `path` (and any missing parents) with mode `0700` at creation time on Unix.

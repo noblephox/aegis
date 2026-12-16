@@ -2,7 +2,13 @@
 
 import { useCallback, useMemo, useState } from "react"
 import { useRouter } from "next/navigation"
-import { DicesIcon, SaveIcon, Trash2Icon } from "lucide-react"
+import {
+  DicesIcon,
+  EyeIcon,
+  EyeOffIcon,
+  SaveIcon,
+  Trash2Icon,
+} from "lucide-react"
 
 import { StoredSecretField } from "@/app/(panel)/_components/inline-secret"
 import { ActionButton } from "@/components/kit/action-button"
@@ -23,6 +29,12 @@ import {
   FieldLabel,
 } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupInput,
+} from "@/components/ui/input-group"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { toast } from "@/components/ui/toast"
@@ -74,6 +86,7 @@ export function UserFormScreen({ initial }: { initial?: UserRecord }) {
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [savedClean, setSavedClean] = useState(false)
+  const [showPassword, setShowPassword] = useState(false)
 
   const dirty = useMemo(
     () => !savedClean && JSON.stringify(draft) !== JSON.stringify(baseline),
@@ -274,20 +287,42 @@ export function UserFormScreen({ initial }: { initial?: UserRecord }) {
                     ) : null}
                   </FieldLabel>
                   <div className="flex items-center gap-2">
-                    <Input
-                      id="user-password"
-                      type="text"
-                      className="font-mono"
-                      value={draft.password}
-                      onChange={(e) =>
-                        setDraft((d) => ({ ...d, password: e.target.value }))
-                      }
-                      autoComplete="new-password"
-                      spellCheck={false}
-                      autoCorrect="off"
-                      autoCapitalize="off"
-                      required={!isEdit}
-                    />
+                    <InputGroup className="flex-1">
+                      <InputGroupInput
+                        id="user-password"
+                        type={showPassword ? "text" : "password"}
+                        className="font-mono"
+                        value={draft.password}
+                        onChange={(e) =>
+                          setDraft((d) => ({ ...d, password: e.target.value }))
+                        }
+                        autoComplete="new-password"
+                        spellCheck={false}
+                        autoCorrect="off"
+                        autoCapitalize="off"
+                        data-1p-ignore=""
+                        data-lpignore="true"
+                        data-bwignore=""
+                        data-form-type="other"
+                        required={!isEdit}
+                      />
+                      <InputGroupAddon align="inline-end">
+                        <InputGroupButton
+                          size="icon-xs"
+                          aria-label={
+                            showPassword ? "Hide password" : "Show password"
+                          }
+                          aria-pressed={showPassword}
+                          onClick={() => setShowPassword((v) => !v)}
+                        >
+                          {showPassword ? (
+                            <EyeOffIcon aria-hidden />
+                          ) : (
+                            <EyeIcon aria-hidden />
+                          )}
+                        </InputGroupButton>
+                      </InputGroupAddon>
+                    </InputGroup>
                     <Button
                       type="button"
                       variant="outline"

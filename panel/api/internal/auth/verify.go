@@ -38,12 +38,16 @@ type Verifier struct {
 	InternalSecret   string
 	Cache            *VerifiedCache
 	Limiter          *FailureLimiter
+	AcctLimiter      *FailureLimiter
 	ScopeFunc        func() string
 	HeaderPrefixFunc func() string
 	NowFunc          func() time.Time
 
 	argonSem    chan struct{}
 	touchCh     chan touchEvent
+	touchWg     sync.WaitGroup
+	touchClose  sync.Once
+	touchClosed bool
 	touchMu     sync.Mutex
 	lastTouched map[string]time.Time
 }
@@ -61,6 +65,7 @@ func NewVerifier(st *store.Store, internalSecret, cacheHMACKeyHex string, scopeF
 		InternalSecret:   internalSecret,
 		Cache:            NewVerifiedCache(cacheHMACKeyHex, 60*time.Second),
 		Limiter:          NewFailureLimiter(10, time.Minute),
+		AcctLimiter:      NewFailureLimiter(30, time.Minute),
 		ScopeFunc:        scopeFunc,
 		HeaderPrefixFunc: headerPrefixFunc,
 		NowFunc:          time.Now,
@@ -68,11 +73,25 @@ func NewVerifier(st *store.Store, internalSecret, cacheHMACKeyHex string, scopeF
 		touchCh:          make(chan touchEvent, 256),
 		lastTouched:      make(map[string]time.Time),
 	}
+	v.touchWg.Add(1)
 	go v.touchWorker()
 	return v
 }
 
+// Close stops accepting new last-used updates and waits for the background
+// touchWorker goroutine to drain cleanly before the database is closed.
+func (v *Verifier) Close() {
+	v.touchClose.Do(func() {
+		v.touchMu.Lock()
+		v.touchClosed = true
+		close(v.touchCh)
+		v.touchMu.Unlock()
+	})
+	v.touchWg.Wait()
+}
+
 func (v *Verifier) touchWorker() {
+	defer v.touchWg.Done()
 	for ev := range v.touchCh {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		if ev.isToken {
@@ -183,27 +202,28 @@ func (v *Verifier) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if proj.UsersEnabled {
 		if login, password, ok := extractBasicAuth(r); ok {
 			ipKey := "ip:" + ip
-			// Scoped to (ip, project, login) so a single attacker IP cannot lock out a user globally.
-			loginKey := "login:" + ip + ":" + proj.ID + ":" + login
-			if v.Limiter.IsLimited(ipKey, now) || v.Limiter.IsLimited(loginKey, now) {
+			// Cross-IP per-account limit prevents distributed brute force on one login,
+			// while checking VerifiedCache first ensures valid cached credentials behind
+			// a shared corporate NAT are not locked out by another client's bad guesses.
+			acctKey := "acct:" + proj.ID + ":" + login
+			user, verified, busy, limited := v.checkBasicUser(ctx, proj.ID, login, password, ipKey, acctKey, now)
+			if limited {
 				w.Header().Set("Retry-After", "60")
 				http.Error(w, "aegis: too many failed authentication attempts", http.StatusTooManyRequests)
 				return
 			}
-			user, verified, busy := v.checkBasicUser(ctx, proj.ID, login, password, now)
 			if busy {
 				w.Header().Set("Retry-After", "1")
 				http.Error(w, "aegis: authentication service busy", http.StatusServiceUnavailable)
 				return
 			}
 			if verified {
-				v.Limiter.Reset(loginKey)
 				v.touchUserThrottled(user.ID, now)
-				writeAllowed(w, prefix, "basic", user.Login, "", v.scope(), "", true)
+				writeAllowed(w, prefix, "basic", "basic:"+user.Login, "", v.scope(), "", true)
 				return
 			}
 			v.Limiter.RecordFailure(ipKey, now)
-			v.Limiter.RecordFailure(loginKey, now)
+			v.AcctLimiter.RecordFailure(acctKey, now)
 		}
 	}
 
@@ -301,32 +321,37 @@ func (v *Verifier) acquireArgonSlot(ctx context.Context) bool {
 	}
 }
 
-func (v *Verifier) checkBasicUser(ctx context.Context, projectID, login, password string, now time.Time) (user store.User, ok bool, busy bool) {
+func (v *Verifier) checkBasicUser(ctx context.Context, projectID, login, password, ipKey, acctKey string, now time.Time) (user store.User, ok bool, busy bool, limited bool) {
 	if login == "" || password == "" || len(password) > MaxPasswordLen {
-		return store.User{}, false, false
+		return store.User{}, false, false, false
 	}
 	user, err := v.Store.GetAssignedUserByLogin(ctx, projectID, login)
-	if err != nil {
-		// Equalize timing for unknown/unassigned users inside the same bounded Argon2id semaphore.
-		if !v.acquireArgonSlot(ctx) {
-			return store.User{}, false, true
-		}
-		defer func() { <-v.argonSem }()
-		_ = VerifyPassword(password, dummyArgon2Hash)
-		return store.User{}, false, false
+	if err == nil && v.Cache.Has(projectID, user.ID, user.PasswordHash, password, now) {
+		return user, true, false, false
 	}
-	if v.Cache.Has(projectID, user.ID, user.PasswordHash, password, now) {
-		return user, true, false
+	if v.Limiter.IsLimited(ipKey, now) || v.AcctLimiter.IsLimited(acctKey, now) {
+		return store.User{}, false, false, true
+	}
+	if err != nil {
+		// Equalize timing for unknown/unassigned users only when an Argon2id slot is
+		// immediately idle so rotating-IP floods of bogus usernames cannot starve valid logins.
+		select {
+		case v.argonSem <- struct{}{}:
+			_ = VerifyPassword(password, dummyArgon2Hash)
+			<-v.argonSem
+		default:
+		}
+		return store.User{}, false, false, false
 	}
 	if !v.acquireArgonSlot(ctx) {
-		return store.User{}, false, true
+		return store.User{}, false, true, false
 	}
 	defer func() { <-v.argonSem }()
 	if !VerifyPassword(password, user.PasswordHash) {
-		return store.User{}, false, false
+		return store.User{}, false, false, false
 	}
 	v.Cache.Put(projectID, user.ID, user.PasswordHash, password, now)
-	return user, true, false
+	return user, true, false, false
 }
 
 func extractToken(r *http.Request) (tok string, fromAuthorizationHeader bool) {
@@ -400,33 +425,29 @@ func writeAllowed(w http.ResponseWriter, prefix, method, user, groups, scope, se
 	w.WriteHeader(http.StatusOK)
 }
 
-func (v *Verifier) shouldTouch(key string, now time.Time) bool {
+func (v *Verifier) enqueueTouch(key string, ev touchEvent, now time.Time) {
 	v.touchMu.Lock()
 	defer v.touchMu.Unlock()
+	if v.touchClosed {
+		return
+	}
 	if prev, ok := v.lastTouched[key]; ok && now.Sub(prev) < time.Minute {
-		return false
+		return
 	}
 	if len(v.lastTouched) > 4096 {
 		v.lastTouched = make(map[string]time.Time)
 	}
 	v.lastTouched[key] = now
-	return true
+	select {
+	case v.touchCh <- ev:
+	default:
+	}
 }
 
 func (v *Verifier) touchUserThrottled(id string, now time.Time) {
-	if v.shouldTouch("u:"+id, now) {
-		select {
-		case v.touchCh <- touchEvent{isToken: false, id: id}:
-		default:
-		}
-	}
+	v.enqueueTouch("u:"+id, touchEvent{isToken: false, id: id}, now)
 }
 
 func (v *Verifier) touchTokenThrottled(id string, now time.Time) {
-	if v.shouldTouch("t:"+id, now) {
-		select {
-		case v.touchCh <- touchEvent{isToken: true, id: id}:
-		default:
-		}
-	}
+	v.enqueueTouch("t:"+id, touchEvent{isToken: true, id: id}, now)
 }

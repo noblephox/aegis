@@ -135,6 +135,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		},
 	}
 	env.srv = NewServer(cfg, st, client, syncer)
+	t.Cleanup(func() { env.srv.Verifier.Close() })
 	return env
 }
 
@@ -285,13 +286,16 @@ func TestEndToEndProjectsUsersTokensAndForwardAuth(t *testing.T) {
 		t.Fatalf("expected returned custom secret to match")
 	}
 
-	// 3. Reject Caddyfile injection, self-exposure internal ports, cloud metadata, & external domain collisions.
+	// 3. Reject Caddyfile injection, self-exposure internal ports, unspecified/multicast/metadata IPs, & external domain collisions.
 	for _, bad := range []map[string]any{
 		{"name": "Bad", "domain": "aegis.example.com", "upstream": "127.0.0.1:8000", "auth_mode": "public"},
 		{"name": "Bad", "domain": "legacy.example.com", "upstream": "127.0.0.1:8000", "auth_mode": "public"},
 		{"name": "Bad", "domain": "self.example.com", "upstream": "127.0.0.1:18080", "auth_mode": "public"},
 		{"name": "Bad", "domain": "self2.example.com", "upstream": "localhost:18081", "auth_mode": "public"},
+		{"name": "Bad", "domain": "unspec4.example.com", "upstream": "0.0.0.0:18080", "auth_mode": "public"},
+		{"name": "Bad", "domain": "unspec6.example.com", "upstream": "[::]:18080", "auth_mode": "public"},
 		{"name": "Bad", "domain": "meta.example.com", "upstream": "169.254.169.254:80", "auth_mode": "public"},
+		{"name": "Bad", "domain": "gcpmeta.example.com", "upstream": "metadata.google.internal:80", "auth_mode": "public"},
 		{"name": "Bad", "domain": "test.example.com", "upstream": "127.0.0.1:8000 {\n respond hacked\n}", "auth_mode": "public"},
 		{"name": "Bad", "domain": "test.example.com", "upstream": "127.0.0.1:8000", "auth_mode": "protected"},
 		{"name": "Bad", "domain": "test.example.com", "upstream": "127.0.0.1:8000", "auth_mode": "protected", "users_enabled": true},
@@ -309,7 +313,7 @@ func TestEndToEndProjectsUsersTokensAndForwardAuth(t *testing.T) {
 		"upstream":       "127.0.0.1:10110",
 		"auth_mode":      "protected",
 		"mtls_enabled":   true,
-		"mtls_groups":    []string{"admin"},
+		"mtls_groups":    []string{"admin", "ops.eu"},
 		"mtls_match":     "any",
 		"users_enabled":  true,
 		"user_ids":       []string{userID},
@@ -330,7 +334,9 @@ func TestEndToEndProjectsUsersTokensAndForwardAuth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read 00-panel.caddy: %v", err)
 	}
-	if !strings.Contains(string(panelBytes), "mode require_and_verify") || !strings.Contains(string(panelBytes), "header_up X-Proxy-Secret") {
+	if !strings.Contains(string(panelBytes), "mode require_and_verify") ||
+		!strings.Contains(string(panelBytes), "header_up X-Proxy-Secret") ||
+		!strings.Contains(string(panelBytes), "Strict-Transport-Security") {
 		t.Fatalf("unexpected 00-panel.caddy:\n%s", string(panelBytes))
 	}
 	projBytes, err := os.ReadFile(filepath.Join(env.panelDir, caddy.ProjectsSnippetFile))
@@ -394,7 +400,7 @@ func TestEndToEndProjectsUsersTokensAndForwardAuth(t *testing.T) {
 		t.Fatalf("expected 401 for non-admin mTLS without fallback, got %d", r.Code)
 	}
 
-	// 5e. Valid mTLS with wrong group `viewer` PLUS valid Basic Auth (`fastapi`) -> 200 AND overwrites bob's headers!
+	// 5e. Valid mTLS with wrong group `viewer` PLUS valid Basic Auth (`fastapi`) -> 200 AND overwrites bob's headers with basic: prefix!
 	basicHdr := "Basic " + base64.StdEncoding.EncodeToString([]byte("fastapi:correct-horse-battery-staple"))
 	r = verify(map[string]string{
 		"X-Aegis-User":   "bob",
@@ -402,7 +408,7 @@ func TestEndToEndProjectsUsersTokensAndForwardAuth(t *testing.T) {
 		"X-Aegis-Serial": "deadbeef",
 		"Authorization":  basicHdr,
 	})
-	if r.Code != http.StatusOK || r.Header().Get("X-Aegis-Auth-Method") != "basic" || r.Header().Get("X-Aegis-User") != "fastapi" || r.Header().Get("X-Aegis-Groups") != "" || r.Header().Get("X-Aegis-Serial") != "" || r.Header().Get(auth.StripAuthHeader) != "1" {
+	if r.Code != http.StatusOK || r.Header().Get("X-Aegis-Auth-Method") != "basic" || r.Header().Get("X-Aegis-User") != "basic:fastapi" || r.Header().Get("X-Aegis-Groups") != "" || r.Header().Get("X-Aegis-Serial") != "" || r.Header().Get(auth.StripAuthHeader) != "1" {
 		t.Fatalf("expected Basic fallback overriding stale mTLS headers + StripAuth=1, got %d hdr=%v", r.Code, r.Header())
 	}
 
@@ -526,5 +532,52 @@ func TestEndToEndProjectsUsersTokensAndForwardAuth(t *testing.T) {
 	r = verify(map[string]string{"Authorization": "Bearer " + customSecret})
 	if r.Code != http.StatusUnauthorized {
 		t.Fatalf("expected expired token to be rejected, got %d", r.Code)
+	}
+
+	// 9. Public projects still emit `aegis { mode optional }` to strip spoofed X-Aegis-* headers.
+	pubRec := env.apiReq(t, "POST", "/api/projects", map[string]any{
+		"name":      "Public Status",
+		"domain":    "status.example.com",
+		"upstream":  "127.0.0.1:8090",
+		"auth_mode": "public",
+	})
+	if pubRec.Code != http.StatusCreated {
+		t.Fatalf("create public project failed: %d %s", pubRec.Code, pubRec.Body.String())
+	}
+	var pubResp struct {
+		Project store.Project `json:"project"`
+		Preview string        `json:"caddyfile_preview"`
+	}
+	_ = json.Unmarshal(pubRec.Body.Bytes(), &pubResp)
+	if !strings.Contains(pubResp.Preview, "mode optional") {
+		t.Fatalf("expected public project to strip X-Aegis-* via mode optional:\n%s", pubResp.Preview)
+	}
+
+	// 10. Split-port handlers isolate /internal/verify from /api/*.
+	splitAuthRec := httptest.NewRecorder()
+	splitAuthReq := httptest.NewRequest("GET", "/api/overview", nil)
+	splitAuthReq.Header.Set("Authorization", "Bearer "+env.token)
+	env.srv.AuthHandler().ServeHTTP(splitAuthRec, splitAuthReq)
+	if splitAuthRec.Code != http.StatusNotFound {
+		t.Fatalf("AuthHandler must not expose /api/*, got %d", splitAuthRec.Code)
+	}
+	splitAPIRec := httptest.NewRecorder()
+	splitAPIReq := httptest.NewRequest("GET", "/internal/verify?project="+projID, nil)
+	splitAPIReq.Header.Set(auth.InternalSecretHeader, env.internalSec)
+	env.srv.APIHandler().ServeHTTP(splitAPIRec, splitAPIReq)
+	if splitAPIRec.Code != http.StatusNotFound {
+		t.Fatalf("APIHandler must not expose /internal/verify, got %d", splitAPIRec.Code)
+	}
+
+	// 11. Compensating rollback on failed delete restores the project cleanly.
+	env.failLoad.Store(true)
+	delFailRec := env.apiReq(t, "DELETE", "/api/projects/"+pubResp.Project.ID, nil)
+	if delFailRec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 on failed delete reload, got %d", delFailRec.Code)
+	}
+	env.failLoad.Store(false)
+	getAfterDelFail := env.apiReq(t, "GET", "/api/projects/"+pubResp.Project.ID, nil)
+	if getAfterDelFail.Code != http.StatusOK {
+		t.Fatalf("expected deleted project to be restored after failed Caddy reload, got %d", getAfterDelFail.Code)
 	}
 }

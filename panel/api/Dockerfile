@@ -22,13 +22,14 @@ COPY --from=builder /out/panel-api /usr/local/bin/panel-api
 
 USER 10001:10001
 ENV LISTEN_ADDR=:8081 \
+    API_LISTEN_ADDR=:8082 \
     DATA_DIR=/data \
     SHARED_DIR=/shared \
     CADDY_ADMIN_SOCK=/run/caddy/admin.sock \
     CADDYFILE_PATH=/etc/caddy/Caddyfile \
     CADDY_PANEL_DIR=/etc/caddy/aegis-panel
 
-EXPOSE 8081
+EXPOSE 8081 8082
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=5 \
   CMD wget -qO- http://127.0.0.1:8081/healthz >/dev/null 2>&1 || exit 1
 

@@ -16,8 +16,8 @@ var (
 	// Subdomain label(s), e.g. "aegis" or "admin.aegis".
 	subdomainRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$`)
 
-	// Matches Rust CLI / caddy-aegis group name rule: ^[a-z0-9][a-z0-9_-]{0,62}$
-	groupRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
+	// Matches Rust CLI / caddy-aegis group name rule: ^[a-z0-9][a-z0-9._-]{0,63}$
+	groupRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
 	// Matches Rust CLI / caddy-aegis username/login rule: ^[a-zA-Z0-9][a-zA-Z0-9._@-]{0,127}$
 	loginRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._@-]{0,127}$`)
@@ -52,7 +52,7 @@ func ValidateSubdomain(raw string) (string, error) {
 // ValidateGroup validates an Aegis group name.
 func ValidateGroup(g string) error {
 	if !groupRe.MatchString(g) {
-		return fmt.Errorf("invalid group %q (must match ^[a-z0-9][a-z0-9_-]{0,62}$)", g)
+		return fmt.Errorf("invalid group %q (must match ^[a-z0-9][a-z0-9._-]{0,63}$)", g)
 	}
 	return nil
 }
@@ -165,7 +165,7 @@ func ValidateUpstream(raw string) (string, error) {
 }
 
 // ValidateUpstreamSafe validates the upstream target and blocks self-exposure of
-// Aegis Panel internal loopback ports as well as link-local / cloud metadata IPs.
+// Aegis Panel internal ports as well as unspecified, multicast, link-local, and cloud metadata targets.
 func ValidateUpstreamSafe(raw string, blockedLoopbackPorts ...int) (string, error) {
 	clean, err := ValidateUpstream(raw)
 	if err != nil {
@@ -180,17 +180,50 @@ func ValidateUpstreamSafe(raw string, blockedLoopbackPorts ...int) (string, erro
 		return "", err
 	}
 	port, _ := strconv.Atoi(portStr)
-	lowerHost := strings.ToLower(host)
+	lowerHost := strings.TrimSuffix(strings.ToLower(host), ".")
 	ip := net.ParseIP(host)
 
-	if ip != nil && ip.IsLinkLocalUnicast() {
-		return "", fmt.Errorf("upstream targeting link-local / cloud metadata address %q is not allowed", host)
+	// Reject known cloud metadata hostnames outright.
+	if lowerHost == "metadata" || lowerHost == "metadata.google.internal" || lowerHost == "metadata.goog" || strings.HasSuffix(lowerHost, ".metadata.google.internal") {
+		return "", fmt.Errorf("upstream targeting cloud metadata host %q is not allowed", host)
 	}
-	isLoopback := lowerHost == "localhost" || (ip != nil && ip.IsLoopback())
-	if isLoopback {
-		for _, blocked := range blockedLoopbackPorts {
-			if blocked > 0 && port == blocked {
-				return "", fmt.Errorf("upstream cannot target Aegis Panel internal port %d", blocked)
+
+	checkIP := func(candidate net.IP, label string) error {
+		if candidate == nil {
+			return nil
+		}
+		if candidate.IsUnspecified() || candidate.IsMulticast() || candidate.IsLinkLocalUnicast() || candidate.IsLinkLocalMulticast() {
+			return fmt.Errorf("upstream targeting %s (%s) is not allowed", label, candidate.String())
+		}
+		if candidate.IsLoopback() {
+			for _, blocked := range blockedLoopbackPorts {
+				if blocked > 0 && port == blocked {
+					return fmt.Errorf("upstream cannot target Aegis Panel internal port %d", blocked)
+				}
+			}
+		}
+		return nil
+	}
+
+	if ip != nil {
+		if err := checkIP(ip, host); err != nil {
+			return "", err
+		}
+	} else {
+		if lowerHost == "localhost" {
+			for _, blocked := range blockedLoopbackPorts {
+				if blocked > 0 && port == blocked {
+					return "", fmt.Errorf("upstream cannot target Aegis Panel internal port %d", blocked)
+				}
+			}
+		} else {
+			// Best-effort DNS check for hostnames resolving to link-local / metadata / blocked loopback ports.
+			if resolved, err := net.LookupIP(lowerHost); err == nil {
+				for _, rip := range resolved {
+					if err := checkIP(rip, lowerHost); err != nil {
+						return "", err
+					}
+				}
 			}
 		}
 	}

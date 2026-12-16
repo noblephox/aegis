@@ -110,10 +110,12 @@ getent group caddy | cut -d: -f3
 DOMAIN=example.com
 AEGIS_PANEL_SUBDOMAIN=aegis
 # Comma-separated mTLS groups allowed into the panel.
-# Leave empty to allow any valid mTLS cert in this scope.
+# WARNING: Leaving empty grants full panel admin access to ANY valid cert in this scope.
 AEGIS_PANEL_GROUPS=admin
 CADDY_GID=998
-AEGIS_PANEL_VERSION=latest
+AEGIS_PANEL_VERSION=v0.2.2
+# Optional: external 64-hex-char AES-256 vault key (openssl rand -hex 32) kept outside /data
+AEGIS_VAULT_KEY=
 ```
 
 Start the stack:
@@ -124,9 +126,10 @@ sudo docker compose logs -f panel-api
 ```
 
 On first boot, `panel-api`:
-1. Auto-generates all internal secrets (`proxy_secret`, `backend_token`, `internal_auth_secret`, `cache_hmac_key`) in its persistent `/data/secrets.json` (`0600`).
-2. Writes `/etc/caddy/aegis-panel/00-panel.caddy` (`0640`) and reloads Caddy via `/run/caddy/admin.sock`.
-3. Brings up `https://<AEGIS_PANEL_SUBDOMAIN>.<DOMAIN>` protected strictly by mTLS + `AEGIS_PANEL_GROUPS`.
+1. Auto-generates all internal secrets (`proxy_secret`, `backend_token`, `internal_auth_secret`, `cache_hmac_key`, and `vault_key_hex` unless `AEGIS_VAULT_KEY` is provided externally) in its persistent `/data/secrets.json` (`0600`).
+2. Listens with split ports: `127.0.0.1:${AEGIS_AUTH_PORT}` serves **only** `/internal/verify` for Caddy `forward_auth`, while `/api/*` is exposed solely on the internal Docker network (`panel-api:8082`).
+3. Writes `/etc/caddy/aegis-panel/00-panel.caddy` (`0640`) and reloads Caddy via `/run/caddy/admin.sock`.
+4. Brings up `https://<AEGIS_PANEL_SUBDOMAIN>.<DOMAIN>` protected strictly by mTLS + `AEGIS_PANEL_GROUPS`.
 
 Open `https://<AEGIS_PANEL_SUBDOMAIN>.<DOMAIN>` in a browser with your `.p12` client certificate imported!
 

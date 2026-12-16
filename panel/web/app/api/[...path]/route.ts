@@ -79,36 +79,34 @@ const REQUEST_DROP = new Set([
   PROXY_SECRET_HEADER,
 ])
 
+function jsonNoStore(body: unknown, status: number): Response {
+  return Response.json(body, {
+    status,
+    headers: { "cache-control": "no-store" },
+  })
+}
+
 async function forward(
   request: NextRequest,
   { params }: { params: Promise<{ path: string[] }> }
 ) {
   const backend = process.env.BACKEND_URL
   if (!backend) {
-    return Response.json(
-      { detail: "BACKEND_URL is not set for this panel." },
-      { status: 503 }
-    )
+    return jsonNoStore({ detail: "BACKEND_URL is not set for this panel." }, 503)
   }
 
   // Only requests that came through the access proxy (lib/proxy-trust.ts),
   // and writes only from the panel's own pages (CSRF protection).
   if (!fromProxy(request.headers)) {
-    return Response.json(
-      { detail: "not via the access proxy" },
-      { status: 403 }
-    )
+    return jsonNoStore({ detail: "not via the access proxy" }, 403)
   }
   if (!sameOriginWrite(request.method, request.headers, request.url)) {
-    return Response.json(
-      { detail: "cross-site request refused" },
-      { status: 403 }
-    )
+    return jsonNoStore({ detail: "cross-site request refused" }, 403)
   }
 
   const { path } = await params
   if (path.some(isDotSegment)) {
-    return Response.json({ detail: "invalid path" }, { status: 400 })
+    return jsonNoStore({ detail: "invalid path" }, 400)
   }
 
   const parts = [...path]
@@ -127,7 +125,7 @@ async function forward(
     target.origin !== root.origin ||
     !`${target.pathname}/`.startsWith(root.pathname)
   ) {
-    return Response.json({ detail: "invalid path" }, { status: 400 })
+    return jsonNoStore({ detail: "invalid path" }, 400)
   }
   target.search = request.nextUrl.search
 
@@ -145,7 +143,7 @@ async function forward(
   const hasBody = !["GET", "HEAD"].includes(request.method)
   const length = Number(request.headers.get("content-length") ?? 0)
   if (hasBody && length > MAX_BODY_BYTES) {
-    return Response.json({ detail: "request body too large" }, { status: 413 })
+    return jsonNoStore({ detail: "request body too large" }, 413)
   }
   // A body without Content-Length (chunked), or one longer than it said, is counted
   // as it streams and cut past the limit (the backend sees an aborted request).
@@ -170,24 +168,15 @@ async function forward(
     } as RequestInit)
   } catch (caught) {
     if (counted?.tooLarge()) {
-      return Response.json(
-        { detail: "request body too large" },
-        { status: 413 }
-      )
+      return jsonNoStore({ detail: "request body too large" }, 413)
     }
     const errName = caught instanceof Error ? caught.name : typeof caught
     const logPath = `/${joined}${trailing}`
     console.error("[api-proxy]", request.method, logPath, errName)
     if (waiting.signal.aborted) {
-      return Response.json(
-        { detail: "The backend did not answer in time." },
-        { status: 504 }
-      )
+      return jsonNoStore({ detail: "The backend did not answer in time." }, 504)
     }
-    return Response.json(
-      { detail: "The backend is unreachable." },
-      { status: 502 }
-    )
+    return jsonNoStore({ detail: "The backend is unreachable." }, 502)
   } finally {
     clearTimeout(timer)
   }
@@ -219,6 +208,7 @@ async function forward(
     if (publicPath === undefined) out.delete("location")
     else out.set("location", publicPath)
   }
+  out.set("cache-control", "no-store")
   return new Response(upstream.body, {
     status: upstream.status,
     statusText: upstream.statusText,

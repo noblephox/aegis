@@ -64,13 +64,15 @@ type App struct {
 }
 
 type appRuntime struct {
-	crlState     atomic.Pointer[crlSnapshot]
-	reloadMu     sync.Mutex
-	lastCRLHash  [32]byte
-	lastCRLInfo  os.FileInfo
-	lastCRLMod   time.Time
-	lastCRLSize  int64
-	lastStaleLog atomic.Int64 // unix seconds for rate-limiting stale CRL warnings
+	crlState      atomic.Pointer[crlSnapshot]
+	reloadMu      sync.Mutex
+	lastCRLHash   [32]byte
+	lastCRLInfo   os.FileInfo
+	lastCRLMod    time.Time
+	lastCRLSize   int64
+	lastBadHash   [32]byte
+	hasBadHash    bool
+	lastStaleLog  atomic.Int64 // unix seconds for rate-limiting stale CRL warnings
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -312,31 +314,43 @@ func (a *App) tryReloadCRL() {
 
 	snap, err := parseAndVerifyCRL(data, a.caCert)
 	if err != nil {
-		a.logger.Error("rejected invalid aegis CRL during reload; keeping previous CRL",
-			zap.String("scope", a.Scope),
-			zap.String("crl_path", a.CRLPath),
-			zap.Error(err),
-		)
+		if !a.rt.hasBadHash || a.rt.lastBadHash != hash {
+			a.rt.lastBadHash = hash
+			a.rt.hasBadHash = true
+			a.logger.Error("rejected invalid aegis CRL during reload; keeping previous CRL",
+				zap.String("scope", a.Scope),
+				zap.String("crl_path", a.CRLPath),
+				zap.Error(err),
+			)
+		}
 		return
 	}
 
 	if prev := a.rt.crlState.Load(); prev != nil {
 		cmp := snap.number.Cmp(prev.number)
 		if cmp < 0 {
-			a.logger.Error("rejected aegis CRL rollback (older cRLNumber); keeping previous CRL",
-				zap.String("scope", a.Scope),
-				zap.String("current_crl_number", prev.number.String()),
-				zap.String("candidate_crl_number", snap.number.String()),
-			)
+			if !a.rt.hasBadHash || a.rt.lastBadHash != hash {
+				a.rt.lastBadHash = hash
+				a.rt.hasBadHash = true
+				a.logger.Error("rejected aegis CRL rollback (older cRLNumber); keeping previous CRL",
+					zap.String("scope", a.Scope),
+					zap.String("current_crl_number", prev.number.String()),
+					zap.String("candidate_crl_number", snap.number.String()),
+				)
+			}
 			return
 		}
 		if cmp == 0 && snap.thisUpdate.Before(prev.thisUpdate) {
-			a.logger.Error("rejected aegis CRL timestamp rollback (older thisUpdate for same cRLNumber); keeping previous CRL",
-				zap.String("scope", a.Scope),
-				zap.String("crl_number", snap.number.String()),
-				zap.Time("current_this_update", prev.thisUpdate),
-				zap.Time("candidate_this_update", snap.thisUpdate),
-			)
+			if !a.rt.hasBadHash || a.rt.lastBadHash != hash {
+				a.rt.lastBadHash = hash
+				a.rt.hasBadHash = true
+				a.logger.Error("rejected aegis CRL timestamp rollback (older thisUpdate for same cRLNumber); keeping previous CRL",
+					zap.String("scope", a.Scope),
+					zap.String("crl_number", snap.number.String()),
+					zap.Time("current_this_update", prev.thisUpdate),
+					zap.Time("candidate_this_update", snap.thisUpdate),
+				)
+			}
 			return
 		}
 	}
@@ -346,6 +360,7 @@ func (a *App) tryReloadCRL() {
 	a.rt.lastCRLInfo = info
 	a.rt.lastCRLMod = info.ModTime()
 	a.rt.lastCRLSize = info.Size()
+	a.rt.hasBadHash = false
 	a.logger.Info("reloaded aegis CRL",
 		zap.String("scope", a.Scope),
 		zap.String("crl_number", snap.number.String()),
@@ -430,6 +445,9 @@ func parseAndVerifyCRL(raw []byte, caCert *x509.Certificate) (*crlSnapshot, erro
 	if crl.NextUpdate.IsZero() {
 		return nil, errors.New("CRL is missing required nextUpdate timestamp")
 	}
+	if crl.ThisUpdate.After(time.Now().Add(5 * time.Minute)) {
+		return nil, errors.New("CRL thisUpdate is more than 5 minutes in the future")
+	}
 	if !crl.NextUpdate.After(crl.ThisUpdate) {
 		return nil, errors.New("CRL nextUpdate must be after thisUpdate")
 	}
@@ -441,6 +459,11 @@ func parseAndVerifyCRL(raw []byte, caCert *x509.Certificate) (*crlSnapshot, erro
 
 	revoked := make(map[string]revokedInfo, len(crl.RevokedCertificateEntries))
 	for _, entry := range crl.RevokedCertificateEntries {
+		for _, ext := range entry.Extensions {
+			if ext.Critical {
+				return nil, fmt.Errorf("CRL entry contains unsupported critical extension %s", ext.Id.String())
+			}
+		}
 		revoked[CanonicalSerialKey(entry.SerialNumber)] = revokedInfo{
 			revokedAt:  entry.RevocationTime,
 			reasonCode: entry.ReasonCode,
@@ -455,13 +478,12 @@ func parseAndVerifyCRL(raw []byte, caCert *x509.Certificate) (*crlSnapshot, erro
 }
 
 var (
-	oidCRLNumber         = asn1.ObjectIdentifier{2, 5, 29, 20}
-	oidAuthorityKeyID    = asn1.ObjectIdentifier{2, 5, 29, 35}
-	oidIssuingDistPoint  = asn1.ObjectIdentifier{2, 5, 29, 28}
+	oidCRLNumber      = asn1.ObjectIdentifier{2, 5, 29, 20}
+	oidAuthorityKeyID = asn1.ObjectIdentifier{2, 5, 29, 35}
 )
 
 func isKnownCRLExtension(oid asn1.ObjectIdentifier) bool {
-	return oid.Equal(oidCRLNumber) || oid.Equal(oidAuthorityKeyID) || oid.Equal(oidIssuingDistPoint)
+	return oid.Equal(oidCRLNumber) || oid.Equal(oidAuthorityKeyID)
 }
 
 // parseGlobalCaddyfile parses the global Caddyfile option:

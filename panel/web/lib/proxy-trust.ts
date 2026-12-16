@@ -106,9 +106,9 @@ export function sameOriginWrite(
   const site = headers.get("sec-fetch-site")
   if (site) return site === "same-origin"
   const origin = headers.get("origin")
-  // No Sec-Fetch-Site and no Origin: not a browser's cross-site request
-  // (browsers send Origin on every cross-site POST). Non-browser clients proceed.
-  if (!origin) return true
+  // Fail closed when both Sec-Fetch-Site and Origin are absent: /api/* is
+  // strictly browser-facing and must carry a verifiable same-origin signal.
+  if (!origin) return false
 
   const host = headers.get("x-forwarded-host") ?? headers.get("host")
   if (!host) return false

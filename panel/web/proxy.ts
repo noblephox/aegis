@@ -19,5 +19,5 @@ export const config = {
   // Every rendered page; exclude static assets, /api (enforces its own proxy + CSRF check),
   // and /healthz (container liveness probe).
   matcher:
-    "/((?!_next/static|_next/image|icon|apple-icon|docs-index\\.json|api/|healthz$).*)",
+    "/((?!_next/static|_next/image|icon\\.svg$|apple-icon\\.png$|api/|healthz$).*)",
 }

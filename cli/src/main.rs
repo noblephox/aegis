@@ -29,8 +29,8 @@ use crate::validate::{
     validate_serial_query, validate_username,
 };
 use crate::vault::{
-    check_output_conflicts, default_aegis_home, resolve_serial, write_file_mode, RevocationRecord,
-    VaultStore,
+    check_output_conflicts, default_aegis_home, ensure_dir_0700, read_file_to_string_limited,
+    resolve_serial, write_file_mode, RevocationRecord, VaultStore, MAX_INPUT_FILE_BYTES,
 };
 
 fn main() {
@@ -349,7 +349,8 @@ fn cmd_export(
 
     let passphrase =
         pass_src.read_existing(&format!("Passphrase for scope \"{}\": ", args.scope))?;
-    let vault = store.load_scope(&args.scope, &passphrase)?;
+    let _lock = store.acquire_lock_existing(&args.scope)?;
+    let mut vault = store.load_scope(&args.scope, &passphrase)?;
 
     let ca_path = args.output.join("ca.pem");
     let crl_path = args.output.join("crl.pem");
@@ -361,7 +362,10 @@ fn cmd_export(
     }
     check_output_conflicts(&targets, args.force)?;
 
+    // RFC 5280 §5.2.3: every newly signed CRL MUST carry a strictly greater cRLNumber.
+    vault.crl_number += 1;
     let crl_pem = VaultStore::generate_crl_pem(&vault)?;
+    store.save_scope_unlocked(&args.scope, &passphrase, &vault)?;
     fs::create_dir_all(&args.output)?;
 
     write_file_mode(&ca_path, vault.ca.cert_pem.as_bytes(), 0o644)?;
@@ -497,7 +501,9 @@ fn cmd_new(
         None
     };
 
-    fs::create_dir_all(&out_dir)?;
+    if !out_dir.exists() {
+        ensure_dir_0700(&out_dir)?;
+    }
     store.save_scope_unlocked(&args.scope, &passphrase, &vault)?;
 
     let mut file_rows: Vec<(String, &'static str)> = Vec::new();
@@ -524,6 +530,13 @@ fn cmd_new(
     }
 
     if ui.json {
+        // Only emit auto-generated PKCS#12 passphrases in JSON; never echo back a
+        // passphrase the operator entered interactively via --p12-prompt.
+        let json_p12_pass = if args.p12_prompt {
+            None
+        } else {
+            p12_pass.as_deref().map(|s| s.as_str())
+        };
         ui.print_json(&serde_json::json!({
             "scope": vault.scope,
             "username": cert.username,
@@ -535,7 +548,7 @@ fn cmd_new(
             "note": cert.note,
             "output_dir": out_dir,
             "files": target_paths,
-            "p12_passphrase": p12_pass.as_deref().map(|s| s.as_str()),
+            "p12_passphrase": json_p12_pass,
         }));
         return Ok(());
     }
@@ -795,7 +808,7 @@ fn cmd_inspect(
         )));
     }
 
-    let pem = fs::read_to_string(as_path).map_err(|e| {
+    let pem = read_file_to_string_limited(as_path, MAX_INPUT_FILE_BYTES).map_err(|e| {
         AegisError::not_found(format!(
             "failed to read certificate file {}: {e}",
             as_path.display()
@@ -994,7 +1007,7 @@ fn cmd_verify(
 ) -> Result<()> {
     validate_scope(&args.scope)?;
     let required_groups = normalize_groups(&args.require_groups)?;
-    let pem = fs::read_to_string(&args.cert).map_err(|e| {
+    let pem = read_file_to_string_limited(&args.cert, MAX_INPUT_FILE_BYTES).map_err(|e| {
         AegisError::not_found(format!(
             "failed to read certificate file {}: {e}",
             args.cert.display()
@@ -1036,14 +1049,13 @@ fn cmd_verify(
             parsed.unknown_critical_extensions.join(", ")
         ));
     }
-    if parsed
-        .subject_cn
-        .as_deref()
-        .map(str::trim)
-        .unwrap_or("")
-        .is_empty()
-    {
-        failures.push("MISSING_CN: certificate lacks a non-empty Subject CommonName".into());
+    match parsed.subject_cn.as_deref() {
+        Some(cn) => {
+            if let Err(err) = validate_username(cn) {
+                failures.push(format!("INVALID_CN: {err}"));
+            }
+        }
+        None => failures.push("MISSING_CN: certificate lacks a Subject CommonName".into()),
     }
     match &parsed.scope {
         Some(s) if s == &vault.scope => {}
@@ -1053,8 +1065,18 @@ fn cmd_verify(
         )),
         None => failures.push("MISSING_SCOPE: certificate lacks aegisScope extension".into()),
     }
-    if parsed.groups.is_none() {
-        failures.push("MISSING_GROUPS: certificate lacks aegisGroups extension".into());
+    match &parsed.groups {
+        None => failures.push("MISSING_GROUPS: certificate lacks aegisGroups extension".into()),
+        Some(gs) => {
+            let mut seen = std::collections::HashSet::with_capacity(gs.len());
+            for g in gs {
+                if let Err(err) = validate_group(g) {
+                    failures.push(format!("INVALID_GROUP: {err}"));
+                } else if !seen.insert(g.as_str()) {
+                    failures.push(format!("DUPLICATE_GROUP: duplicate group claim \"{g}\""));
+                }
+            }
+        }
     }
     if now < parsed.not_before || now > parsed.not_after {
         failures.push("EXPIRED: certificate is outside its validity window".into());

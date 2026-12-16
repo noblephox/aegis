@@ -149,7 +149,12 @@ export function OverviewScreen({
                   ))}
                 </div>
               ) : (
-                <Tag>Any valid cert</Tag>
+                <StatusBadge
+                  look={{
+                    label: "Unrestricted (any cert in scope)",
+                    tone: "warn",
+                  }}
+                />
               )}
             </Definition>
             <Definition label="Panel auth mode">

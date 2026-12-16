@@ -140,7 +140,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyht
 	}
 	scrubHeaderTokenList(r.Header, "Connection", prefix)
 	scrubHeaderTokenList(r.Header, "Trailer", prefix)
-	if r.Body != nil {
+	if r.Body != nil && r.Body != http.NoBody {
 		r.Body = &trailerStrippingBody{
 			ReadCloser: r.Body,
 			req:        r,
@@ -175,8 +175,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyht
 	caCert := h.app.CACert()
 	now := h.nowFunc()
 
-	// Step 3: Defense-in-depth certificate & CA checks (catches misconfigured trust_pool
-	// and certificates that expired during long-lived HTTP/2 or HTTP/3 connections).
+	// Step 3: Defense-in-depth certificate & CA checks (run cheap metadata, expiry,
+	// and CRL checks before the ECDSA signature verify to minimize wasted CPU on
+	// expired, revoked, or malformed certs).
 	if now.Before(caCert.NotBefore) || now.After(caCert.NotAfter) {
 		h.logger.Error("aegis denied request: scope Root CA outside validity window",
 			zap.String("reason", "ca_expired"),
@@ -189,14 +190,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyht
 		h.logger.Warn("aegis denied request: leaf issuer DN does not match scope CA subject",
 			zap.String("reason", "issuer_mismatch"),
 			zap.String("scope", h.app.Scope),
-		)
-		return h.denyOrPassThrough(w, r, next, http.StatusForbidden, "aegis: access denied")
-	}
-	if err := leaf.CheckSignatureFrom(caCert); err != nil {
-		h.logger.Warn("aegis denied request: leaf not directly signed by scope CA",
-			zap.String("reason", "invalid_issuer"),
-			zap.String("scope", h.app.Scope),
-			zap.Error(err),
 		)
 		return h.denyOrPassThrough(w, r, next, http.StatusForbidden, "aegis: access denied")
 	}
@@ -255,6 +248,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyht
 			zap.String("serial", FormatSerialHex(leaf.SerialNumber)),
 			zap.Time("revoked_at", crlRes.RevokedAt),
 			zap.Int("crl_reason_code", crlRes.ReasonCode),
+		)
+		return h.denyOrPassThrough(w, r, next, http.StatusForbidden, "aegis: access denied")
+	}
+
+	// Step 4b: Cryptographically verify leaf was directly signed by the scope Root CA.
+	if err := leaf.CheckSignatureFrom(caCert); err != nil {
+		h.logger.Warn("aegis denied request: leaf not directly signed by scope CA",
+			zap.String("reason", "invalid_issuer"),
+			zap.String("scope", h.app.Scope),
+			zap.Error(err),
 		)
 		return h.denyOrPassThrough(w, r, next, http.StatusForbidden, "aegis: access denied")
 	}

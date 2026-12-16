@@ -1298,3 +1298,96 @@ func TestRustCLIInterop(t *testing.T) {
 		t.Fatalf("expected 200 for unrevoked guest, got %d", resp.StatusCode)
 	}
 }
+
+func TestCRLStrictValidationAndMultiCN(t *testing.T) {
+	pki := newTestPKI(t, "prod")
+
+	signCustomCRL := func(tmpl *x509.RevocationList) []byte {
+		der, err := x509.CreateRevocationList(rand.Reader, tmpl, pki.caCert, pki.caKey)
+		if err != nil {
+			t.Fatalf("CreateRevocationList: %v", err)
+		}
+		return pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: der})
+	}
+
+	// 1. Critical IssuingDistributionPoint (2.5.29.28) must be rejected (prevents partial/indirect CRL acceptance).
+	idpCRL := signCustomCRL(&x509.RevocationList{
+		Number:     big.NewInt(10),
+		ThisUpdate: time.Now().Add(-time.Minute),
+		NextUpdate: time.Now().Add(time.Hour),
+		ExtraExtensions: []pkix.Extension{{
+			Id:       asn1.ObjectIdentifier{2, 5, 29, 28},
+			Critical: true,
+			Value:    []byte{0x30, 0x00},
+		}},
+	})
+	if _, err := parseAndVerifyCRL(idpCRL, pki.caCert); err == nil {
+		t.Fatal("expected CRL with critical IssuingDistributionPoint to be rejected")
+	}
+
+	// 2. Critical per-entry CRL extension must be rejected (RFC 5280 §5.3).
+	entryCritCRL := signCustomCRL(&x509.RevocationList{
+		Number:     big.NewInt(11),
+		ThisUpdate: time.Now().Add(-time.Minute),
+		NextUpdate: time.Now().Add(time.Hour),
+		RevokedCertificateEntries: []x509.RevocationListEntry{{
+			SerialNumber:   big.NewInt(999),
+			RevocationTime: time.Now().Add(-time.Minute),
+			ExtraExtensions: []pkix.Extension{{
+				Id:       asn1.ObjectIdentifier{2, 5, 29, 29}, // certificateIssuer (indirect CRL)
+				Critical: true,
+				Value:    []byte{0x30, 0x00},
+			}},
+		}},
+	})
+	if _, err := parseAndVerifyCRL(entryCritCRL, pki.caCert); err == nil {
+		t.Fatal("expected CRL with critical per-entry extension to be rejected")
+	}
+
+	// 3. Future ThisUpdate (>5m ahead) must be rejected.
+	futureCRL := signCustomCRL(&x509.RevocationList{
+		Number:     big.NewInt(12),
+		ThisUpdate: time.Now().Add(15 * time.Minute),
+		NextUpdate: time.Now().Add(2 * time.Hour),
+	})
+	if _, err := parseAndVerifyCRL(futureCRL, pki.caCert); err == nil {
+		t.Fatal("expected CRL with future ThisUpdate (>5m) to be rejected")
+	}
+
+	// 4. Multi-CN client certificate must be rejected by ExtractClaims.
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("gen key: %v", err)
+	}
+	scopeDER, _ := asn1.MarshalWithParams("prod", "utf8")
+	groupsDER, _ := asn1.Marshal([]string{"admin"})
+	multiCNTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(555),
+		Subject: pkix.Name{
+			ExtraNames: []pkix.AttributeTypeAndValue{
+				{Type: oidCommonName, Value: "alice"},
+				{Type: oidCommonName, Value: "admin"},
+			},
+		},
+		NotBefore:             time.Now().Add(-time.Minute),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		BasicConstraintsValid: true,
+		ExtraExtensions: []pkix.Extension{
+			{Id: OIDAegisScope, Value: scopeDER},
+			{Id: OIDAegisGroups, Value: groupsDER},
+		},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, multiCNTmpl, pki.caCert, &priv.PublicKey, pki.caKey)
+	if err != nil {
+		t.Fatalf("create multi-CN cert: %v", err)
+	}
+	parsed, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse multi-CN cert: %v", err)
+	}
+	if _, err := ExtractClaims(parsed); err == nil {
+		t.Fatal("expected multi-CN certificate to be rejected by ExtractClaims")
+	}
+}

@@ -132,11 +132,11 @@ describe("sameOriginWrite (S1, CSRF)", () => {
     ).toBe(false)
   })
 
-  it("lets a non-browser client (no Origin, no Sec-Fetch-Site) through", () => {
-    expect(sameOriginWrite("POST", h({}))).toBe(true)
+  it("fails closed when both Origin and Sec-Fetch-Site are absent", () => {
+    expect(sameOriginWrite("POST", h({}))).toBe(false)
     expect(
       sameOriginWrite("POST", h({}), "https://panel.example.dev/api/items")
-    ).toBe(true)
+    ).toBe(false)
   })
 })
 

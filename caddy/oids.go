@@ -15,6 +15,7 @@ import (
 var (
 	OIDAegisGroups = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 157479520, 1}
 	OIDAegisScope  = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 157479520, 2}
+	oidCommonName  = asn1.ObjectIdentifier{2, 5, 4, 3}
 )
 
 // CertClaims holds the verified Aegis identity extracted from a client certificate.
@@ -36,6 +37,16 @@ func ExtractClaims(cert *x509.Certificate) (*CertClaims, error) {
 
 	if cert.SerialNumber == nil || cert.SerialNumber.Sign() <= 0 {
 		return nil, errors.New("certificate has missing or non-positive serial number")
+	}
+
+	cnCount := 0
+	for _, atv := range cert.Subject.Names {
+		if atv.Type.Equal(oidCommonName) {
+			cnCount++
+		}
+	}
+	if cnCount != 1 {
+		return nil, fmt.Errorf("certificate must have exactly one Subject CommonName, found %d", cnCount)
 	}
 
 	username := cert.Subject.CommonName

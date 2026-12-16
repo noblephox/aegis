@@ -2,7 +2,14 @@
 
 import { useCallback, useMemo, useState } from "react"
 import { useRouter } from "next/navigation"
-import { CheckIcon, CopyIcon, SaveIcon, Trash2Icon } from "lucide-react"
+import {
+  CheckIcon,
+  CopyIcon,
+  EyeIcon,
+  EyeOffIcon,
+  SaveIcon,
+  Trash2Icon,
+} from "lucide-react"
 
 import { StoredSecretField } from "@/app/(panel)/_components/inline-secret"
 import { ActionButton } from "@/components/kit/action-button"
@@ -25,6 +32,12 @@ import {
   FieldLabel,
 } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupInput,
+} from "@/components/ui/input-group"
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Switch } from "@/components/ui/switch"
@@ -79,6 +92,7 @@ export function TokenFormScreen({ initial }: { initial?: TokenRecord }) {
   const [savedClean, setSavedClean] = useState(false)
   const [revealedSecret, setRevealedSecret] = useState<string | null>(null)
   const [copiedBearer, setCopiedBearer] = useState(false)
+  const [showCustomToken, setShowCustomToken] = useState(false)
 
   const fetchTokenSecret = useCallback(async () => {
     if (!initial) return ""
@@ -397,22 +411,47 @@ export function TokenFormScreen({ initial }: { initial?: TokenRecord }) {
                         <FieldLabel htmlFor="token-custom">
                           Custom token
                         </FieldLabel>
-                        <Input
-                          id="token-custom"
-                          className="font-mono"
-                          value={draft.customToken}
-                          onChange={(e) =>
-                            setDraft((d) => ({
-                              ...d,
-                              customToken: e.target.value,
-                            }))
-                          }
-                          autoComplete="off"
-                          spellCheck={false}
-                          autoCorrect="off"
-                          autoCapitalize="off"
-                          required
-                        />
+                        <InputGroup>
+                          <InputGroupInput
+                            id="token-custom"
+                            type={showCustomToken ? "text" : "password"}
+                            className="font-mono"
+                            value={draft.customToken}
+                            onChange={(e) =>
+                              setDraft((d) => ({
+                                ...d,
+                                customToken: e.target.value,
+                              }))
+                            }
+                            autoComplete="off"
+                            spellCheck={false}
+                            autoCorrect="off"
+                            autoCapitalize="off"
+                            data-1p-ignore=""
+                            data-lpignore="true"
+                            data-bwignore=""
+                            data-form-type="other"
+                            required
+                          />
+                          <InputGroupAddon align="inline-end">
+                            <InputGroupButton
+                              size="icon-xs"
+                              aria-label={
+                                showCustomToken
+                                  ? "Hide custom token"
+                                  : "Show custom token"
+                              }
+                              aria-pressed={showCustomToken}
+                              onClick={() => setShowCustomToken((v) => !v)}
+                            >
+                              {showCustomToken ? (
+                                <EyeOffIcon aria-hidden />
+                              ) : (
+                                <EyeIcon aria-hidden />
+                              )}
+                            </InputGroupButton>
+                          </InputGroupAddon>
+                        </InputGroup>
                         <FieldDescription>
                           Minimum 24 printable ASCII characters without spaces.
                         </FieldDescription>
