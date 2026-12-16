@@ -212,20 +212,21 @@ export function TokenFormScreen({ initial }: { initial?: TokenRecord }) {
                 </Field>
 
                 {isEdit ? (
-                  <Field orientation="horizontal">
+                  <Field orientation="horizontal" className="items-start">
+                    <Switch
+                      id="token-enabled"
+                      className="mt-0.5 shrink-0"
+                      checked={draft.enabled}
+                      onCheckedChange={(checked) =>
+                        setDraft((d) => ({ ...d, enabled: checked }))
+                      }
+                    />
                     <div className="grid gap-1">
                       <FieldLabel htmlFor="token-enabled">Active</FieldLabel>
                       <FieldDescription>
                         Revoked tokens are denied immediately across all assigned projects.
                       </FieldDescription>
                     </div>
-                    <Switch
-                      id="token-enabled"
-                      checked={draft.enabled}
-                      onCheckedChange={(checked) =>
-                        setDraft((d) => ({ ...d, enabled: checked }))
-                      }
-                    />
                   </Field>
                 ) : null}
 

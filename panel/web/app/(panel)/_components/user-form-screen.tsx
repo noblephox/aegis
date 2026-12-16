@@ -207,20 +207,21 @@ export function UserFormScreen({ initial }: { initial?: UserRecord }) {
                   />
                 </Field>
 
-                <Field orientation="horizontal">
+                <Field orientation="horizontal" className="items-start">
+                  <Switch
+                    id="user-enabled"
+                    className="mt-0.5 shrink-0"
+                    checked={draft.enabled}
+                    onCheckedChange={(checked) =>
+                      setDraft((d) => ({ ...d, enabled: checked }))
+                    }
+                  />
                   <div className="grid gap-1">
                     <FieldLabel htmlFor="user-enabled">Enabled</FieldLabel>
                     <FieldDescription>
                       Disabled users are rejected immediately across all projects.
                     </FieldDescription>
                   </div>
-                  <Switch
-                    id="user-enabled"
-                    checked={draft.enabled}
-                    onCheckedChange={(checked) =>
-                      setDraft((d) => ({ ...d, enabled: checked }))
-                    }
-                  />
                 </Field>
 
                 <Field>

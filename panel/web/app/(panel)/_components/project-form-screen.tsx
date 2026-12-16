@@ -378,20 +378,21 @@ export function ProjectFormScreen({
                     </FieldDescription>
                   </Field>
 
-                  <Field orientation="horizontal">
+                  <Field orientation="horizontal" className="items-start">
+                    <Switch
+                      id="project-enabled"
+                      className="mt-0.5 shrink-0"
+                      checked={draft.enabled}
+                      onCheckedChange={(checked) =>
+                        setDraft((d) => ({ ...d, enabled: checked }))
+                      }
+                    />
                     <FieldContent>
                       <FieldLabel htmlFor="project-enabled">Enabled</FieldLabel>
                       <FieldDescription>
                         Disabled sites are omitted from Caddy configuration.
                       </FieldDescription>
                     </FieldContent>
-                    <Switch
-                      id="project-enabled"
-                      checked={draft.enabled}
-                      onCheckedChange={(checked) =>
-                        setDraft((d) => ({ ...d, enabled: checked }))
-                      }
-                    />
                   </Field>
 
                   <Field>
