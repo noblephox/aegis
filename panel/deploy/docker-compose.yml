@@ -4,7 +4,7 @@
 
 services:
   panel-api:
-    image: ghcr.io/noblephox/aegis-panel-api:${AEGIS_PANEL_VERSION:-v0.2.2}
+    image: ghcr.io/noblephox/aegis-panel-api:${AEGIS_PANEL_VERSION:-v0.2.3}
     restart: unless-stopped
     user: "10001:${CADDY_GID:-998}"
     read_only: true
@@ -34,7 +34,7 @@ services:
       - /run/caddy:/run/caddy:rw
 
   panel-web:
-    image: ghcr.io/noblephox/aegis-panel-web:${AEGIS_PANEL_VERSION:-v0.2.2}
+    image: ghcr.io/noblephox/aegis-panel-web:${AEGIS_PANEL_VERSION:-v0.2.3}
     restart: unless-stopped
     depends_on:
       panel-api:

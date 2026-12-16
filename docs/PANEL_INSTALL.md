@@ -113,7 +113,7 @@ AEGIS_PANEL_SUBDOMAIN=aegis
 # WARNING: Leaving empty grants full panel admin access to ANY valid cert in this scope.
 AEGIS_PANEL_GROUPS=admin
 CADDY_GID=998
-AEGIS_PANEL_VERSION=v0.2.2
+AEGIS_PANEL_VERSION=v0.2.3
 # Optional: external 64-hex-char AES-256 vault key (openssl rand -hex 32) kept outside /data
 AEGIS_VAULT_KEY=
 ```

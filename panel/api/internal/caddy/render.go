@@ -40,9 +40,9 @@ func RenderPanelSite(opts RenderOptions) string {
 	b.WriteString("\treverse_proxy ")
 	b.WriteString(opts.PanelUpstream)
 	b.WriteString(" {\n")
-	b.WriteString("\t\theader_up -X-Auth-Username\n")
-	b.WriteString("\t\theader_up -X-Auth-Groups\n")
-	b.WriteString("\t\theader_up -X-Proxy-Secret\n")
+	// Note: Caddy's HeaderOps.ApplyTo executes Set before Delete, so never pair
+	// `header_up -Name` with `header_up Name Value` in the same block. `header_up`
+	// compiles to `Set` (http.Header.Set), which already replaces any incoming values.
 	b.WriteString("\t\theader_up X-Auth-Username {http.aegis.user}\n")
 	b.WriteString("\t\theader_up X-Auth-Groups {http.aegis.groups}\n")
 	b.WriteString(fmt.Sprintf("\t\theader_up X-Proxy-Secret %q\n", opts.ProxySecret))
@@ -147,11 +147,8 @@ func RenderProjectBlock(p store.Project, opts RenderOptions, redactSecret bool) 
 	b.WriteString(fmt.Sprintf("\t\theader_up X-Aegis-Internal-Secret %q\n", secret))
 	b.WriteString("\t\theader_up X-Aegis-Client-IP {client_ip}\n")
 	// Always overwrite internal mTLS identity headers from Caddy's trusted `{http.aegis.*}`
-	// replacer placeholders so custom global `aegis.header_prefix` values can never be spoofed.
-	b.WriteString("\t\theader_up -X-Aegis-User\n")
-	b.WriteString("\t\theader_up -X-Aegis-Groups\n")
-	b.WriteString("\t\theader_up -X-Aegis-Scope\n")
-	b.WriteString("\t\theader_up -X-Aegis-Serial\n")
+	// replacer placeholders (`header_up` uses Set, replacing any client-supplied value;
+	// do NOT pair with `header_up -Name` in the same block because Caddy applies Delete after Set).
 	b.WriteString("\t\theader_up X-Aegis-User {http.aegis.user}\n")
 	b.WriteString("\t\theader_up X-Aegis-Groups {http.aegis.groups}\n")
 	b.WriteString("\t\theader_up X-Aegis-Scope {http.aegis.scope}\n")
