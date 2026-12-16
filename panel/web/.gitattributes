@@ -1,0 +1,6 @@
+# Text files are LF in the repo and on checkout, so kit-sync's hashes and
+# three-way merges see the same bytes everywhere (docs/kit-sync.md).
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.woff2 binary

@@ -2,6 +2,16 @@
 /cli/target/
 /caddy/caddy
 /caddy/dist/
+/panel/web/node_modules/
+/panel/web/.next/
+/panel/web/.next-*/
+/panel/web/tsconfig.tsbuildinfo
+/panel/api/panel-api
+/panel/api/*.db
+/panel/api/*.db-shm
+/panel/api/*.db-wal
+/panel/api/secrets.json
+/panel/deploy/.env
 *.p12
 *.pem
 *.key

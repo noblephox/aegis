@@ -76,3 +76,47 @@ jobs:
           /tmp/caddy-aegis list-modules | grep -q '^aegis$'
           /tmp/caddy-aegis list-modules | grep -q '^http\.handlers\.aegis$'
           /tmp/caddy-aegis list-modules | grep -q '^tls\.ca_pool\.source\.aegis$'
+
+  panel-api:
+    name: Panel API (Go vet, race tests & govulncheck)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: panel/api/go.mod
+          cache-dependency-path: panel/api/go.sum
+      - name: Run go vet, go test -race & build
+        working-directory: panel/api
+        run: |
+          go vet ./...
+          go test -race -count=1 -v ./...
+          CGO_ENABLED=0 go build ./...
+      - name: Run govulncheck
+        working-directory: panel/api
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          govulncheck ./...
+
+  panel-web:
+    name: Panel Web (typecheck, lint, test, palette & next build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: panel/web
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: panel/web/package-lock.json
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Typecheck, lint, unit tests, palette check & build
+        run: |
+          npm run typecheck
+          npm run lint
+          npm test
+          npm run palette:check
+          npm run build

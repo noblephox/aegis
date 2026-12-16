@@ -1,0 +1,478 @@
+package api
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/noblephox/aegis/panel/api/internal/auth"
+	"github.com/noblephox/aegis/panel/api/internal/caddy"
+	"github.com/noblephox/aegis/panel/api/internal/config"
+	"github.com/noblephox/aegis/panel/api/internal/store"
+)
+
+type testEnv struct {
+	srv          *Server
+	token        string
+	internalSec  string
+	panelDir     string
+	failLoad     atomic.Bool
+	loadCount    atomic.Int32
+	externalJSON string
+}
+
+func newTestEnv(t *testing.T) *testEnv {
+	t.Helper()
+	dir := t.TempDir()
+	// Keep Unix socket path short (<104 bytes on macOS sun_path limit).
+	sockDir, err := os.MkdirTemp("/tmp", "aegis-sock-*")
+	if err != nil {
+		t.Fatalf("mktemp sock dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "admin.sock")
+	panelDir := filepath.Join(dir, "aegis-panel")
+	caddyfilePath := filepath.Join(dir, "Caddyfile")
+	if err := os.WriteFile(caddyfilePath, []byte("{\n\taegis {\n\t\tscope prod\n\t}\n}\nimport "+panelDir+"/*.caddy\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	env := &testEnv{
+		token:       "test-backend-token-secret",
+		internalSec: "test-internal-auth-secret",
+		panelDir:    panelDir,
+		externalJSON: `{
+			"srv0": {
+				"routes": [
+					{
+						"match": [{"host": ["legacy.example.com"]}],
+						"handle": [
+							{"handler": "aegis"},
+							{"handler": "reverse_proxy", "upstreams": [{"dial": "127.0.0.1:9000"}]}
+						]
+					},
+					{
+						"match": [{"host": ["aegis.example.com"]}],
+						"handle": [{"handler": "reverse_proxy", "upstreams": [{"dial": "127.0.0.1:18080"}]}]
+					}
+				]
+			}
+		}`,
+	}
+
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen unix sock: %v", err)
+	}
+	mockMux := http.NewServeMux()
+	mockMux.HandleFunc("/load", func(w http.ResponseWriter, r *http.Request) {
+		env.loadCount.Add(1)
+		if env.failLoad.Load() {
+			http.Error(w, "simulated Caddyfile syntax error", http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	mockMux.HandleFunc("/config/apps/aegis", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"scope":"prod"}`))
+	})
+	mockMux.HandleFunc("/config/apps/http/servers", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(env.externalJSON))
+	})
+	mockSrv := &http.Server{Handler: mockMux}
+	go func() { _ = mockSrv.Serve(ln) }()
+	t.Cleanup(func() {
+		_ = mockSrv.Close()
+		_ = ln.Close()
+	})
+
+	st, err := store.Open(filepath.Join(dir, "panel.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	cfg := &config.Config{
+		Domain:         "example.com",
+		PanelSubdomain: "aegis",
+		PanelDomain:    "aegis.example.com",
+		PanelGroups:    []string{"admin"},
+		PanelPort:      18080,
+		AuthPort:       18081,
+		CaddyAdminSock: sockPath,
+		CaddyfilePath:  caddyfilePath,
+		CaddyPanelDir:  panelDir,
+		Secrets: config.Secrets{
+			ProxySecret:        "test-proxy-secret",
+			BackendToken:       env.token,
+			InternalAuthSecret: env.internalSec,
+			CacheHMACKeyHex:    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		},
+	}
+
+	client := caddy.NewClient(sockPath)
+	syncer := &caddy.Syncer{
+		Client:        client,
+		CaddyfilePath: caddyfilePath,
+		PanelDir:      panelDir,
+		Opts: caddy.RenderOptions{
+			PanelDomain:        cfg.PanelDomain,
+			PanelGroups:        cfg.PanelGroups,
+			PanelUpstream:      "127.0.0.1:18080",
+			AuthUpstream:       "127.0.0.1:18081",
+			ProxySecret:        cfg.Secrets.ProxySecret,
+			InternalAuthSecret: cfg.Secrets.InternalAuthSecret,
+		},
+	}
+	env.srv = NewServer(cfg, st, client, syncer)
+	return env
+}
+
+func (e *testEnv) apiReq(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		if err := json.NewEncoder(&buf).Encode(body); err != nil {
+			t.Fatalf("encode body: %v", err)
+		}
+	}
+	req := httptest.NewRequest(method, path, &buf)
+	req.Header.Set("Authorization", "Bearer "+e.token)
+	req.Header.Set("X-Auth-Username", "alice")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	e.srv.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestAPIAuthRequired(t *testing.T) {
+	env := newTestEnv(t)
+
+	// Missing token -> 401
+	req := httptest.NewRequest("GET", "/api/overview", nil)
+	rec := httptest.NewRecorder()
+	env.srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without token, got %d", rec.Code)
+	}
+
+	// Wrong token -> 403
+	req2 := httptest.NewRequest("GET", "/api/overview", nil)
+	req2.Header.Set("Authorization", "Bearer wrong")
+	rec2 := httptest.NewRecorder()
+	env.srv.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 with wrong token, got %d", rec2.Code)
+	}
+
+	// Healthz works without token
+	reqH := httptest.NewRequest("GET", "/healthz", nil)
+	recH := httptest.NewRecorder()
+	env.srv.ServeHTTP(recH, reqH)
+	if recH.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /healthz, got %d", recH.Code)
+	}
+}
+
+func TestEndToEndProjectsUsersTokensAndForwardAuth(t *testing.T) {
+	env := newTestEnv(t)
+
+	// 1. Create a User (Argon2id).
+	rec := env.apiReq(t, "POST", "/api/users", map[string]any{
+		"name":     "FastAPI User",
+		"login":    "fastapi",
+		"password": "correct-horse-battery-staple",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create user failed (%d): %s", rec.Code, rec.Body.String())
+	}
+	var userResp struct {
+		User store.User `json:"user"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &userResp)
+	userID := userResp.User.ID
+
+	// 2. Create an auto-generated Token and a custom pasted Token.
+	rec = env.apiReq(t, "POST", "/api/tokens", map[string]any{
+		"name": "CI Bot",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create auto token failed (%d): %s", rec.Code, rec.Body.String())
+	}
+	var tokResp struct {
+		Token  store.Token `json:"token"`
+		Secret string      `json:"secret"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &tokResp)
+	if !strings.HasPrefix(tokResp.Secret, "aeg_") || len(tokResp.Secret) < 40 {
+		t.Fatalf("unexpected generated token format: %q", tokResp.Secret)
+	}
+	autoTokID := tokResp.Token.ID
+	autoTokSecret := tokResp.Secret
+
+	// Short custom token rejected (< 24 chars).
+	recShort := env.apiReq(t, "POST", "/api/tokens", map[string]any{
+		"name":         "Too Short",
+		"custom_token": "short-token",
+	})
+	if recShort.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for short custom token, got %d", recShort.Code)
+	}
+
+	customSecret := "my-super-long-custom-service-token-123456"
+	recCustom := env.apiReq(t, "POST", "/api/tokens", map[string]any{
+		"name":         "Custom Hook",
+		"custom_token": customSecret,
+	})
+	if recCustom.Code != http.StatusCreated {
+		t.Fatalf("create custom token failed (%d): %s", recCustom.Code, recCustom.Body.String())
+	}
+	var customTokResp struct {
+		Token  store.Token `json:"token"`
+		Secret string      `json:"secret"`
+	}
+	_ = json.Unmarshal(recCustom.Body.Bytes(), &customTokResp)
+	if customTokResp.Secret != customSecret {
+		t.Fatalf("expected returned custom secret to match")
+	}
+
+	// 3. Reject Caddyfile injection & external domain collisions.
+	for _, bad := range []map[string]any{
+		{"name": "Bad", "domain": "aegis.example.com", "upstream": "127.0.0.1:8000", "auth_mode": "public"},
+		{"name": "Bad", "domain": "legacy.example.com", "upstream": "127.0.0.1:8000", "auth_mode": "public"},
+		{"name": "Bad", "domain": "test.example.com", "upstream": "127.0.0.1:8000 {\n respond hacked\n}", "auth_mode": "public"},
+		{"name": "Bad", "domain": "test.example.com", "upstream": "127.0.0.1:8000", "auth_mode": "protected"},
+		{"name": "Bad", "domain": "test.example.com", "upstream": "127.0.0.1:8000", "auth_mode": "protected", "users_enabled": true},
+	} {
+		r := env.apiReq(t, "POST", "/api/projects", bad)
+		if r.Code < 400 || r.Code >= 500 {
+			t.Fatalf("expected 4xx for invalid project %+v, got %d: %s", bad, r.Code, r.Body.String())
+		}
+	}
+
+	// 4. Create a Hybrid Project (mTLS[admin] OR Users[fastapi] OR Tokens[autoTok, customTok]).
+	rec = env.apiReq(t, "POST", "/api/projects", map[string]any{
+		"name":           "FastAPI Service",
+		"domain":         "test.example.com",
+		"upstream":       "127.0.0.1:10110",
+		"auth_mode":      "protected",
+		"mtls_enabled":   true,
+		"mtls_groups":    []string{"admin"},
+		"mtls_match":     "any",
+		"users_enabled":  true,
+		"user_ids":       []string{userID},
+		"tokens_enabled": true,
+		"token_ids":      []string{autoTokID, customTokResp.Token.ID},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create hybrid project failed (%d): %s", rec.Code, rec.Body.String())
+	}
+	var projResp struct {
+		Project store.Project `json:"project"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &projResp)
+	projID := projResp.Project.ID
+
+	// Verify 00-panel.caddy and 10-projects.caddy exist with 0640 permissions and contain expected directives.
+	panelBytes, err := os.ReadFile(filepath.Join(env.panelDir, caddy.PanelSnippetFile))
+	if err != nil {
+		t.Fatalf("read 00-panel.caddy: %v", err)
+	}
+	if !strings.Contains(string(panelBytes), "mode require_and_verify") || !strings.Contains(string(panelBytes), "header_up X-Proxy-Secret") {
+		t.Fatalf("unexpected 00-panel.caddy:\n%s", string(panelBytes))
+	}
+	projBytes, err := os.ReadFile(filepath.Join(env.panelDir, caddy.ProjectsSnippetFile))
+	if err != nil {
+		t.Fatalf("read 10-projects.caddy: %v", err)
+	}
+	if !strings.Contains(string(projBytes), "mode optional") || !strings.Contains(string(projBytes), "forward_auth 127.0.0.1:18081") || !strings.Contains(string(projBytes), "header_up -Aegis-Token") {
+		t.Fatalf("unexpected 10-projects.caddy:\n%s", string(projBytes))
+	}
+
+	// 5. Verify /internal/verify access matrix.
+	verify := func(headers map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", "/internal/verify?project="+projID, nil)
+		req.Header.Set(auth.InternalSecretHeader, env.internalSec)
+		req.RemoteAddr = "203.0.113.10:12345"
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		env.srv.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 5a. Missing internal secret -> 403
+	badSecReq := httptest.NewRequest("GET", "/internal/verify?project="+projID, nil)
+	badSecRec := httptest.NewRecorder()
+	env.srv.ServeHTTP(badSecRec, badSecReq)
+	if badSecRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 without internal secret, got %d", badSecRec.Code)
+	}
+
+	// 5b. No credentials -> 401 + Basic challenge
+	r := verify(nil)
+	if r.Code != http.StatusUnauthorized || !strings.HasPrefix(r.Header().Get("WWW-Authenticate"), "Basic ") {
+		t.Fatalf("expected 401 Basic challenge, got %d hdr=%q", r.Code, r.Header().Get("WWW-Authenticate"))
+	}
+
+	// 5c. Valid mTLS with required group `admin` -> 200
+	r = verify(map[string]string{
+		"X-Aegis-User":   "alice",
+		"X-Aegis-Groups": "admin,ops",
+		"X-Aegis-Scope":  "prod",
+		"X-Aegis-Serial": "00112233",
+	})
+	if r.Code != http.StatusOK || r.Header().Get("X-Aegis-Auth-Method") != "mtls" || r.Header().Get("X-Aegis-User") != "alice" {
+		t.Fatalf("expected mTLS allow, got %d hdr=%v", r.Code, r.Header())
+	}
+
+	// 5d. Valid mTLS with wrong group `viewer` alone -> 401
+	r = verify(map[string]string{
+		"X-Aegis-User":   "bob",
+		"X-Aegis-Groups": "viewer",
+		"X-Aegis-Scope":  "prod",
+	})
+	if r.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for non-admin mTLS without fallback, got %d", r.Code)
+	}
+
+	// 5e. Valid mTLS with wrong group `viewer` PLUS valid Basic Auth (`fastapi`) -> 200 AND overwrites bob's headers!
+	basicHdr := "Basic " + base64.StdEncoding.EncodeToString([]byte("fastapi:correct-horse-battery-staple"))
+	r = verify(map[string]string{
+		"X-Aegis-User":   "bob",
+		"X-Aegis-Groups": "viewer",
+		"X-Aegis-Serial": "deadbeef",
+		"Authorization":  basicHdr,
+	})
+	if r.Code != http.StatusOK || r.Header().Get("X-Aegis-Auth-Method") != "basic" || r.Header().Get("X-Aegis-User") != "fastapi" || r.Header().Get("X-Aegis-Groups") != "" || r.Header().Get("X-Aegis-Serial") != "" {
+		t.Fatalf("expected Basic fallback overriding stale mTLS headers, got %d hdr=%v", r.Code, r.Header())
+	}
+
+	// 5f. Second Basic Auth request hits verified HMAC cache cleanly.
+	r = verify(map[string]string{"Authorization": basicHdr})
+	if r.Code != http.StatusOK {
+		t.Fatalf("expected cached Basic Auth 200, got %d", r.Code)
+	}
+
+	// 5g. Disabling user immediately flushes cache and revokes Basic Auth!
+	updRec := env.apiReq(t, "PUT", "/api/users/"+userID, map[string]any{
+		"name":    "FastAPI User",
+		"login":   "fastapi",
+		"enabled": false,
+	})
+	if updRec.Code != http.StatusOK {
+		t.Fatalf("disable user failed: %d %s", updRec.Code, updRec.Body.String())
+	}
+	r = verify(map[string]string{"Authorization": basicHdr})
+	if r.Code != http.StatusUnauthorized {
+		t.Fatalf("disabled user should fail immediately (cache flushed), got %d", r.Code)
+	}
+
+	// 5h. Token auth works via both `Aegis-Token` and `Authorization: Bearer`.
+	r = verify(map[string]string{"Aegis-Token": autoTokSecret})
+	if r.Code != http.StatusOK || r.Header().Get("X-Aegis-Auth-Method") != "token" || r.Header().Get("X-Aegis-User") != "token:CI Bot" {
+		t.Fatalf("expected Aegis-Token 200, got %d hdr=%v", r.Code, r.Header())
+	}
+	r = verify(map[string]string{"Authorization": "Bearer " + customSecret})
+	if r.Code != http.StatusOK || r.Header().Get("X-Aegis-Auth-Method") != "token" || r.Header().Get("X-Aegis-User") != "token:Custom Hook" {
+		t.Fatalf("expected Bearer custom token 200, got %d hdr=%v", r.Code, r.Header())
+	}
+
+	// 5i. Revoking token immediately denies access.
+	env.apiReq(t, "PUT", "/api/tokens/"+autoTokID, map[string]any{
+		"name":    "CI Bot",
+		"enabled": false,
+	})
+	r = verify(map[string]string{"Aegis-Token": autoTokSecret})
+	if r.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked token should be denied, got %d", r.Code)
+	}
+
+	// 6. Rate limiting on Basic Auth failures -> 429 on 11th attempt (fresh client IP).
+	badBasic := "Basic " + base64.StdEncoding.EncodeToString([]byte("attacker:wrong-password"))
+	for i := 0; i < 10; i++ {
+		r = verify(map[string]string{"Authorization": badBasic, "X-Forwarded-For": "198.51.100.77"})
+		if r.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d expected 401, got %d", i+1, r.Code)
+		}
+	}
+	r = verify(map[string]string{"Authorization": badBasic, "X-Forwarded-For": "198.51.100.77"})
+	if r.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 after 10 failures, got %d", r.Code)
+	}
+
+	// 7. Atomic rollback when Caddy `/load` fails!
+	beforeProjectsFile, _ := os.ReadFile(filepath.Join(env.panelDir, caddy.ProjectsSnippetFile))
+	env.failLoad.Store(true)
+	failRec := env.apiReq(t, "POST", "/api/projects", map[string]any{
+		"name":      "Should Rollback",
+		"domain":    "rollback.example.com",
+		"upstream":  "127.0.0.1:9999",
+		"auth_mode": "public",
+	})
+	if failRec.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 on failed Caddy reload, got %d: %s", failRec.Code, failRec.Body.String())
+	}
+	env.failLoad.Store(false)
+
+	// Confirm DB rolled back (rollback.example.com NOT in managed list) AND disk file restored!
+	afterProjectsFile, _ := os.ReadFile(filepath.Join(env.panelDir, caddy.ProjectsSnippetFile))
+	if string(afterProjectsFile) != string(beforeProjectsFile) {
+		t.Fatalf("10-projects.caddy was not rolled back after failed Caddy /load!")
+	}
+	listRec := env.apiReq(t, "GET", "/api/projects", nil)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("list projects failed: %d", listRec.Code)
+	}
+	var listResp struct {
+		Managed  []store.Project        `json:"managed"`
+		External []caddy.DiscoveredSite `json:"external"`
+	}
+	_ = json.Unmarshal(listRec.Body.Bytes(), &listResp)
+	if len(listResp.Managed) != 1 || listResp.Managed[0].Domain != "test.example.com" {
+		t.Fatalf("expected DB rollback leaving only test.example.com, got %+v", listResp.Managed)
+	}
+	if len(listResp.External) != 1 || listResp.External[0].Domain != "legacy.example.com" || !listResp.External[0].HasAegis {
+		t.Fatalf("expected external Caddyfile discovery of legacy.example.com, got %+v", listResp.External)
+	}
+
+	// 8. Overview reports accurate counts and scope.
+	ovRec := env.apiReq(t, "GET", "/api/overview", nil)
+	if ovRec.Code != http.StatusOK {
+		t.Fatalf("overview failed: %d", ovRec.Code)
+	}
+	var ov struct {
+		Scope          string         `json:"scope"`
+		CaddyReachable bool           `json:"caddy_reachable"`
+		Counts         map[string]int `json:"counts"`
+	}
+	_ = json.Unmarshal(ovRec.Body.Bytes(), &ov)
+	if ov.Scope != "prod" || !ov.CaddyReachable || ov.Counts["managed_projects"] != 1 || ov.Counts["external_sites"] != 1 {
+		t.Fatalf("unexpected overview: %+v", ov)
+	}
+
+	// Verify expired token is rejected.
+	past := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
+	expRec := env.apiReq(t, "PUT", "/api/tokens/"+customTokResp.Token.ID, map[string]any{
+		"name":       "Custom Hook",
+		"enabled":    true,
+		"expires_at": past,
+	})
+	if expRec.Code != http.StatusOK {
+		t.Fatalf("update token expiry failed: %d", expRec.Code)
+	}
+	r = verify(map[string]string{"Authorization": "Bearer " + customSecret})
+	if r.Code != http.StatusUnauthorized {
+		t.Fatalf("expected expired token to be rejected, got %d", r.Code)
+	}
+}

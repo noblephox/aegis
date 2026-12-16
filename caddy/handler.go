@@ -42,6 +42,13 @@ type Handler struct {
 	// Optional explicit username allowlist.
 	Users []string `json:"users,omitempty"`
 
+	// Optional, when true, strips all spoofed identity headers/trailers and verifies
+	// any presented client certificate (injecting verified headers if valid), but
+	// passes requests through without identity headers when no valid client cert is
+	// presented. Intended for hybrid auth chains (e.g., paired with `forward_auth`).
+	// Cannot be combined with `groups` or `users`.
+	Optional bool `json:"optional,omitempty"`
+
 	app      *App
 	logger   *zap.Logger
 	groupSet map[string]struct{}
@@ -79,6 +86,15 @@ func (h *Handler) Provision(ctx caddy.Context) error {
 	}
 	if h.Match != MatchAny && h.Match != MatchAll {
 		return fmt.Errorf("aegis handler: invalid match mode %q (expected \"any\" or \"all\")", h.Match)
+	}
+
+	if h.Optional {
+		if len(h.Groups) > 0 {
+			return fmt.Errorf("aegis handler: optional mode cannot be combined with groups")
+		}
+		if len(h.Users) > 0 {
+			return fmt.Errorf("aegis handler: optional mode cannot be combined with users")
+		}
 	}
 
 	h.groupSet = make(map[string]struct{}, len(h.Groups))
@@ -128,9 +144,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyht
 			prefix:     prefix,
 		}
 	}
+	if repl, ok := r.Context().Value(caddy.ReplacerCtxKey).(*caddy.Replacer); ok && repl != nil {
+		repl.Delete("http.aegis.user")
+		repl.Delete("http.aegis.groups")
+		repl.Delete("http.aegis.scope")
+		repl.Delete("http.aegis.serial")
+	}
 
-	// Step 2: Require a TLS-verified peer client certificate.
+	// Step 2: Require a TLS-verified peer client certificate (or pass through in optional mode).
 	if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
+		if h.Optional {
+			h.logger.Debug("aegis optional pass-through: no client certificate",
+				zap.String("scope", h.app.Scope),
+				zap.String("remote_addr", r.RemoteAddr),
+			)
+			return next.ServeHTTP(w, r)
+		}
 		h.logger.Info("aegis denied request",
 			zap.String("reason", "missing_client_cert"),
 			zap.String("scope", h.app.Scope),
@@ -151,14 +180,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyht
 			zap.String("scope", h.app.Scope),
 			zap.Time("ca_not_after", caCert.NotAfter),
 		)
-		return writeDenied(w, http.StatusServiceUnavailable, "aegis: scope CA unavailable")
+		return h.denyOrPassThrough(w, r, next, http.StatusServiceUnavailable, "aegis: scope CA unavailable")
 	}
 	if !bytes.Equal(leaf.RawIssuer, caCert.RawSubject) {
 		h.logger.Warn("aegis denied request: leaf issuer DN does not match scope CA subject",
 			zap.String("reason", "issuer_mismatch"),
 			zap.String("scope", h.app.Scope),
 		)
-		return writeDenied(w, http.StatusForbidden, "aegis: access denied")
+		return h.denyOrPassThrough(w, r, next, http.StatusForbidden, "aegis: access denied")
 	}
 	if err := leaf.CheckSignatureFrom(caCert); err != nil {
 		h.logger.Warn("aegis denied request: leaf not directly signed by scope CA",
@@ -166,35 +195,35 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyht
 			zap.String("scope", h.app.Scope),
 			zap.Error(err),
 		)
-		return writeDenied(w, http.StatusForbidden, "aegis: access denied")
+		return h.denyOrPassThrough(w, r, next, http.StatusForbidden, "aegis: access denied")
 	}
 	if leaf.IsCA {
 		h.logger.Warn("aegis denied request: CA certificate presented as client cert",
 			zap.String("reason", "is_ca"),
 			zap.String("scope", h.app.Scope),
 		)
-		return writeDenied(w, http.StatusForbidden, "aegis: access denied")
+		return h.denyOrPassThrough(w, r, next, http.StatusForbidden, "aegis: access denied")
 	}
 	if leaf.KeyUsage&x509.KeyUsageDigitalSignature == 0 {
 		h.logger.Warn("aegis denied request: missing digitalSignature KeyUsage",
 			zap.String("reason", "missing_key_usage"),
 			zap.String("scope", h.app.Scope),
 		)
-		return writeDenied(w, http.StatusForbidden, "aegis: access denied")
+		return h.denyOrPassThrough(w, r, next, http.StatusForbidden, "aegis: access denied")
 	}
 	if !slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageClientAuth) {
 		h.logger.Warn("aegis denied request: missing clientAuth ExtKeyUsage",
 			zap.String("reason", "missing_eku"),
 			zap.String("scope", h.app.Scope),
 		)
-		return writeDenied(w, http.StatusForbidden, "aegis: access denied")
+		return h.denyOrPassThrough(w, r, next, http.StatusForbidden, "aegis: access denied")
 	}
 	if len(leaf.UnhandledCriticalExtensions) > 0 {
 		h.logger.Warn("aegis denied request: unhandled critical extensions",
 			zap.String("reason", "unhandled_critical_ext"),
 			zap.String("scope", h.app.Scope),
 		)
-		return writeDenied(w, http.StatusForbidden, "aegis: access denied")
+		return h.denyOrPassThrough(w, r, next, http.StatusForbidden, "aegis: access denied")
 	}
 	if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
 		h.logger.Info("aegis denied request: client certificate expired",
@@ -203,7 +232,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyht
 			zap.String("serial", FormatSerialHex(leaf.SerialNumber)),
 			zap.Time("not_after", leaf.NotAfter),
 		)
-		return writeDenied(w, http.StatusUnauthorized, "aegis: client certificate expired")
+		return h.denyOrPassThrough(w, r, next, http.StatusUnauthorized, "aegis: client certificate expired")
 	}
 
 	// Step 4: Check hot-reloaded CRL (immediately cuts off active HTTP/2 & HTTP/3 sessions).
@@ -213,7 +242,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyht
 			zap.String("reason", "crl_expired"),
 			zap.String("scope", h.app.Scope),
 		)
-		return writeDenied(w, http.StatusServiceUnavailable, "aegis: revocation check unavailable")
+		return h.denyOrPassThrough(w, r, next, http.StatusServiceUnavailable, "aegis: revocation check unavailable")
 	}
 	if crlRes.Revoked {
 		h.logger.Info("aegis denied request: client certificate revoked",
@@ -224,7 +253,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyht
 			zap.Time("revoked_at", crlRes.RevokedAt),
 			zap.Int("crl_reason_code", crlRes.ReasonCode),
 		)
-		return writeDenied(w, http.StatusForbidden, "aegis: access denied")
+		return h.denyOrPassThrough(w, r, next, http.StatusForbidden, "aegis: access denied")
 	}
 
 	// Step 5: Parse & verify Aegis X.509 claims.
@@ -236,7 +265,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyht
 			zap.String("serial", FormatSerialHex(leaf.SerialNumber)),
 			zap.Error(err),
 		)
-		return writeDenied(w, http.StatusForbidden, "aegis: access denied")
+		return h.denyOrPassThrough(w, r, next, http.StatusForbidden, "aegis: access denied")
 	}
 	if claims.Scope != h.app.Scope {
 		h.logger.Warn("aegis denied request: certificate scope mismatch",
@@ -246,7 +275,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyht
 			zap.String("user", claims.Username),
 			zap.String("serial", claims.SerialHex),
 		)
-		return writeDenied(w, http.StatusForbidden, "aegis: access denied")
+		return h.denyOrPassThrough(w, r, next, http.StatusForbidden, "aegis: access denied")
 	}
 
 	// Step 6: Evaluate user and group authorization policies.
@@ -384,6 +413,13 @@ func (h *Handler) groupsAuthorized(certGroups []string) bool {
 	return false
 }
 
+func (h *Handler) denyOrPassThrough(w http.ResponseWriter, r *http.Request, next caddyhttp.Handler, status int, msg string) error {
+	if h.Optional {
+		return next.ServeHTTP(w, r)
+	}
+	return writeDenied(w, status, msg)
+}
+
 func writeDenied(w http.ResponseWriter, status int, msg string) error {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -416,6 +452,7 @@ func parseGroupTokens(d *caddyfile.Dispenser, args []string) ([]string, error) {
 // Syntax:
 //
 //	aegis [group1 group2 ...] {
+//	    mode required|optional
 //	    groups group1 group2
 //	    match any|all
 //	    users alice bob
@@ -434,6 +471,21 @@ func (h *Handler) UnmarshalCaddyfile(d *caddyfile.Dispenser) error {
 
 		for nesting := d.Nesting(); d.NextBlock(nesting); {
 			switch d.Val() {
+			case "mode":
+				if !d.NextArg() {
+					return d.ArgErr()
+				}
+				switch d.Val() {
+				case "required":
+					h.Optional = false
+				case "optional":
+					h.Optional = true
+				default:
+					return d.Errf("aegis: invalid mode %q (expected \"required\" or \"optional\")", d.Val())
+				}
+				if d.NextArg() {
+					return d.ArgErr()
+				}
 			case "groups":
 				args := d.RemainingArgs()
 				if len(args) == 0 {
@@ -467,6 +519,9 @@ func (h *Handler) UnmarshalCaddyfile(d *caddyfile.Dispenser) error {
 				return d.Errf("unrecognized aegis subdirective %q", d.Val())
 			}
 		}
+	}
+	if h.Optional && (len(h.Groups) > 0 || len(h.Users) > 0) {
+		return d.Err("aegis: mode optional cannot be combined with groups or users")
 	}
 	return nil
 }

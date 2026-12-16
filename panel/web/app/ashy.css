@@ -1,0 +1,5 @@
+/*
+ * Ashy project-specific CSS overrides. Loaded last by app/globals.css (after
+ * app/themes.css and app/kit.css) so project-local styles can extend tokens
+ * and utilities without modifying shared kit rules.
+ */

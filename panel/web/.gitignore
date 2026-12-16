@@ -1,0 +1,58 @@
+# dependencies
+/node_modules
+/.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/versions
+
+# testing
+/coverage
+
+# next.js
+/.next/
+/out/
+
+# production
+/build
+
+# misc
+.DS_Store
+*.pem
+
+# debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# env files (can opt-in for committing if needed)
+.env*
+
+# vercel
+.vercel
+
+# typescript
+*.tsbuildinfo
+next-env.d.ts
+
+# playwright
+/test-results/
+/playwright-report/
+/.visual/
+
+# `npm run serve` and check builds (NEXT_DIST_DIR) land here, apart from .next
+/.next-serve/
+/.next-check/
+/.next-preview/
+
+# Local agent tooling restored from skills-lock.json / node_modules / optional MCP init
+/.mcp.json
+/.agents/skills/shadcn/
+/.agents/skills/getting-started/
+/.agents/skills/table-state/
+/.agents/skills/migrate-v8-to-v9/
+/.claude/skills/
+/.cursor/skills/

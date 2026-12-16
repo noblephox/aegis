@@ -11,6 +11,7 @@ import (
 	"encoding/asn1"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -990,6 +991,203 @@ func TestTrailerEOFSmugglingStripped(t *testing.T) {
 	}
 	if gotTrailers.Get("X-Keep-Trailer") != "legit" {
 		t.Errorf("legitimate trailer X-Keep-Trailer missing: %v", gotTrailers)
+	}
+}
+
+func TestOptionalMode(t *testing.T) {
+	pki := newTestPKI(t, "prod")
+	app := &App{
+		Scope:      "prod",
+		CACertPath: pki.caPath,
+		CRLPath:    pki.crlPath,
+	}
+	provisionApp(t, app)
+
+	// 1. Optional mode cannot be combined with groups or users at Caddyfile or JSON Provision level.
+	adapter := caddyconfig.GetAdapter("caddyfile")
+	if adapter == nil {
+		t.Fatal("caddyfile adapter not registered")
+	}
+	for _, badCfg := range []string{
+		fmt.Sprintf("{\n\taegis {\n\t\tscope prod\n\t\tca_cert %s\n\t}\n}\nhttps://a.example.com {\n\taegis admin {\n\t\tmode optional\n\t}\n}\n", pki.caPath),
+		fmt.Sprintf("{\n\taegis {\n\t\tscope prod\n\t\tca_cert %s\n\t}\n}\nhttps://a.example.com {\n\taegis {\n\t\tmode optional\n\t\tusers alice\n\t}\n}\n", pki.caPath),
+		fmt.Sprintf("{\n\taegis {\n\t\tscope prod\n\t\tca_cert %s\n\t}\n}\nhttps://a.example.com {\n\taegis {\n\t\tmode bogus\n\t}\n}\n", pki.caPath),
+	} {
+		if _, _, err := adapter.Adapt([]byte(badCfg), nil); err == nil {
+			t.Fatalf("expected invalid optional Caddyfile to fail adaptation:\n%s", badCfg)
+		}
+	}
+	badJSON := fmt.Sprintf(`{
+		"admin": {"disabled": true},
+		"apps": {
+			"aegis": {"scope": "prod", "ca_cert": %q},
+			"http": {
+				"servers": {
+					"srv0": {
+						"listen": [":443"],
+						"routes": [{
+							"handle": [{
+								"handler": "aegis",
+								"optional": true,
+								"groups": ["admin"]
+							}]
+						}]
+					}
+				}
+			}
+		}
+	}`, pki.caPath)
+	var badParsed caddy.Config
+	if err := json.Unmarshal([]byte(badJSON), &badParsed); err != nil {
+		t.Fatalf("unmarshal bad optional JSON: %v", err)
+	}
+	if _, err := caddy.ProvisionContext(&badParsed); err == nil {
+		t.Fatal("expected JSON config combining optional=true with groups to fail ProvisionContext")
+	}
+
+	// 2. Valid optional Caddyfile adapts and provisions cleanly via caddy.ProvisionContext.
+	validCfg := fmt.Sprintf(`{
+	admin off
+	aegis {
+		scope prod
+		ca_cert %s
+		crl %s
+	}
+}
+https://hybrid.example.com {
+	tls internal {
+		client_auth {
+			mode verify_if_given
+			trust_pool aegis
+		}
+	}
+	aegis {
+		mode optional
+	}
+	respond "ok" 200
+}
+`, pki.caPath, pki.crlPath)
+	rawJSON, _, err := adapter.Adapt([]byte(validCfg), nil)
+	if err != nil {
+		t.Fatalf("adapt valid optional Caddyfile: %v", err)
+	}
+	var cfg caddy.Config
+	if err := json.Unmarshal(rawJSON, &cfg); err != nil {
+		t.Fatalf("unmarshal adapted config: %v", err)
+	}
+	if _, err := caddy.ProvisionContext(&cfg); err != nil {
+		t.Fatalf("ProvisionContext for optional mode failed: %v", err)
+	}
+
+	// 3. Runtime behavior of Handler{Optional: true}.
+	optHandler := &Handler{
+		Optional: true,
+		app:      app,
+		logger:   zap.NewNop(),
+		nowFunc:  time.Now,
+	}
+
+	var gotHeader http.Header
+	var gotReplUser string
+	var gotReplExists bool
+	next := caddyhttp.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
+		gotHeader = r.Header.Clone()
+		if repl, ok := r.Context().Value(caddy.ReplacerCtxKey).(*caddy.Replacer); ok && repl != nil {
+			if v, ok := repl.GetString("http.aegis.user"); ok {
+				gotReplUser = v
+				gotReplExists = true
+			} else {
+				gotReplUser = ""
+				gotReplExists = false
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+		return nil
+	})
+
+	// 3a. No client cert -> passes through, strips all spoofed headers & stale placeholders, preserves Aegis-Token/Authorization.
+	req := httptest.NewRequest("GET", "https://hybrid.example.com/api", nil)
+	repl := caddy.NewReplacer()
+	repl.Set("http.aegis.user", "stale-admin")
+	req = req.WithContext(context.WithValue(req.Context(), caddy.ReplacerCtxKey, repl))
+	req.Header.Set("X-Aegis-User", "spoofed")
+	req.Header["X_Aegis_Groups"] = []string{"admin"}
+	req.Header.Set("X-Aegis-Auth-Method", "mtls")
+	req.Header.Set("Authorization", "Bearer secret-tok")
+	req.Header.Set("Aegis-Token", "secret-tok")
+	rec := httptest.NewRecorder()
+	if err := optHandler.ServeHTTP(rec, req, next); err != nil {
+		t.Fatalf("optional no-cert ServeHTTP: %v", err)
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 pass-through, got %d", rec.Code)
+	}
+	if gotHeader.Get("X-Aegis-User") != "" || gotHeader.Get("X-Aegis-Auth-Method") != "" || len(gotHeader["X_Aegis_Groups"]) != 0 {
+		t.Fatalf("spoofed identity headers survived optional mode: %v", gotHeader)
+	}
+	if gotReplExists {
+		t.Fatalf("stale http.aegis.user placeholder was not cleared: %q", gotReplUser)
+	}
+	if gotHeader.Get("Authorization") != "Bearer secret-tok" || gotHeader.Get("Aegis-Token") != "secret-tok" {
+		t.Fatalf("credential headers were unexpectedly stripped: %v", gotHeader)
+	}
+
+	// 3b. Valid client cert -> passes through AND injects verified identity headers + placeholders.
+	aliceCert, _ := pki.issueClient(t, 501, "alice", "prod", []string{"admin", "ops"})
+	reqValid := httptest.NewRequest("GET", "https://hybrid.example.com/api", nil)
+	replValid := caddy.NewReplacer()
+	reqValid = reqValid.WithContext(context.WithValue(reqValid.Context(), caddy.ReplacerCtxKey, replValid))
+	reqValid.TLS = &tls.ConnectionState{
+		VerifiedChains: [][]*x509.Certificate{{aliceCert.Leaf, pki.caCert}},
+	}
+	recValid := httptest.NewRecorder()
+	if err := optHandler.ServeHTTP(recValid, reqValid, next); err != nil {
+		t.Fatalf("optional valid-cert ServeHTTP: %v", err)
+	}
+	if recValid.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", recValid.Code)
+	}
+	if gotHeader.Get("X-Aegis-User") != "alice" || gotHeader.Get("X-Aegis-Groups") != "admin,ops" || gotHeader.Get("X-Aegis-Scope") != "prod" {
+		t.Fatalf("missing verified headers on valid cert: %v", gotHeader)
+	}
+	if !gotReplExists || gotReplUser != "alice" {
+		t.Fatalf("expected replacer user=alice, got exists=%v val=%q", gotReplExists, gotReplUser)
+	}
+
+	// 3c. Revoked cert -> passes through WITHOUT identity headers (so forward_auth can deny or fall back to Basic/Token).
+	revokedCert, revokedLeaf := pki.issueClient(t, 502, "bob", "prod", []string{"admin"})
+	pki.crlNum = 2
+	pki.writeCRL(t, []*x509.Certificate{revokedLeaf}, time.Now().UTC().Add(24*time.Hour))
+	app.tryReloadCRL()
+
+	reqRev := httptest.NewRequest("GET", "https://hybrid.example.com/api", nil)
+	reqRev.TLS = &tls.ConnectionState{
+		VerifiedChains: [][]*x509.Certificate{{revokedCert.Leaf, pki.caCert}},
+	}
+	reqRev.Header.Set("X-Aegis-User", "spoofed")
+	recRev := httptest.NewRecorder()
+	if err := optHandler.ServeHTTP(recRev, reqRev, next); err != nil {
+		t.Fatalf("optional revoked-cert ServeHTTP: %v", err)
+	}
+	if recRev.Code != http.StatusOK {
+		t.Fatalf("expected 200 pass-through on revoked cert in optional mode, got %d", recRev.Code)
+	}
+	if gotHeader.Get("X-Aegis-User") != "" || gotHeader.Get("X-Aegis-Groups") != "" {
+		t.Fatalf("revoked cert must NOT receive verified identity headers: %v", gotHeader)
+	}
+
+	// 3d. Wrong-scope cert -> passes through WITHOUT identity headers.
+	wrongScopeCert, _ := pki.issueClient(t, 503, "carol", "staging", []string{"admin"})
+	reqWrong := httptest.NewRequest("GET", "https://hybrid.example.com/api", nil)
+	reqWrong.TLS = &tls.ConnectionState{
+		VerifiedChains: [][]*x509.Certificate{{wrongScopeCert.Leaf, pki.caCert}},
+	}
+	recWrong := httptest.NewRecorder()
+	if err := optHandler.ServeHTTP(recWrong, reqWrong, next); err != nil {
+		t.Fatalf("optional wrong-scope ServeHTTP: %v", err)
+	}
+	if recWrong.Code != http.StatusOK || gotHeader.Get("X-Aegis-User") != "" {
+		t.Fatalf("wrong-scope cert must pass through without headers: code=%d user=%q", recWrong.Code, gotHeader.Get("X-Aegis-User"))
 	}
 }
 

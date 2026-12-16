@@ -40,7 +40,7 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
   test:
-    name: Verify Rust & Go test suites on tag
+    name: Verify Rust, Go & Panel test suites on tag
     needs: [resolve-tag]
     runs-on: ubuntu-latest
     steps:
@@ -54,15 +54,34 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: caddy/go.mod
-          cache-dependency-path: caddy/go.sum
+          cache-dependency-path: |
+            caddy/go.sum
+            panel/api/go.sum
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: panel/web/package-lock.json
       - name: Run Rust unit & integration tests
         working-directory: cli
         run: cargo test --release
-      - name: Run Go vet & race tests (incl. Rust CLI interop)
+      - name: Run Caddy Go vet & race tests (incl. Rust CLI interop)
         working-directory: caddy
         run: |
           go vet ./...
           go test -race -count=1 -v ./...
+      - name: Run Panel API Go vet & race tests
+        working-directory: panel/api
+        run: |
+          go vet ./...
+          go test -race -count=1 -v ./...
+      - name: Run Panel Web typecheck, lint & unit tests
+        working-directory: panel/web
+        run: |
+          npm ci --ignore-scripts
+          npm run typecheck
+          npm run lint
+          npm test
 
   build-caddy:
     name: Build caddy-aegis (${{ matrix.goos }}-${{ matrix.goarch }})
@@ -181,9 +200,53 @@ jobs:
           name: aegis-darwin
           path: dist/aegis-darwin-*.tar.gz
 
+  publish-panel-images:
+    name: Build & push GHCR panel image (${{ matrix.name }})
+    needs: [resolve-tag, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: aegis-panel-api
+            context: panel/api
+            dockerfile: panel/api/Dockerfile
+          - name: aegis-panel-web
+            context: panel/web
+            dockerfile: panel/web/Dockerfile
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.resolve-tag.outputs.tag }}
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/noblephox/${{ matrix.name }}:${{ needs.resolve-tag.outputs.tag }}
+            ghcr.io/noblephox/${{ matrix.name }}:latest
+          labels: |
+            org.opencontainers.image.source=https://github.com/noblephox/aegis
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.version=${{ needs.resolve-tag.outputs.tag }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
   publish:
     name: Publish GitHub Release
-    needs: [resolve-tag, build-caddy, build-cli-linux, build-cli-macos]
+    needs: [resolve-tag, build-caddy, build-cli-linux, build-cli-macos, publish-panel-images]
     runs-on: ubuntu-latest
     permissions:
       contents: write

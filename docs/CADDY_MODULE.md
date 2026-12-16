@@ -144,11 +144,18 @@ aegis group1 group2 ...     # allow if cert has AT LEAST ONE of the listed group
 Block form (advanced options):
 ```caddyfile
 aegis [group1 group2 ...] {
+    mode required|optional  # default: required (optional cannot be combined with groups/users)
     groups group1 group2    # allowed groups (optional; empty = all groups allowed)
     match any|all           # default: any
     users alice bob         # optional explicit username allowlist (optional)
 }
 ```
+
+When `mode optional` is set (intended for hybrid auth chains paired with `forward_auth`, such as Aegis Panel):
+- Spoofed `<header_prefix>-*` headers, `_`/`-` variants, `Connection`/`Trailer` tokens, post-EOF trailers, and stale `{http.aegis.*}` placeholders are still **unconditionally stripped**.
+- If a valid, unrevoked, in-scope client certificate is presented, verified identity headers and placeholders are injected as normal.
+- If no client certificate is presented (or it fails validation/revocation), the request passes through to the next handler with **no** identity headers set.
+- Combining `mode optional` with `groups` or `users` is rejected at parse/provision time to prevent accidental fail-open misconfiguration.
 
 > **Note on Caddyfile syntax:** In Caddy v2, snippet inclusion is `import aegis ...` (without `@`; `@name` is Caddy's syntax for named request matchers).
 
