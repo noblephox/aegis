@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -17,31 +18,69 @@ import (
 
 const (
 	InternalSecretHeader = "X-Aegis-Internal-Secret"
+	ClientIPHeader       = "X-Aegis-Client-IP"
+	StripAuthHeader      = "X-Aegis-Strip-Auth"
 	TokenHeader          = "Aegis-Token"
 )
 
+// Precomputed valid PHC Argon2id hash (64 MiB, t=3, p=1) used to equalize timing
+// when an unknown/unassigned username is supplied via HTTP Basic Auth.
+const dummyArgon2Hash = "$argon2id$v=19$m=65536,t=3,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+type touchEvent struct {
+	isToken bool
+	id      string
+}
+
 // Verifier implements Caddy's `forward_auth` endpoint (`/internal/verify`).
 type Verifier struct {
-	Store          *store.Store
-	InternalSecret string
-	Cache          *VerifiedCache
-	Limiter        *FailureLimiter
-	ScopeFunc      func() string
-	NowFunc        func() time.Time
+	Store            *store.Store
+	InternalSecret   string
+	Cache            *VerifiedCache
+	Limiter          *FailureLimiter
+	ScopeFunc        func() string
+	HeaderPrefixFunc func() string
+	NowFunc          func() time.Time
 
+	argonSem    chan struct{}
+	touchCh     chan touchEvent
 	touchMu     sync.Mutex
 	lastTouched map[string]time.Time
 }
 
-func NewVerifier(st *store.Store, internalSecret, cacheHMACKeyHex string, scopeFunc func() string) *Verifier {
-	return &Verifier{
-		Store:          st,
-		InternalSecret: internalSecret,
-		Cache:          NewVerifiedCache(cacheHMACKeyHex, 60*time.Second),
-		Limiter:        NewFailureLimiter(10, time.Minute),
-		ScopeFunc:      scopeFunc,
-		NowFunc:        time.Now,
-		lastTouched:    make(map[string]time.Time),
+func NewVerifier(st *store.Store, internalSecret, cacheHMACKeyHex string, scopeFunc func() string, headerPrefixFunc func() string) *Verifier {
+	conc := runtime.NumCPU()
+	if conc < 2 {
+		conc = 2
+	}
+	if conc > 4 {
+		conc = 4
+	}
+	v := &Verifier{
+		Store:            st,
+		InternalSecret:   internalSecret,
+		Cache:            NewVerifiedCache(cacheHMACKeyHex, 60*time.Second),
+		Limiter:          NewFailureLimiter(10, time.Minute),
+		ScopeFunc:        scopeFunc,
+		HeaderPrefixFunc: headerPrefixFunc,
+		NowFunc:          time.Now,
+		argonSem:         make(chan struct{}, conc),
+		touchCh:          make(chan touchEvent, 256),
+		lastTouched:      make(map[string]time.Time),
+	}
+	go v.touchWorker()
+	return v
+}
+
+func (v *Verifier) touchWorker() {
+	for ev := range v.touchCh {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		if ev.isToken {
+			v.Store.TouchTokenUsed(ctx, ev.id)
+		} else {
+			v.Store.TouchUserAuth(ctx, ev.id)
+		}
+		cancel()
 	}
 }
 
@@ -57,6 +96,15 @@ func (v *Verifier) scope() string {
 		return v.ScopeFunc()
 	}
 	return ""
+}
+
+func (v *Verifier) headerPrefix() string {
+	if v.HeaderPrefixFunc != nil {
+		if p := strings.TrimSpace(v.HeaderPrefixFunc()); p != "" {
+			return p
+		}
+	}
+	return "X-Aegis"
 }
 
 // ServeHTTP evaluates access for a single forwarded request from Caddy.
@@ -102,40 +150,56 @@ func (v *Verifier) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := v.now()
+	prefix := v.headerPrefix()
+	ip := clientIP(r)
 
-	// 1. Check mTLS identity (already verified & spoof-stripped by `aegis { mode optional }`).
+	// 1. Check mTLS identity (explicitly overwritten by Caddy from `{http.aegis.*}` placeholders).
 	if proj.MTLSEnabled {
 		if ok, user, groups, scope, serial := checkMTLS(r, proj); ok {
-			writeAllowed(w, "mtls", user, groups, scope, serial)
+			writeAllowed(w, prefix, "mtls", user, groups, scope, serial, false)
 			return
 		}
 	}
 
 	// 2. Check Token auth (`Aegis-Token: <tok>` or `Authorization: Bearer <tok>`).
 	if proj.TokensEnabled {
-		if rawTok := extractToken(r); rawTok != "" {
-			if tok, ok := v.checkToken(ctx, proj.ID, rawTok, now); ok {
-				v.touchTokenThrottled(tok.ID, now)
-				writeAllowed(w, "token", "token:"+tok.Name, "", v.scope(), "")
+		if rawTok, fromAuthz := extractToken(r); rawTok != "" {
+			tokIPKey := "tok-ip:" + ip
+			if v.Limiter.IsLimited(tokIPKey, now) {
+				w.Header().Set("Retry-After", "60")
+				http.Error(w, "aegis: too many failed authentication attempts", http.StatusTooManyRequests)
 				return
 			}
+			if tok, ok := v.checkToken(ctx, proj.ID, rawTok, now); ok {
+				v.touchTokenThrottled(tok.ID, now)
+				writeAllowed(w, prefix, "token", "token:"+tok.Name, "", v.scope(), "", fromAuthz)
+				return
+			}
+			v.Limiter.RecordFailure(tokIPKey, now)
 		}
 	}
 
 	// 3. Check Plain HTTP Basic Auth (`Authorization: Basic ...`).
 	if proj.UsersEnabled {
 		if login, password, ok := extractBasicAuth(r); ok {
-			ipKey := "ip:" + clientIP(r)
-			loginKey := "login:" + proj.ID + ":" + login
+			ipKey := "ip:" + ip
+			// Scoped to (ip, project, login) so a single attacker IP cannot lock out a user globally.
+			loginKey := "login:" + ip + ":" + proj.ID + ":" + login
 			if v.Limiter.IsLimited(ipKey, now) || v.Limiter.IsLimited(loginKey, now) {
 				w.Header().Set("Retry-After", "60")
 				http.Error(w, "aegis: too many failed authentication attempts", http.StatusTooManyRequests)
 				return
 			}
-			if user, ok := v.checkBasicUser(ctx, proj.ID, login, password, now); ok {
+			user, verified, busy := v.checkBasicUser(ctx, proj.ID, login, password, now)
+			if busy {
+				w.Header().Set("Retry-After", "1")
+				http.Error(w, "aegis: authentication service busy", http.StatusServiceUnavailable)
+				return
+			}
+			if verified {
 				v.Limiter.Reset(loginKey)
 				v.touchUserThrottled(user.ID, now)
-				writeAllowed(w, "basic", user.Login, "", v.scope(), "")
+				writeAllowed(w, prefix, "basic", user.Login, "", v.scope(), "", true)
 				return
 			}
 			v.Limiter.RecordFailure(ipKey, now)
@@ -224,33 +288,56 @@ func (v *Verifier) checkToken(ctx context.Context, projectID, rawTok string, now
 	return *matched, true
 }
 
-func (v *Verifier) checkBasicUser(ctx context.Context, projectID, login, password string, now time.Time) (store.User, bool) {
+func (v *Verifier) acquireArgonSlot(ctx context.Context) bool {
+	timer := time.NewTimer(250 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case v.argonSem <- struct{}{}:
+		return true
+	case <-timer.C:
+		return false
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (v *Verifier) checkBasicUser(ctx context.Context, projectID, login, password string, now time.Time) (user store.User, ok bool, busy bool) {
 	if login == "" || password == "" || len(password) > MaxPasswordLen {
-		return store.User{}, false
+		return store.User{}, false, false
 	}
 	user, err := v.Store.GetAssignedUserByLogin(ctx, projectID, login)
 	if err != nil {
-		return store.User{}, false
+		// Equalize timing for unknown/unassigned users inside the same bounded Argon2id semaphore.
+		if !v.acquireArgonSlot(ctx) {
+			return store.User{}, false, true
+		}
+		defer func() { <-v.argonSem }()
+		_ = VerifyPassword(password, dummyArgon2Hash)
+		return store.User{}, false, false
 	}
 	if v.Cache.Has(projectID, user.ID, user.PasswordHash, password, now) {
-		return user, true
+		return user, true, false
 	}
+	if !v.acquireArgonSlot(ctx) {
+		return store.User{}, false, true
+	}
+	defer func() { <-v.argonSem }()
 	if !VerifyPassword(password, user.PasswordHash) {
-		return store.User{}, false
+		return store.User{}, false, false
 	}
 	v.Cache.Put(projectID, user.ID, user.PasswordHash, password, now)
-	return user, true
+	return user, true, false
 }
 
-func extractToken(r *http.Request) string {
-	if tok := strings.TrimSpace(r.Header.Get(TokenHeader)); tok != "" {
-		return tok
+func extractToken(r *http.Request) (tok string, fromAuthorizationHeader bool) {
+	if t := strings.TrimSpace(r.Header.Get(TokenHeader)); t != "" {
+		return t, false
 	}
 	authz := strings.TrimSpace(r.Header.Get("Authorization"))
 	if len(authz) > 7 && strings.EqualFold(authz[:7], "Bearer ") {
-		return strings.TrimSpace(authz[7:])
+		return strings.TrimSpace(authz[7:]), true
 	}
-	return ""
+	return "", false
 }
 
 func extractBasicAuth(r *http.Request) (login, password string, ok bool) {
@@ -285,12 +372,10 @@ func extractForwardedHost(r *http.Request) string {
 }
 
 func clientIP(r *http.Request) string {
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		if idx := strings.IndexByte(xff, ','); idx >= 0 {
-			xff = strings.TrimSpace(xff[:idx])
-		}
-		if xff != "" {
-			return xff
+	// Trust Caddy's `{client_ip}` header (which respects Caddy's `trusted_proxies`) rather than leftmost X-Forwarded-For.
+	if ip := strings.TrimSpace(r.Header.Get(ClientIPHeader)); ip != "" {
+		if parsed := net.ParseIP(ip); parsed != nil {
+			return parsed.String()
 		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
@@ -300,12 +385,17 @@ func clientIP(r *http.Request) string {
 	return r.RemoteAddr
 }
 
-func writeAllowed(w http.ResponseWriter, method, user, groups, scope, serial string) {
-	w.Header().Set("X-Aegis-Auth-Method", method)
-	w.Header().Set("X-Aegis-User", user)
-	w.Header().Set("X-Aegis-Groups", groups)
-	w.Header().Set("X-Aegis-Scope", scope)
-	w.Header().Set("X-Aegis-Serial", serial)
+func writeAllowed(w http.ResponseWriter, prefix, method, user, groups, scope, serial string, stripAuthorization bool) {
+	w.Header().Set(prefix+"-Auth-Method", method)
+	w.Header().Set(prefix+"-User", user)
+	w.Header().Set(prefix+"-Groups", groups)
+	w.Header().Set(prefix+"-Scope", scope)
+	w.Header().Set(prefix+"-Serial", serial)
+	if stripAuthorization {
+		w.Header().Set(StripAuthHeader, "1")
+	} else {
+		w.Header().Set(StripAuthHeader, "")
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 }
@@ -325,12 +415,18 @@ func (v *Verifier) shouldTouch(key string, now time.Time) bool {
 
 func (v *Verifier) touchUserThrottled(id string, now time.Time) {
 	if v.shouldTouch("u:"+id, now) {
-		v.Store.TouchUserAuth(context.Background(), id)
+		select {
+		case v.touchCh <- touchEvent{isToken: false, id: id}:
+		default:
+		}
 	}
 }
 
 func (v *Verifier) touchTokenThrottled(id string, now time.Time) {
 	if v.shouldTouch("t:"+id, now) {
-		v.Store.TouchTokenUsed(context.Background(), id)
+		select {
+		case v.touchCh <- touchEvent{isToken: true, id: id}:
+		default:
+		}
 	}
 }

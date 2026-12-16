@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -145,4 +147,64 @@ func ConstantTimeEqual(a, b string) bool {
 	ha := sha256.Sum256([]byte(a))
 	hb := sha256.Sum256([]byte(b))
 	return subtle.ConstantTimeCompare(ha[:], hb[:]) == 1
+}
+
+func vaultKeyBytes(vaultKeyHex string) []byte {
+	key, err := hex.DecodeString(vaultKeyHex)
+	if err == nil && len(key) == 32 {
+		return key
+	}
+	sum := sha256.Sum256([]byte(vaultKeyHex))
+	return sum[:]
+}
+
+// SealSecret encrypts a stored credential using AES-256-GCM with a random 12-byte nonce
+// and domain-separated AAD so the panel can display/copy stored credentials on demand
+// while keeping SQLite secrets encrypted at rest.
+func SealSecret(vaultKeyHex, aad, plaintext string) (string, error) {
+	block, err := aes.NewCipher(vaultKeyBytes(vaultKeyHex))
+	if err != nil {
+		return "", err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	ct := gcm.Seal(nonce, nonce, []byte(plaintext), []byte(aad))
+	return "v1:" + base64.RawURLEncoding.EncodeToString(ct), nil
+}
+
+// OpenSecret decrypts a value produced by SealSecret.
+func OpenSecret(vaultKeyHex, aad, encoded string) (string, error) {
+	if encoded == "" {
+		return "", nil
+	}
+	if !strings.HasPrefix(encoded, "v1:") {
+		return "", errors.New("unsupported sealed secret format")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(encoded, "v1:"))
+	if err != nil {
+		return "", err
+	}
+	block, err := aes.NewCipher(vaultKeyBytes(vaultKeyHex))
+	if err != nil {
+		return "", err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", err
+	}
+	ns := gcm.NonceSize()
+	if len(raw) < ns+gcm.Overhead() {
+		return "", errors.New("truncated sealed secret")
+	}
+	pt, err := gcm.Open(nil, raw[:ns], raw[ns:], []byte(aad))
+	if err != nil {
+		return "", err
+	}
+	return string(pt), nil
 }

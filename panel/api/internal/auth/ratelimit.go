@@ -38,17 +38,29 @@ func (l *FailureLimiter) IsLimited(key string, now time.Time) bool {
 	return len(l.pruneLocked(key, now)) >= l.limit
 }
 
+const maxLimiterBuckets = 8192
+
 func (l *FailureLimiter) RecordFailure(key string, now time.Time) {
 	if key == "" {
 		return
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if len(l.buckets) > 8192 {
+	if len(l.buckets) >= maxLimiterBuckets {
 		cutoff := now.Add(-l.window)
 		for k, times := range l.buckets {
 			if len(times) == 0 || times[len(times)-1].Before(cutoff) {
 				delete(l.buckets, k)
+			}
+		}
+		// Hard bound even under active distinct-key flood: evict oldest half if still full.
+		if len(l.buckets) >= maxLimiterBuckets {
+			target := maxLimiterBuckets / 2
+			for k := range l.buckets {
+				delete(l.buckets, k)
+				if len(l.buckets) <= target {
+					break
+				}
 			}
 		}
 	}

@@ -65,29 +65,45 @@ func (c *Client) LoadCaddyfile(ctx context.Context, caddyfile []byte) error {
 	return nil
 }
 
-// Ping checks whether Caddy's Admin API is reachable and returns the configured Aegis scope (if any).
-func (c *Client) GetAegisScope(ctx context.Context) (scope string, reachable bool) {
+// AegisAppConfig represents relevant fields read from Caddy's `/config/apps/aegis`.
+type AegisAppConfig struct {
+	Scope        string `json:"scope"`
+	HeaderPrefix string `json:"header_prefix"`
+}
+
+// GetAegisAppConfig queries Caddy's Admin API for the configured Aegis scope and header prefix.
+func (c *Client) GetAegisAppConfig(ctx context.Context) (cfg AegisAppConfig, reachable bool) {
+	cfg.HeaderPrefix = "X-Aegis"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://unix/config/apps/aegis", nil)
 	if err != nil {
-		return "", false
+		return cfg, false
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return "", false
+		return cfg, false
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 	if resp.StatusCode == http.StatusNotFound {
-		return "", true
+		return cfg, true
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", false
+		return cfg, false
 	}
-	var cfg struct {
-		Scope string `json:"scope"`
+	var parsed AegisAppConfig
+	if err := json.Unmarshal(body, &parsed); err == nil {
+		cfg.Scope = parsed.Scope
+		if strings.TrimSpace(parsed.HeaderPrefix) != "" {
+			cfg.HeaderPrefix = strings.TrimSpace(parsed.HeaderPrefix)
+		}
 	}
-	_ = json.Unmarshal(body, &cfg)
-	return cfg.Scope, true
+	return cfg, true
+}
+
+// GetAegisScope checks whether Caddy's Admin API is reachable and returns the configured Aegis scope (if any).
+func (c *Client) GetAegisScope(ctx context.Context) (scope string, reachable bool) {
+	cfg, ok := c.GetAegisAppConfig(ctx)
+	return cfg.Scope, ok
 }
 
 // DiscoverSites queries Caddy's running HTTP servers and returns all configured hostnames,

@@ -3,7 +3,6 @@ import {
   GlobeIcon,
   KeyRoundIcon,
   LayoutDashboardIcon,
-  ShieldCheckIcon,
   UsersIcon,
 } from "lucide-react"
 
@@ -52,7 +51,7 @@ const CRUMBS: Record<string, string> = {
   projects: "Projects",
   users: "Users",
   tokens: "Tokens",
-  new: "New project",
+  new: "New",
 }
 
 export default async function PanelLayout({
@@ -70,7 +69,7 @@ export default async function PanelLayout({
     <AshyProvider now={now}>
       <AppShell
         product="Aegis"
-        icon={ShieldCheckIcon}
+        icon={KeyRoundIcon}
         home="/"
         nav={PANEL_NAV}
         defaultOpen={defaultOpen}

@@ -148,7 +148,7 @@ Whenever a project is created, edited, toggled, or deleted (and on `panel-api` s
 2. Render `00-panel.caddy` and `10-projects.caddy` into temp files inside `/etc/caddy/aegis-panel/` (`O_EXCL`, `0640`), keeping backups of the previous files.
 3. Atomically `rename` into place.
 4. Read `/etc/caddy/Caddyfile` (mounted `:ro`) and POST it to Caddy's Admin API (`POST http://unix/load` with `Content-Type: text/caddyfile` over `/run/caddy/admin.sock`).
-5. If Caddy returns `200 OK`: commit complete, record audit entry.
+5. If Caddy returns `200 OK`: commit complete.
 6. If Caddy returns an error: **immediately restore previous `.caddy` files**, reload previous config if needed, and return Caddy's exact validation error to the UI (DB transaction rolled back!).
 
 ### 4.3 Discovering External (Manual) Caddyfile Projects
@@ -169,9 +169,8 @@ Whenever a project is created, edited, toggled, or deleted (and on `panel-api` s
 | `tokens` | `id`, `name`, `prefix`, `token_hash` (SHA-256), `enabled`, `expires_at`, `note`, `last_used_at`, `created_at`, `updated_at` |
 | `project_users` | `project_id`, `user_id` (composite PK, FK cascade) |
 | `project_tokens` | `project_id`, `token_id` (composite PK, FK cascade) |
-| `audit_log` | `id`, `actor`, `action`, `target_type`, `target_name`, `detail_json`, `created_at` |
 
-Runtime secrets (`proxy_secret`, `internal_auth_secret`, `cache_hmac_key`) are auto-generated once on first boot and stored in `/data/secrets.json` (`0600`).
+Runtime secrets (`proxy_secret`, `backend_token`, `internal_auth_secret`, `cache_hmac_key`, `vault_key_hex`) are auto-generated once on first boot and stored in `/data/secrets.json` (`0600`).
 
 ---
 
@@ -182,7 +181,6 @@ Built directly from the **Ashy v2.0.0** kit (obeying Ashy's `AGENTS.md`, ESLint 
 1. **Overview (`/`)**
    - `KpiStrip`: Total Caddy Sites (Managed + External), Protected vs Public, Active Users, Active Tokens.
    - Scope & Caddy Health card: live Caddy connection status, Scope name, Panel domain & allowed mTLS groups.
-   - Recent Audit Log feed (who changed what project/user/token and when).
 2. **Projects (`/projects`)**
    - `FilterBar` + TanStack `DataTable`: Domain (with clickable safe external link), Upstream (`127.0.0.1:10110`), Source badge (`Managed` / `Caddyfile` / `Panel`), Auth summary badges (`mTLS: admin, ops`, `2 Users`, `1 Token`, `Public`), Enabled status, Actions.
    - **Add / Edit Project Dialog (or dedicated route `/projects/new`, `/projects/[id]`):**

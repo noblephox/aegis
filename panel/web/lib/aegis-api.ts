@@ -35,6 +35,7 @@ export type UserRecord = {
   id: string
   name: string
   login: string
+  has_secret: boolean
   enabled: boolean
   note: string
   project_count: number
@@ -47,6 +48,7 @@ export type TokenRecord = {
   id: string
   name: string
   prefix: string
+  has_secret: boolean
   enabled: boolean
   expires_at: string | null
   note: string
@@ -54,16 +56,6 @@ export type TokenRecord = {
   last_used_at: string | null
   created_at: string
   updated_at: string
-}
-
-export type AuditEntry = {
-  id: number
-  actor: string
-  action: string
-  target_type: string
-  target_name: string
-  detail: string
-  created_at: string
 }
 
 export type OverviewResponse = {
@@ -83,7 +75,6 @@ export type OverviewResponse = {
     tokens_total: number
     tokens_active: number
   }
-  recent_audit: AuditEntry[]
 }
 
 export type ProjectsListResponse = {
@@ -100,6 +91,7 @@ export type ProjectDetailResponse = {
 }
 
 export type ProjectInput = {
+  id?: string
   name: string
   domain: string
   upstream: string
@@ -173,6 +165,12 @@ export function createAegisApi(fetcher: Fetcher) {
       fetcher<void>(`/projects/${segment(id)}`, { method: "DELETE" }),
 
     users: () => fetcher<{ users: UserRecord[] }>("/users"),
+    user: (id: string) =>
+      fetcher<{ user: UserRecord }>(`/users/${segment(id)}`),
+    revealUserSecret: (id: string) =>
+      fetcher<{ secret: string }>(`/users/${segment(id)}/secret`, {
+        method: "POST",
+      }),
     createUser: (input: CreateUserInput) =>
       fetcher<{ user: UserRecord }>("/users", {
         method: "POST",
@@ -187,6 +185,12 @@ export function createAegisApi(fetcher: Fetcher) {
       fetcher<void>(`/users/${segment(id)}`, { method: "DELETE" }),
 
     tokens: () => fetcher<{ tokens: TokenRecord[] }>("/tokens"),
+    token: (id: string) =>
+      fetcher<{ token: TokenRecord }>(`/tokens/${segment(id)}`),
+    revealTokenSecret: (id: string) =>
+      fetcher<{ secret: string }>(`/tokens/${segment(id)}/secret`, {
+        method: "POST",
+      }),
     createToken: (input: CreateTokenInput) =>
       fetcher<{ token: TokenRecord; secret: string }>("/tokens", {
         method: "POST",
@@ -199,9 +203,6 @@ export function createAegisApi(fetcher: Fetcher) {
       }),
     deleteToken: (id: string) =>
       fetcher<void>(`/tokens/${segment(id)}`, { method: "DELETE" }),
-
-    audit: (limit = 50) =>
-      fetcher<{ entries: AuditEntry[] }>(`/audit?limit=${limit}`),
   }
 }
 

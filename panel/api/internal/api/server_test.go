@@ -116,6 +116,7 @@ func newTestEnv(t *testing.T) *testEnv {
 			BackendToken:       env.token,
 			InternalAuthSecret: env.internalSec,
 			CacheHMACKeyHex:    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			VaultKeyHex:        "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
 		},
 	}
 
@@ -200,6 +201,24 @@ func TestEndToEndProjectsUsersTokensAndForwardAuth(t *testing.T) {
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &userResp)
 	userID := userResp.User.ID
+	if !userResp.User.HasSecret {
+		t.Fatalf("expected has_secret=true on user create response")
+	}
+	if strings.Contains(rec.Body.String(), "correct-horse-battery-staple") {
+		t.Fatalf("plaintext password must NOT appear on GET/create user list payloads!")
+	}
+	// On-demand secret reveal via POST /api/users/{id}/secret
+	revUserRec := env.apiReq(t, "POST", "/api/users/"+userID+"/secret", nil)
+	if revUserRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/users/{id}/secret failed (%d): %s", revUserRec.Code, revUserRec.Body.String())
+	}
+	var revUser struct {
+		Secret string `json:"secret"`
+	}
+	_ = json.Unmarshal(revUserRec.Body.Bytes(), &revUser)
+	if revUser.Secret != "correct-horse-battery-staple" {
+		t.Fatalf("expected decrypted stored password, got %q", revUser.Secret)
+	}
 
 	// 2. Create an auto-generated Token and a custom pasted Token.
 	rec = env.apiReq(t, "POST", "/api/tokens", map[string]any{
@@ -216,8 +235,29 @@ func TestEndToEndProjectsUsersTokensAndForwardAuth(t *testing.T) {
 	if !strings.HasPrefix(tokResp.Secret, "aeg_") || len(tokResp.Secret) < 40 {
 		t.Fatalf("unexpected generated token format: %q", tokResp.Secret)
 	}
+	if !tokResp.Token.HasSecret {
+		t.Fatalf("expected has_secret=true on token")
+	}
 	autoTokID := tokResp.Token.ID
 	autoTokSecret := tokResp.Secret
+	getTokRec := env.apiReq(t, "GET", "/api/tokens/"+autoTokID, nil)
+	if getTokRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/tokens/{id} failed (%d): %s", getTokRec.Code, getTokRec.Body.String())
+	}
+	if strings.Contains(getTokRec.Body.String(), autoTokSecret) {
+		t.Fatalf("GET /api/tokens/{id} must NOT eagerly leak plaintext token!")
+	}
+	revTokRec := env.apiReq(t, "POST", "/api/tokens/"+autoTokID+"/secret", nil)
+	if revTokRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/tokens/{id}/secret failed (%d): %s", revTokRec.Code, revTokRec.Body.String())
+	}
+	var revTok struct {
+		Secret string `json:"secret"`
+	}
+	_ = json.Unmarshal(revTokRec.Body.Bytes(), &revTok)
+	if revTok.Secret != autoTokSecret {
+		t.Fatalf("expected stored token from POST /api/tokens/{id}/secret, got %q", revTok.Secret)
+	}
 
 	// Short custom token rejected (< 24 chars).
 	recShort := env.apiReq(t, "POST", "/api/tokens", map[string]any{
@@ -245,10 +285,13 @@ func TestEndToEndProjectsUsersTokensAndForwardAuth(t *testing.T) {
 		t.Fatalf("expected returned custom secret to match")
 	}
 
-	// 3. Reject Caddyfile injection & external domain collisions.
+	// 3. Reject Caddyfile injection, self-exposure internal ports, cloud metadata, & external domain collisions.
 	for _, bad := range []map[string]any{
 		{"name": "Bad", "domain": "aegis.example.com", "upstream": "127.0.0.1:8000", "auth_mode": "public"},
 		{"name": "Bad", "domain": "legacy.example.com", "upstream": "127.0.0.1:8000", "auth_mode": "public"},
+		{"name": "Bad", "domain": "self.example.com", "upstream": "127.0.0.1:18080", "auth_mode": "public"},
+		{"name": "Bad", "domain": "self2.example.com", "upstream": "localhost:18081", "auth_mode": "public"},
+		{"name": "Bad", "domain": "meta.example.com", "upstream": "169.254.169.254:80", "auth_mode": "public"},
 		{"name": "Bad", "domain": "test.example.com", "upstream": "127.0.0.1:8000 {\n respond hacked\n}", "auth_mode": "public"},
 		{"name": "Bad", "domain": "test.example.com", "upstream": "127.0.0.1:8000", "auth_mode": "protected"},
 		{"name": "Bad", "domain": "test.example.com", "upstream": "127.0.0.1:8000", "auth_mode": "protected", "users_enabled": true},
@@ -294,7 +337,12 @@ func TestEndToEndProjectsUsersTokensAndForwardAuth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read 10-projects.caddy: %v", err)
 	}
-	if !strings.Contains(string(projBytes), "mode optional") || !strings.Contains(string(projBytes), "forward_auth 127.0.0.1:18081") || !strings.Contains(string(projBytes), "header_up -Aegis-Token") {
+	if !strings.Contains(string(projBytes), "mode optional") ||
+		!strings.Contains(string(projBytes), "forward_auth 127.0.0.1:18081") ||
+		!strings.Contains(string(projBytes), "header_up X-Aegis-Client-IP {client_ip}") ||
+		!strings.Contains(string(projBytes), "header_up X-Aegis-User {http.aegis.user}") ||
+		!strings.Contains(string(projBytes), "request_header @aegis_strip_auth -Authorization") ||
+		!strings.Contains(string(projBytes), "header_up -Aegis-Token") {
 		t.Fatalf("unexpected 10-projects.caddy:\n%s", string(projBytes))
 	}
 
@@ -354,8 +402,8 @@ func TestEndToEndProjectsUsersTokensAndForwardAuth(t *testing.T) {
 		"X-Aegis-Serial": "deadbeef",
 		"Authorization":  basicHdr,
 	})
-	if r.Code != http.StatusOK || r.Header().Get("X-Aegis-Auth-Method") != "basic" || r.Header().Get("X-Aegis-User") != "fastapi" || r.Header().Get("X-Aegis-Groups") != "" || r.Header().Get("X-Aegis-Serial") != "" {
-		t.Fatalf("expected Basic fallback overriding stale mTLS headers, got %d hdr=%v", r.Code, r.Header())
+	if r.Code != http.StatusOK || r.Header().Get("X-Aegis-Auth-Method") != "basic" || r.Header().Get("X-Aegis-User") != "fastapi" || r.Header().Get("X-Aegis-Groups") != "" || r.Header().Get("X-Aegis-Serial") != "" || r.Header().Get(auth.StripAuthHeader) != "1" {
+		t.Fatalf("expected Basic fallback overriding stale mTLS headers + StripAuth=1, got %d hdr=%v", r.Code, r.Header())
 	}
 
 	// 5f. Second Basic Auth request hits verified HMAC cache cleanly.
@@ -378,14 +426,14 @@ func TestEndToEndProjectsUsersTokensAndForwardAuth(t *testing.T) {
 		t.Fatalf("disabled user should fail immediately (cache flushed), got %d", r.Code)
 	}
 
-	// 5h. Token auth works via both `Aegis-Token` and `Authorization: Bearer`.
+	// 5h. Token auth works via both `Aegis-Token` (preserves Authorization) and `Authorization: Bearer` (strips Authorization).
 	r = verify(map[string]string{"Aegis-Token": autoTokSecret})
-	if r.Code != http.StatusOK || r.Header().Get("X-Aegis-Auth-Method") != "token" || r.Header().Get("X-Aegis-User") != "token:CI Bot" {
-		t.Fatalf("expected Aegis-Token 200, got %d hdr=%v", r.Code, r.Header())
+	if r.Code != http.StatusOK || r.Header().Get("X-Aegis-Auth-Method") != "token" || r.Header().Get("X-Aegis-User") != "token:CI Bot" || r.Header().Get(auth.StripAuthHeader) != "" {
+		t.Fatalf("expected Aegis-Token 200 without StripAuth, got %d hdr=%v", r.Code, r.Header())
 	}
 	r = verify(map[string]string{"Authorization": "Bearer " + customSecret})
-	if r.Code != http.StatusOK || r.Header().Get("X-Aegis-Auth-Method") != "token" || r.Header().Get("X-Aegis-User") != "token:Custom Hook" {
-		t.Fatalf("expected Bearer custom token 200, got %d hdr=%v", r.Code, r.Header())
+	if r.Code != http.StatusOK || r.Header().Get("X-Aegis-Auth-Method") != "token" || r.Header().Get("X-Aegis-User") != "token:Custom Hook" || r.Header().Get(auth.StripAuthHeader) != "1" {
+		t.Fatalf("expected Bearer custom token 200 with StripAuth=1, got %d hdr=%v", r.Code, r.Header())
 	}
 
 	// 5i. Revoking token immediately denies access.
@@ -398,15 +446,19 @@ func TestEndToEndProjectsUsersTokensAndForwardAuth(t *testing.T) {
 		t.Fatalf("revoked token should be denied, got %d", r.Code)
 	}
 
-	// 6. Rate limiting on Basic Auth failures -> 429 on 11th attempt (fresh client IP).
+	// 6. Rate limiting on Basic Auth failures -> 429 on 11th attempt (using trusted X-Aegis-Client-IP, ignoring spoofed X-Forwarded-For).
 	badBasic := "Basic " + base64.StdEncoding.EncodeToString([]byte("attacker:wrong-password"))
 	for i := 0; i < 10; i++ {
-		r = verify(map[string]string{"Authorization": badBasic, "X-Forwarded-For": "198.51.100.77"})
+		r = verify(map[string]string{
+			"Authorization":       badBasic,
+			auth.ClientIPHeader:   "198.51.100.77",
+			"X-Forwarded-For":     "10.0.0." + string(rune('1'+i)),
+		})
 		if r.Code != http.StatusUnauthorized {
 			t.Fatalf("attempt %d expected 401, got %d", i+1, r.Code)
 		}
 	}
-	r = verify(map[string]string{"Authorization": badBasic, "X-Forwarded-For": "198.51.100.77"})
+	r = verify(map[string]string{"Authorization": badBasic, auth.ClientIPHeader: "198.51.100.77"})
 	if r.Code != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 after 10 failures, got %d", r.Code)
 	}
@@ -420,8 +472,8 @@ func TestEndToEndProjectsUsersTokensAndForwardAuth(t *testing.T) {
 		"upstream":  "127.0.0.1:9999",
 		"auth_mode": "public",
 	})
-	if failRec.Code != http.StatusBadGateway {
-		t.Fatalf("expected 502 on failed Caddy reload, got %d: %s", failRec.Code, failRec.Body.String())
+	if failRec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 on rejected Caddy config, got %d: %s", failRec.Code, failRec.Body.String())
 	}
 	env.failLoad.Store(false)
 

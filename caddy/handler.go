@@ -95,6 +95,9 @@ func (h *Handler) Provision(ctx caddy.Context) error {
 		if len(h.Users) > 0 {
 			return fmt.Errorf("aegis handler: optional mode cannot be combined with users")
 		}
+		if h.Match != MatchAny {
+			return fmt.Errorf("aegis handler: optional mode cannot be combined with match %q", h.Match)
+		}
 	}
 
 	h.groupSet = make(map[string]struct{}, len(h.Groups))
@@ -469,9 +472,14 @@ func (h *Handler) UnmarshalCaddyfile(d *caddyfile.Dispenser) error {
 			h.Groups = append(h.Groups, parsed...)
 		}
 
+		modeSeen := false
 		for nesting := d.Nesting(); d.NextBlock(nesting); {
 			switch d.Val() {
 			case "mode":
+				if modeSeen {
+					return d.Err("aegis: duplicate mode directive")
+				}
+				modeSeen = true
 				if !d.NextArg() {
 					return d.ArgErr()
 				}

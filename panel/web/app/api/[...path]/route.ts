@@ -121,7 +121,14 @@ async function forward(
   const joined = parts.map(encodeURIComponent).join("/")
   const trailing =
     !ashyMeta.stripTrailingSlash && hasTrailingSlash && joined ? "/" : ""
+  const root = new URL(`${base}/`)
   const target = new URL(`${base}/${joined}${trailing}`)
+  if (
+    target.origin !== root.origin ||
+    !`${target.pathname}/`.startsWith(root.pathname)
+  ) {
+    return Response.json({ detail: "invalid path" }, { status: 400 })
+  }
   target.search = request.nextUrl.search
 
   const headers = new Headers()

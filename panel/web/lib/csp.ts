@@ -42,5 +42,6 @@ export function withCsp(request: NextRequest): NextResponse {
   headers.set("content-security-policy", policy)
   const response = NextResponse.next({ request: { headers } })
   response.headers.set("content-security-policy", policy)
+  response.headers.set("cache-control", "no-store")
   return response
 }

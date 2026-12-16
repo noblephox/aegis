@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -45,6 +46,8 @@ type User struct {
 	Name         string  `json:"name"`
 	Login        string  `json:"login"`
 	PasswordHash string  `json:"-"`
+	PasswordEnc  string  `json:"-"`
+	HasSecret    bool    `json:"has_secret"`
 	Enabled      bool    `json:"enabled"`
 	Note         string  `json:"note"`
 	ProjectCount int     `json:"project_count"`
@@ -59,6 +62,8 @@ type Token struct {
 	Name         string  `json:"name"`
 	Prefix       string  `json:"prefix"`
 	TokenHash    string  `json:"-"`
+	TokenEnc     string  `json:"-"`
+	HasSecret    bool    `json:"has_secret"`
 	Enabled      bool    `json:"enabled"`
 	ExpiresAt    *string `json:"expires_at"`
 	Note         string  `json:"note"`
@@ -66,17 +71,6 @@ type Token struct {
 	LastUsedAt   *string `json:"last_used_at"`
 	CreatedAt    string  `json:"created_at"`
 	UpdatedAt    string  `json:"updated_at"`
-}
-
-// AuditEntry records a control-plane mutation.
-type AuditEntry struct {
-	ID         int64  `json:"id"`
-	Actor      string `json:"actor"`
-	Action     string `json:"action"`
-	TargetType string `json:"target_type"`
-	TargetName string `json:"target_name"`
-	Detail     string `json:"detail"`
-	CreatedAt  string `json:"created_at"`
 }
 
 // Store wraps SQLite persistence.
@@ -97,14 +91,15 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %q: %w", path, err)
 	}
-	// SQLite WAL works best with a single writer pool or bounded connections.
-	db.SetMaxOpenConns(4)
-	db.SetMaxIdleConns(4)
+	// Single serialized SQLite connection avoids BEGIN DEFERRED upgrade SQLITE_BUSY races.
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 
 	if err := db.Ping(); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("ping sqlite %q: %w", path, err)
 	}
+	_ = os.Chmod(path, 0o600)
 
 	s := &Store{db: db}
 	if err := s.migrate(context.Background()); err != nil {
@@ -143,6 +138,7 @@ CREATE TABLE IF NOT EXISTS users (
 	name TEXT NOT NULL,
 	login TEXT NOT NULL UNIQUE,
 	password_hash TEXT NOT NULL,
+	password_enc TEXT NOT NULL DEFAULT '',
 	enabled INTEGER NOT NULL DEFAULT 1,
 	note TEXT NOT NULL DEFAULT '',
 	last_auth_at TEXT,
@@ -155,6 +151,7 @@ CREATE TABLE IF NOT EXISTS tokens (
 	name TEXT NOT NULL,
 	prefix TEXT NOT NULL,
 	token_hash TEXT NOT NULL UNIQUE,
+	token_enc TEXT NOT NULL DEFAULT '',
 	enabled INTEGER NOT NULL DEFAULT 1,
 	expires_at TEXT,
 	note TEXT NOT NULL DEFAULT '',
@@ -174,20 +171,41 @@ CREATE TABLE IF NOT EXISTS project_tokens (
 	token_id TEXT NOT NULL REFERENCES tokens(id) ON DELETE CASCADE,
 	PRIMARY KEY (project_id, token_id)
 );
-
-CREATE TABLE IF NOT EXISTS audit_log (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	actor TEXT NOT NULL,
-	action TEXT NOT NULL,
-	target_type TEXT NOT NULL,
-	target_name TEXT NOT NULL,
-	detail TEXT NOT NULL DEFAULT '',
-	created_at TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_audit_created_at ON audit_log(created_at DESC);
 `
-	_, err := s.db.ExecContext(ctx, schema)
+	if _, err := s.db.ExecContext(ctx, schema); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "users", "password_enc", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "tokens", "token_enc", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *Store) ensureColumn(ctx context.Context, table, column, def string) error {
+	rows, err := s.db.QueryContext(ctx, fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			return err
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, def))
 	return err
 }
 
@@ -210,7 +228,8 @@ func (s *Store) RunInTx(ctx context.Context, fn func(*Tx) error) error {
 	return sqlTx.Commit()
 }
 
-func newID(prefix string) (string, error) {
+// NewID generates a random prefixed record identifier (e.g. usr_..., tok_..., prj_...).
+func NewID(prefix string) (string, error) {
 	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
@@ -233,8 +252,7 @@ func isUniqueConstraintErr(err error) bool {
 	if err == nil {
 		return false
 	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "unique constraint") || strings.Contains(msg, "constraint failed")
+	return strings.Contains(strings.ToLower(err.Error()), "unique constraint")
 }
 
 // --- Projects ---
@@ -346,7 +364,7 @@ func (s *Store) GetProjectByDomain(ctx context.Context, domain string) (Project,
 }
 
 func (t *Tx) CreateProject(ctx context.Context, p Project) (Project, error) {
-	id, err := newID("prj")
+	id, err := NewID("prj")
 	if err != nil {
 		return Project{}, err
 	}
@@ -541,7 +559,7 @@ func scanProjectRow(row rowScanner) (Project, error) {
 
 func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT u.id, u.name, u.login, u.password_hash, u.enabled, u.note,
+		SELECT u.id, u.name, u.login, u.password_hash, u.password_enc, u.enabled, u.note,
 		       u.last_auth_at, u.created_at, u.updated_at,
 		       COUNT(pu.project_id) AS project_count
 		FROM users u
@@ -566,7 +584,7 @@ func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 
 func (s *Store) GetUser(ctx context.Context, id string) (User, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT u.id, u.name, u.login, u.password_hash, u.enabled, u.note,
+		SELECT u.id, u.name, u.login, u.password_hash, u.password_enc, u.enabled, u.note,
 		       u.last_auth_at, u.created_at, u.updated_at,
 		       COUNT(pu.project_id) AS project_count
 		FROM users u
@@ -584,7 +602,7 @@ func (s *Store) GetUser(ctx context.Context, id string) (User, error) {
 // GetAssignedUserByLogin returns an enabled user if and only if they are assigned to projectID.
 func (s *Store) GetAssignedUserByLogin(ctx context.Context, projectID, login string) (User, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT u.id, u.name, u.login, u.password_hash, u.enabled, u.note,
+		SELECT u.id, u.name, u.login, u.password_hash, u.password_enc, u.enabled, u.note,
 		       u.last_auth_at, u.created_at, u.updated_at, 1
 		FROM users u
 		INNER JOIN project_users pu ON pu.user_id = u.id
@@ -597,16 +615,19 @@ func (s *Store) GetAssignedUserByLogin(ctx context.Context, projectID, login str
 	return u, err
 }
 
-func (s *Store) CreateUser(ctx context.Context, name, login, passwordHash, note string, enabled bool) (User, error) {
-	id, err := newID("usr")
-	if err != nil {
-		return User{}, err
+func (s *Store) CreateUser(ctx context.Context, id, name, login, passwordHash, passwordEnc, note string, enabled bool) (User, error) {
+	if id == "" {
+		var err error
+		id, err = NewID("usr")
+		if err != nil {
+			return User{}, err
+		}
 	}
 	now := nowRFC3339()
-	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO users (id, name, login, password_hash, enabled, note, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-	`, id, name, login, passwordHash, boolToInt(enabled), note, now, now)
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO users (id, name, login, password_hash, password_enc, enabled, note, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, id, name, login, passwordHash, passwordEnc, boolToInt(enabled), note, now, now)
 	if err != nil {
 		if isUniqueConstraintErr(err) {
 			return User{}, fmt.Errorf("login %q: %w", login, ErrConflict)
@@ -616,15 +637,19 @@ func (s *Store) CreateUser(ctx context.Context, name, login, passwordHash, note 
 	return s.GetUser(ctx, id)
 }
 
-func (s *Store) UpdateUser(ctx context.Context, id, name, login, note string, enabled bool, newPasswordHash *string) (User, error) {
+func (s *Store) UpdateUser(ctx context.Context, id, name, login, note string, enabled bool, newPasswordHash, newPasswordEnc *string) (User, error) {
 	now := nowRFC3339()
 	var res sql.Result
 	var err error
 	if newPasswordHash != nil {
+		enc := ""
+		if newPasswordEnc != nil {
+			enc = *newPasswordEnc
+		}
 		res, err = s.db.ExecContext(ctx, `
-			UPDATE users SET name = ?, login = ?, password_hash = ?, enabled = ?, note = ?, updated_at = ?
+			UPDATE users SET name = ?, login = ?, password_hash = ?, password_enc = ?, enabled = ?, note = ?, updated_at = ?
 			WHERE id = ?
-		`, name, login, *newPasswordHash, boolToInt(enabled), note, now, id)
+		`, name, login, *newPasswordHash, enc, boolToInt(enabled), note, now, id)
 	} else {
 		res, err = s.db.ExecContext(ctx, `
 			UPDATE users SET name = ?, login = ?, enabled = ?, note = ?, updated_at = ?
@@ -664,12 +689,13 @@ func scanUserWithCount(row rowScanner) (User, error) {
 	var enabled int
 	var lastAuth sql.NullString
 	if err := row.Scan(
-		&u.ID, &u.Name, &u.Login, &u.PasswordHash, &enabled, &u.Note,
+		&u.ID, &u.Name, &u.Login, &u.PasswordHash, &u.PasswordEnc, &enabled, &u.Note,
 		&lastAuth, &u.CreatedAt, &u.UpdatedAt, &u.ProjectCount,
 	); err != nil {
 		return User{}, err
 	}
 	u.Enabled = enabled != 0
+	u.HasSecret = u.PasswordEnc != ""
 	if lastAuth.Valid {
 		v := lastAuth.String
 		u.LastAuthAt = &v
@@ -681,7 +707,7 @@ func scanUserWithCount(row rowScanner) (User, error) {
 
 func (s *Store) ListTokens(ctx context.Context) ([]Token, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT t.id, t.name, t.prefix, t.token_hash, t.enabled, t.expires_at, t.note,
+		SELECT t.id, t.name, t.prefix, t.token_hash, t.token_enc, t.enabled, t.expires_at, t.note,
 		       t.last_used_at, t.created_at, t.updated_at,
 		       COUNT(pt.project_id) AS project_count
 		FROM tokens t
@@ -706,7 +732,7 @@ func (s *Store) ListTokens(ctx context.Context) ([]Token, error) {
 
 func (s *Store) GetToken(ctx context.Context, id string) (Token, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT t.id, t.name, t.prefix, t.token_hash, t.enabled, t.expires_at, t.note,
+		SELECT t.id, t.name, t.prefix, t.token_hash, t.token_enc, t.enabled, t.expires_at, t.note,
 		       t.last_used_at, t.created_at, t.updated_at,
 		       COUNT(pt.project_id) AS project_count
 		FROM tokens t
@@ -724,7 +750,7 @@ func (s *Store) GetToken(ctx context.Context, id string) (Token, error) {
 // ListAssignedTokensForProject returns all enabled tokens assigned to projectID.
 func (s *Store) ListAssignedTokensForProject(ctx context.Context, projectID string) ([]Token, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT t.id, t.name, t.prefix, t.token_hash, t.enabled, t.expires_at, t.note,
+		SELECT t.id, t.name, t.prefix, t.token_hash, t.token_enc, t.enabled, t.expires_at, t.note,
 		       t.last_used_at, t.created_at, t.updated_at, 1
 		FROM tokens t
 		INNER JOIN project_tokens pt ON pt.token_id = t.id
@@ -745,20 +771,23 @@ func (s *Store) ListAssignedTokensForProject(ctx context.Context, projectID stri
 	return out, rows.Err()
 }
 
-func (s *Store) CreateToken(ctx context.Context, name, prefix, tokenHash, note string, expiresAt *string) (Token, error) {
-	id, err := newID("tok")
-	if err != nil {
-		return Token{}, err
+func (s *Store) CreateToken(ctx context.Context, id, name, prefix, tokenHash, tokenEnc, note string, expiresAt *string) (Token, error) {
+	if id == "" {
+		var err error
+		id, err = NewID("tok")
+		if err != nil {
+			return Token{}, err
+		}
 	}
 	now := nowRFC3339()
 	var exp sql.NullString
 	if expiresAt != nil && *expiresAt != "" {
 		exp = sql.NullString{String: *expiresAt, Valid: true}
 	}
-	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO tokens (id, name, prefix, token_hash, enabled, expires_at, note, created_at, updated_at)
-		VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)
-	`, id, name, prefix, tokenHash, exp, note, now, now)
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO tokens (id, name, prefix, token_hash, token_enc, enabled, expires_at, note, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+	`, id, name, prefix, tokenHash, tokenEnc, exp, note, now, now)
 	if err != nil {
 		if isUniqueConstraintErr(err) {
 			return Token{}, fmt.Errorf("duplicate token value: %w", ErrConflict)
@@ -808,12 +837,13 @@ func scanTokenWithCount(row rowScanner) (Token, error) {
 	var enabled int
 	var exp, lastUsed sql.NullString
 	if err := row.Scan(
-		&t.ID, &t.Name, &t.Prefix, &t.TokenHash, &enabled, &exp, &t.Note,
+		&t.ID, &t.Name, &t.Prefix, &t.TokenHash, &t.TokenEnc, &enabled, &exp, &t.Note,
 		&lastUsed, &t.CreatedAt, &t.UpdatedAt, &t.ProjectCount,
 	); err != nil {
 		return Token{}, err
 	}
 	t.Enabled = enabled != 0
+	t.HasSecret = t.TokenEnc != ""
 	if exp.Valid {
 		v := exp.String
 		t.ExpiresAt = &v
@@ -823,38 +853,4 @@ func scanTokenWithCount(row rowScanner) (Token, error) {
 		t.LastUsedAt = &v
 	}
 	return t, nil
-}
-
-// --- Audit Log ---
-
-func (s *Store) AddAudit(ctx context.Context, actor, action, targetType, targetName, detail string) {
-	_, _ = s.db.ExecContext(ctx, `
-		INSERT INTO audit_log (actor, action, target_type, target_name, detail, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)
-	`, actor, action, targetType, targetName, detail, nowRFC3339())
-}
-
-func (s *Store) ListAudit(ctx context.Context, limit int) ([]AuditEntry, error) {
-	if limit <= 0 || limit > 200 {
-		limit = 50
-	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, actor, action, target_type, target_name, detail, created_at
-		FROM audit_log
-		ORDER BY id DESC
-		LIMIT ?
-	`, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]AuditEntry, 0)
-	for rows.Next() {
-		var e AuditEntry
-		if err := rows.Scan(&e.ID, &e.Actor, &e.Action, &e.TargetType, &e.TargetName, &e.Detail, &e.CreatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, e)
-	}
-	return out, rows.Err()
 }

@@ -1,6 +1,7 @@
 // No `server-only` import: next/headers and node:crypto (via lib/operator)
 // already keep this out of client bundles, and backend() stays unit-testable.
 
+import { headers as nextHeaders } from "next/headers"
 import { notFound } from "next/navigation"
 
 import {
@@ -12,6 +13,7 @@ import {
 } from "@/lib/api"
 import { OPERATOR_HEADER, getOperator } from "@/lib/operator"
 import { ashyMeta } from "@/lib/ashy-meta"
+import { fromProxy } from "@/lib/proxy-trust"
 
 export type ServerRequestOptions = RequestOptions & {
   /**
@@ -58,6 +60,15 @@ export async function backend<T>(
   const url = backendUrl(base, path)
 
   const headers = new Headers(init.headers)
+  let incomingHeaders: Headers | null = null
+  try {
+    incomingHeaders = await nextHeaders()
+  } catch {
+    // Outside a Next.js request scope (e.g. static build or unit test).
+  }
+  if (incomingHeaders && !fromProxy(incomingHeaders)) {
+    throw new ApiError(403, "not via the access proxy")
+  }
   if (forwardOperator && !headers.has(OPERATOR_HEADER)) {
     try {
       const operator = await getOperator()

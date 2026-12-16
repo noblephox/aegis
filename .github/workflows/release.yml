@@ -23,6 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
+      is_stable: ${{ steps.tag.outputs.is_stable }}
     steps:
       - id: tag
         env:
@@ -37,7 +38,12 @@ jobs:
               exit 1
               ;;
           esac
+          IS_STABLE=false
+          if printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            IS_STABLE=true
+          fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "is_stable=${IS_STABLE}" >> "$GITHUB_OUTPUT"
 
   test:
     name: Verify Rust, Go & Panel test suites on tag
@@ -70,17 +76,20 @@ jobs:
         run: |
           go vet ./...
           go test -race -count=1 -v ./...
-      - name: Run Panel API Go vet & race tests
+      - name: Run Panel API Go vet, race tests & govulncheck
         working-directory: panel/api
         run: |
           go vet ./...
           go test -race -count=1 -v ./...
-      - name: Run Panel Web typecheck, lint & unit tests
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          govulncheck ./...
+      - name: Run Panel Web typecheck, lint, palette check & unit tests
         working-directory: panel/web
         run: |
           npm ci --ignore-scripts
           npm run typecheck
           npm run lint
+          npm run palette:check
           npm test
 
   build-caddy:
@@ -228,15 +237,28 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Compute image tags
+        id: meta
+        env:
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+          IS_STABLE: ${{ needs.resolve-tag.outputs.is_stable }}
+          NAME: ${{ matrix.name }}
+        run: |
+          {
+            echo "tags<<EOF"
+            echo "ghcr.io/noblephox/${NAME}:${TAG}"
+            if [ "${IS_STABLE}" = "true" ]; then
+              echo "ghcr.io/noblephox/${NAME}:latest"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: |
-            ghcr.io/noblephox/${{ matrix.name }}:${{ needs.resolve-tag.outputs.tag }}
-            ghcr.io/noblephox/${{ matrix.name }}:latest
+          tags: ${{ steps.meta.outputs.tags }}
           labels: |
             org.opencontainers.image.source=https://github.com/noblephox/aegis
             org.opencontainers.image.licenses=MIT
@@ -257,6 +279,7 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: release-assets
+          pattern: "{caddy-aegis-*,aegis-*}"
           merge-multiple: true
       - name: Generate SHA256SUMS
         working-directory: release-assets

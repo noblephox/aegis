@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM golang:1.26.12-alpine AS builder
+FROM golang:1.26.12-alpine@sha256:d34389256c71ba781b9caf896befc399bc5327885fe91de8d3edf449a6c04b2c AS builder
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -10,11 +10,13 @@ ARG TARGETARCH=amd64
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -trimpath -ldflags="-s -w" -o /out/panel-api ./cmd/panel-api
 
-FROM alpine:3.21 AS runner
+FROM alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab AS runner
 RUN apk add --no-cache ca-certificates wget \
  && adduser -D -u 10001 aegis \
  && mkdir -p /data /shared \
- && chown -R 10001:10001 /data /shared
+ && chown -R 10001:10001 /data /shared \
+ && chmod 0700 /data \
+ && chmod 0755 /shared
 
 COPY --from=builder /out/panel-api /usr/local/bin/panel-api
 

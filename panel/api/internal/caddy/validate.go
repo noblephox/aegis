@@ -163,3 +163,36 @@ func ValidateUpstream(raw string) (string, error) {
 	}
 	return cleanHostPort, nil
 }
+
+// ValidateUpstreamSafe validates the upstream target and blocks self-exposure of
+// Aegis Panel internal loopback ports as well as link-local / cloud metadata IPs.
+func ValidateUpstreamSafe(raw string, blockedLoopbackPorts ...int) (string, error) {
+	clean, err := ValidateUpstream(raw)
+	if err != nil {
+		return "", err
+	}
+	hostPort := clean
+	if idx := strings.Index(hostPort, "://"); idx >= 0 {
+		hostPort = hostPort[idx+3:]
+	}
+	host, portStr, err := net.SplitHostPort(hostPort)
+	if err != nil {
+		return "", err
+	}
+	port, _ := strconv.Atoi(portStr)
+	lowerHost := strings.ToLower(host)
+	ip := net.ParseIP(host)
+
+	if ip != nil && ip.IsLinkLocalUnicast() {
+		return "", fmt.Errorf("upstream targeting link-local / cloud metadata address %q is not allowed", host)
+	}
+	isLoopback := lowerHost == "localhost" || (ip != nil && ip.IsLoopback())
+	if isLoopback {
+		for _, blocked := range blockedLoopbackPorts {
+			if blocked > 0 && port == blocked {
+				return "", fmt.Errorf("upstream cannot target Aegis Panel internal port %d", blocked)
+			}
+		}
+	}
+	return clean, nil
+}

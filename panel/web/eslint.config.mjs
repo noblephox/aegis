@@ -187,6 +187,11 @@ const SCREEN_IMPORT_RULES = {
       message:
         "Screens use Dialog (components/ui/dialog) for previews and quick edits, never side sheets (Sheet is for the phone sidebar only; docs/DESIGN_GUIDELINES.md §2).",
     },
+    {
+      group: ["@/components/kit/page-frame"],
+      message:
+        'AppShell already wraps routes in <PageFrame contained>: screens should return a <div className="grid gap-6"> (or fragment) instead of nesting another PageFrame.',
+    },
   ],
 }
 

@@ -8,10 +8,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/noblephox/aegis/panel/api/internal/caddy"
+)
+
+var (
+	secretTokenRe = regexp.MustCompile(`^[A-Za-z0-9_-]{32,256}$`)
+	hexKey64Re    = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 )
 
 // Config holds runtime configuration for panel-api.
@@ -39,6 +45,7 @@ type Secrets struct {
 	BackendToken       string `json:"backend_token"`
 	InternalAuthSecret string `json:"internal_auth_secret"`
 	CacheHMACKeyHex    string `json:"cache_hmac_key_hex"`
+	VaultKeyHex        string `json:"vault_key_hex"`
 }
 
 // Load reads environment variables and loads or initializes persisted secrets.
@@ -118,6 +125,7 @@ func Load() (*Config, error) {
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create DATA_DIR %q: %w", cfg.DataDir, err)
 	}
+	_ = os.Chmod(cfg.DataDir, 0o700)
 	secrets, err := loadOrInitSecrets(filepath.Join(cfg.DataDir, "secrets.json"))
 	if err != nil {
 		return nil, err
@@ -128,6 +136,9 @@ func Load() (*Config, error) {
 	}
 	if v := strings.TrimSpace(os.Getenv("BACKEND_TOKEN")); v != "" {
 		secrets.BackendToken = v
+	}
+	if err := validateSecrets(secrets); err != nil {
+		return nil, fmt.Errorf("invalid secrets: %w", err)
 	}
 	cfg.Secrets = secrets
 
@@ -199,6 +210,12 @@ func loadOrInitSecrets(path string) (Secrets, error) {
 			}
 			changed = true
 		}
+		if s.VaultKeyHex == "" {
+			if s.VaultKeyHex, err = randomHex(32); err != nil {
+				return Secrets{}, err
+			}
+			changed = true
+		}
 		if changed {
 			if err := writeAtomic(path, s, 0o600); err != nil {
 				return Secrets{}, err
@@ -223,6 +240,9 @@ func loadOrInitSecrets(path string) (Secrets, error) {
 	if s.CacheHMACKeyHex, err = randomHex(32); err != nil {
 		return Secrets{}, err
 	}
+	if s.VaultKeyHex, err = randomHex(32); err != nil {
+		return Secrets{}, err
+	}
 	if err := writeAtomic(path, s, 0o600); err != nil {
 		return Secrets{}, err
 	}
@@ -238,12 +258,31 @@ func writeAtomic(path string, v any, perm os.FileMode) error {
 	return writeBytesAtomic(path, data, perm)
 }
 
+func validateSecrets(s Secrets) error {
+	if !secretTokenRe.MatchString(s.ProxySecret) {
+		return fmt.Errorf("PROXY_SECRET must match ^[A-Za-z0-9_-]{32,256}$")
+	}
+	if !secretTokenRe.MatchString(s.BackendToken) {
+		return fmt.Errorf("BACKEND_TOKEN must match ^[A-Za-z0-9_-]{32,256}$")
+	}
+	if !secretTokenRe.MatchString(s.InternalAuthSecret) {
+		return fmt.Errorf("internal_auth_secret must match ^[A-Za-z0-9_-]{32,256}$")
+	}
+	if !hexKey64Re.MatchString(s.CacheHMACKeyHex) {
+		return fmt.Errorf("cache_hmac_key_hex must be 64 hex characters")
+	}
+	if !hexKey64Re.MatchString(s.VaultKeyHex) {
+		return fmt.Errorf("vault_key_hex must be 64 hex characters")
+	}
+	return nil
+}
+
 func writeSharedWebEnv(dir, proxySecret, backendToken string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	content := fmt.Sprintf("PROXY_SECRET=%s\nBACKEND_TOKEN=%s\n", proxySecret, backendToken)
-	// Mode 0644 inside a dedicated Docker volume mounted :ro only by panel-web (which runs as non-root uid 1001).
+	// Mode 0644 inside a dedicated Docker named volume mounted :ro only by panel-web (uid 65534).
 	return writeBytesAtomic(filepath.Join(dir, "web.env"), []byte(content), 0o644)
 }
 

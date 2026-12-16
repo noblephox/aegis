@@ -1,26 +1,15 @@
 "use client"
 
 import { useCallback, useMemo, useState } from "react"
-import {
-  GlobeIcon,
-  PencilIcon,
-  PlusIcon,
-  PowerIcon,
-  RefreshCwIcon,
-  ShieldIcon,
-  Trash2Icon,
-} from "lucide-react"
+import { GlobeIcon, PlusIcon, RefreshCwIcon, ShieldIcon } from "lucide-react"
 
 import { ActionButton } from "@/components/kit/action-button"
-import { ConfirmDialog } from "@/components/kit/confirm-dialog"
 import { DataTable, type Columns } from "@/components/kit/data-table"
 import { FilterBar, FilterField } from "@/components/kit/filter-bar"
 import { Freshness } from "@/components/kit/freshness"
 import { LinkButton } from "@/components/kit/link-button"
 import { MultiSelect, type SelectOption } from "@/components/kit/multi-select"
-import { PageFrame } from "@/components/kit/page-frame"
 import { PageHeader } from "@/components/kit/page-header"
-import { RowMenu, type RowMenuItem } from "@/components/kit/row-menu"
 import { SearchInput } from "@/components/kit/search-input"
 import { EmptyState } from "@/components/kit/states"
 import { StatusBadge } from "@/components/kit/status-badge"
@@ -79,7 +68,6 @@ export function ProjectsScreen({
   const [refreshing, setRefreshing] = useState(false)
   const [search, setSearch] = useState("")
   const [sourceFilter, setSourceFilter] = useState<string[]>([])
-  const [deleting, setDeleting] = useState<ManagedProject | null>(null)
 
   const refresh = useCallback(async () => {
     setRefreshing(true)
@@ -103,46 +91,6 @@ export function ProjectsScreen({
       toast.add({ title: describeError(err), type: "error" })
     }
   }, [refresh])
-
-  const toggleEnabled = useCallback(
-    async (project: ManagedProject) => {
-      try {
-        await aegisApi.updateProject(project.id, {
-          name: project.name,
-          domain: project.domain,
-          upstream: project.upstream,
-          enabled: !project.enabled,
-          auth_mode: project.auth_mode,
-          mtls_enabled: project.mtls_enabled,
-          mtls_groups: project.mtls_groups,
-          mtls_match: project.mtls_match,
-          users_enabled: project.users_enabled,
-          tokens_enabled: project.tokens_enabled,
-          user_ids: project.user_ids,
-          token_ids: project.token_ids,
-          note: project.note,
-        })
-        toast.add({
-          title: project.enabled
-            ? `Disabled ${project.domain}`
-            : `Enabled ${project.domain}`,
-          type: "success",
-        })
-        await refresh()
-      } catch (err) {
-        toast.add({ title: describeError(err), type: "error" })
-      }
-    },
-    [refresh]
-  )
-
-  const confirmDelete = useCallback(async () => {
-    if (!deleting) return
-    await aegisApi.deleteProject(deleting.id)
-    toast.add({ title: `Deleted ${deleting.domain}`, type: "success" })
-    setDeleting(null)
-    await refresh()
-  }, [deleting, refresh])
 
   const allRows = useMemo<SiteRow[]>(() => {
     const rows: SiteRow[] = []
@@ -278,50 +226,15 @@ export function ProjectsScreen({
           )
         },
       },
-      {
-        id: "actions",
-        header: "",
-        meta: { width: "w-14", align: "end" },
-        enableSorting: false,
-        cell: ({ row }) => {
-          const item = row.original
-          if (!item.managed) return null
-          const managed = item.managed
-          const menuItems: RowMenuItem[] = [
-            {
-              label: "Edit project",
-              icon: PencilIcon,
-              href: `/projects/${managed.id}`,
-            },
-            {
-              label: managed.enabled ? "Disable site" : "Enable site",
-              icon: PowerIcon,
-              onSelect: () => toggleEnabled(managed),
-            },
-            {
-              label: "Delete project",
-              icon: Trash2Icon,
-              destructive: "dialog",
-              onSelect: () => setDeleting(managed),
-            },
-          ]
-          return (
-            <RowMenu
-              label={`Actions for ${managed.domain}`}
-              items={menuItems}
-            />
-          )
-        },
-      },
     ],
-    [toggleEnabled]
+    []
   )
 
   const activeFilterCount =
     (search.trim() ? 1 : 0) + (sourceFilter.length > 0 ? 1 : 0)
 
   return (
-    <PageFrame>
+    <div className="grid gap-6">
       <PageHeader
         title="Projects"
         freshness={
@@ -404,17 +317,6 @@ export function ProjectsScreen({
           />
         }
       />
-
-      <ConfirmDialog
-        open={Boolean(deleting)}
-        onOpenChange={(open) => {
-          if (!open) setDeleting(null)
-        }}
-        title={deleting ? `Delete ${deleting.domain}?` : "Delete project?"}
-        description="This removes the site from Caddy and reloads the proxy immediately."
-        action="Delete project"
-        onConfirm={confirmDelete}
-      />
-    </PageFrame>
+    </div>
   )
 }

@@ -18,13 +18,13 @@ import { FormCard, FormGrid } from "@/components/kit/form-layout"
 import { LeaveGuardDialog, useLeaveGuard } from "@/components/kit/leave-guard"
 import { LinkButton } from "@/components/kit/link-button"
 import { MultiSelect, type SelectOption } from "@/components/kit/multi-select"
-import { PageFrame } from "@/components/kit/page-frame"
 import { PageHeader } from "@/components/kit/page-header"
 import { SelectField } from "@/components/kit/select-field"
 import { StatusBadge } from "@/components/kit/status-badge"
 import { Button } from "@/components/ui/button"
 import {
   Field,
+  FieldContent,
   FieldDescription,
   FieldError,
   FieldGroup,
@@ -179,9 +179,15 @@ export function ProjectFormScreen({
     [tokens]
   )
 
-  // Fetch live Caddyfile preview whenever the draft becomes valid.
+  // Fetch live Caddyfile preview whenever the draft changes and has required fields.
   useEffect(() => {
-    const payload = toPayload(draft)
+    if (!dirty && initialPreview) {
+      return
+    }
+    const payload: ProjectInput = {
+      ...toPayload(draft),
+      ...(initial?.id ? { id: initial.id } : {}),
+    }
     if (!payload.name || !payload.domain || !payload.upstream) {
       return
     }
@@ -194,7 +200,7 @@ export function ProjectFormScreen({
         })
     }, 250)
     return () => window.clearTimeout(timer)
-  }, [draft])
+  }, [dirty, draft, initial?.id, initialPreview])
 
   const submit = useCallback(async () => {
     setErrorMessage(null)
@@ -281,7 +287,7 @@ export function ProjectFormScreen({
   }
 
   return (
-    <PageFrame>
+    <div className="grid gap-6">
       <PageHeader
         title={isEdit ? initial!.domain : "New project"}
         mono={isEdit}
@@ -347,7 +353,7 @@ export function ProjectFormScreen({
                       <Button
                         type="button"
                         variant="outline"
-                        size="sm"
+                        className="max-sm:h-10 pointer-coarse:h-10"
                         onClick={appendBaseDomain}
                       >
                         .{baseDomain}
@@ -373,12 +379,12 @@ export function ProjectFormScreen({
                   </Field>
 
                   <Field orientation="horizontal">
-                    <div className="grid gap-1">
+                    <FieldContent>
                       <FieldLabel htmlFor="project-enabled">Enabled</FieldLabel>
                       <FieldDescription>
                         Disabled sites are omitted from Caddy configuration.
                       </FieldDescription>
-                    </div>
+                    </FieldContent>
                     <Switch
                       id="project-enabled"
                       checked={draft.enabled}
@@ -405,8 +411,8 @@ export function ProjectFormScreen({
               </FormCard>
 
               <FormCard title="Caddyfile preview">
-                <div className="grid gap-2">
-                  <div className="flex items-center justify-between">
+                <div className="grid min-w-0 gap-2">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-xs text-muted-foreground">
                       Rendered snippet applied on save
                     </span>
@@ -414,7 +420,7 @@ export function ProjectFormScreen({
                       <CopyButton value={preview} label="Copy Caddyfile" />
                     ) : null}
                   </div>
-                  <pre className="overflow-x-auto rounded-lg bg-muted p-3 font-mono text-xs leading-relaxed text-foreground ring-1 ring-card-edge">
+                  <pre className="w-full max-w-full overflow-x-auto rounded-lg bg-muted p-3 font-mono text-xs leading-relaxed text-foreground ring-1 ring-card-edge">
                     {preview || "# Fill in name, domain, and upstream to preview."}
                   </pre>
                 </div>
@@ -670,6 +676,6 @@ export function ProjectFormScreen({
         action="Delete project"
         onConfirm={handleDelete}
       />
-    </PageFrame>
+    </div>
   )
 }

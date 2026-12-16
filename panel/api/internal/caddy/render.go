@@ -16,6 +16,7 @@ type RenderOptions struct {
 	AuthUpstream       string // e.g. "127.0.0.1:18081"
 	ProxySecret        string
 	InternalAuthSecret string
+	HeaderPrefix       string // e.g. "X-Aegis" (matches Caddy global aegis.header_prefix)
 	TLSMode            string // "" or "internal"
 }
 
@@ -129,13 +130,36 @@ func RenderProjectBlock(p store.Project, opts RenderOptions, redactSecret bool) 
 		projectID = "<project-id>"
 	}
 
+	prefix := strings.TrimSpace(opts.HeaderPrefix)
+	if prefix == "" {
+		prefix = "X-Aegis"
+	}
+
 	b.WriteString("\tforward_auth ")
 	b.WriteString(opts.AuthUpstream)
 	b.WriteString(" {\n")
 	b.WriteString(fmt.Sprintf("\t\turi /internal/verify?project=%s\n", projectID))
 	b.WriteString(fmt.Sprintf("\t\theader_up X-Aegis-Internal-Secret %q\n", secret))
-	b.WriteString("\t\tcopy_headers X-Aegis-Auth-Method X-Aegis-User X-Aegis-Groups X-Aegis-Scope X-Aegis-Serial\n")
+	b.WriteString("\t\theader_up X-Aegis-Client-IP {client_ip}\n")
+	// Always overwrite internal mTLS identity headers from Caddy's trusted `{http.aegis.*}`
+	// replacer placeholders so custom global `aegis.header_prefix` values can never be spoofed.
+	b.WriteString("\t\theader_up -X-Aegis-User\n")
+	b.WriteString("\t\theader_up -X-Aegis-Groups\n")
+	b.WriteString("\t\theader_up -X-Aegis-Scope\n")
+	b.WriteString("\t\theader_up -X-Aegis-Serial\n")
+	b.WriteString("\t\theader_up X-Aegis-User {http.aegis.user}\n")
+	b.WriteString("\t\theader_up X-Aegis-Groups {http.aegis.groups}\n")
+	b.WriteString("\t\theader_up X-Aegis-Scope {http.aegis.scope}\n")
+	b.WriteString("\t\theader_up X-Aegis-Serial {http.aegis.serial}\n")
+	b.WriteString(fmt.Sprintf("\t\tcopy_headers %s-Auth-Method %s-User %s-Groups %s-Scope %s-Serial X-Aegis-Strip-Auth\n",
+		prefix, prefix, prefix, prefix, prefix))
 	b.WriteString("\t}\n")
+
+	// Strip Authorization only when Aegis consumed it (Basic Auth or Bearer token);
+	// mTLS and Aegis-Token requests keep their upstream Authorization header intact.
+	b.WriteString("\t@aegis_strip_auth header X-Aegis-Strip-Auth 1\n")
+	b.WriteString("\trequest_header @aegis_strip_auth -Authorization\n")
+	b.WriteString("\trequest_header -X-Aegis-Strip-Auth\n")
 
 	b.WriteString("\treverse_proxy ")
 	b.WriteString(p.Upstream)

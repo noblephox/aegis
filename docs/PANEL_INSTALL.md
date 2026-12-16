@@ -38,8 +38,11 @@ Edit `/etc/systemd/system/caddy.service` so Caddy creates `/run/caddy/` and allo
 [Service]
 RuntimeDirectory=caddy
 RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
 ReadWritePaths=/var/lib/caddy /run/caddy
 ```
+
+> **`RuntimeDirectoryPreserve=yes`** ensures systemd keeps the `/run/caddy` directory inode across `systemctl restart caddy` so Docker's `/run/caddy` bind mount stays connected to the new admin socket automatically.
 
 Reload systemd:
 

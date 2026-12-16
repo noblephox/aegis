@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
-	"strconv"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/noblephox/aegis/panel/api/internal/auth"
@@ -17,7 +19,12 @@ import (
 	"github.com/noblephox/aegis/panel/api/internal/store"
 )
 
-const maxJSONBodyBytes = 1 << 20 // 1 MiB
+const (
+	maxJSONBodyBytes = 1 << 20 // 1 MiB
+	caddyConfigTTL   = 60 * time.Second
+)
+
+var previewIDRe = regexp.MustCompile(`^[a-z]{3}_[0-9a-f]{16}$`)
 
 // Server wires HTTP routes for /healthz, /internal/verify, and /api/*.
 type Server struct {
@@ -27,24 +34,31 @@ type Server struct {
 	Caddy    *caddy.Client
 	Syncer   *caddy.Syncer
 	mux      *http.ServeMux
+
+	caddyCfgMu        sync.RWMutex
+	cachedAppCfg      caddy.AegisAppConfig
+	cachedReachable   bool
+	cachedAppCfgUntil time.Time
 }
 
 func NewServer(cfg *config.Config, st *store.Store, client *caddy.Client, syncer *caddy.Syncer) *Server {
 	s := &Server{
-		Cfg:    cfg,
-		Store:  st,
-		Caddy:  client,
-		Syncer: syncer,
+		Cfg:          cfg,
+		Store:        st,
+		Caddy:        client,
+		Syncer:       syncer,
+		cachedAppCfg: caddy.AegisAppConfig{HeaderPrefix: "X-Aegis"},
 	}
-	s.Verifier = auth.NewVerifier(st, cfg.Secrets.InternalAuthSecret, cfg.Secrets.CacheHMACKeyHex, func() string {
-		if cfg.SkipCaddySync || client == nil {
-			return ""
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		scope, _ := client.GetAegisScope(ctx)
-		return scope
-	})
+	// Prime cached Caddy scope & header_prefix once at construction (non-fatal if Caddy isn't up yet).
+	s.refreshCaddyAppConfig(context.Background())
+
+	s.Verifier = auth.NewVerifier(
+		st,
+		cfg.Secrets.InternalAuthSecret,
+		cfg.Secrets.CacheHMACKeyHex,
+		s.cachedScope,
+		s.cachedHeaderPrefix,
+	)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
@@ -62,15 +76,17 @@ func NewServer(cfg *config.Config, st *store.Store, client *caddy.Client, syncer
 
 	mux.HandleFunc("GET /api/users", s.withAPIAuth(s.handleListUsers))
 	mux.HandleFunc("POST /api/users", s.withAPIAuth(s.handleCreateUser))
+	mux.HandleFunc("GET /api/users/{id}", s.withAPIAuth(s.handleGetUser))
+	mux.HandleFunc("POST /api/users/{id}/secret", s.withAPIAuth(s.handleRevealUserSecret))
 	mux.HandleFunc("PUT /api/users/{id}", s.withAPIAuth(s.handleUpdateUser))
 	mux.HandleFunc("DELETE /api/users/{id}", s.withAPIAuth(s.handleDeleteUser))
 
 	mux.HandleFunc("GET /api/tokens", s.withAPIAuth(s.handleListTokens))
 	mux.HandleFunc("POST /api/tokens", s.withAPIAuth(s.handleCreateToken))
+	mux.HandleFunc("GET /api/tokens/{id}", s.withAPIAuth(s.handleGetToken))
+	mux.HandleFunc("POST /api/tokens/{id}/secret", s.withAPIAuth(s.handleRevealTokenSecret))
 	mux.HandleFunc("PUT /api/tokens/{id}", s.withAPIAuth(s.handleUpdateToken))
 	mux.HandleFunc("DELETE /api/tokens/{id}", s.withAPIAuth(s.handleDeleteToken))
-
-	mux.HandleFunc("GET /api/audit", s.withAPIAuth(s.handleListAudit))
 
 	s.mux = mux
 	return s
@@ -78,6 +94,52 @@ func NewServer(cfg *config.Config, st *store.Store, client *caddy.Client, syncer
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
+}
+
+func (s *Server) refreshCaddyAppConfig(ctx context.Context) (caddy.AegisAppConfig, bool) {
+	if s.Cfg.SkipCaddySync || s.Caddy == nil {
+		return caddy.AegisAppConfig{HeaderPrefix: "X-Aegis"}, false
+	}
+	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	appCfg, reachable := s.Caddy.GetAegisAppConfig(qCtx)
+	s.caddyCfgMu.Lock()
+	if reachable {
+		s.cachedAppCfg = appCfg
+	}
+	s.cachedReachable = reachable
+	s.cachedAppCfgUntil = time.Now().Add(caddyConfigTTL)
+	out := s.cachedAppCfg
+	s.caddyCfgMu.Unlock()
+	if reachable && s.Syncer != nil {
+		s.Syncer.Opts.HeaderPrefix = out.HeaderPrefix
+	}
+	return out, reachable
+}
+
+func (s *Server) getCachedAppConfig() caddy.AegisAppConfig {
+	s.caddyCfgMu.RLock()
+	cfg := s.cachedAppCfg
+	expired := time.Now().After(s.cachedAppCfgUntil)
+	s.caddyCfgMu.RUnlock()
+	if expired && !s.Cfg.SkipCaddySync && s.Caddy != nil {
+		// Refresh asynchronously so hot /internal/verify requests never stall on Caddy's admin socket.
+		s.caddyCfgMu.Lock()
+		if time.Now().After(s.cachedAppCfgUntil) {
+			s.cachedAppCfgUntil = time.Now().Add(10 * time.Second)
+			go s.refreshCaddyAppConfig(context.Background())
+		}
+		s.caddyCfgMu.Unlock()
+	}
+	return cfg
+}
+
+func (s *Server) cachedScope() string {
+	return s.getCachedAppConfig().Scope
+}
+
+func (s *Server) cachedHeaderPrefix() string {
+	return s.getCachedAppConfig().HeaderPrefix
 }
 
 func (s *Server) withAPIAuth(next http.HandlerFunc) http.HandlerFunc {
@@ -96,13 +158,6 @@ func (s *Server) withAPIAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func actorFrom(r *http.Request) string {
-	if u := strings.TrimSpace(r.Header.Get("X-Auth-Username")); u != "" {
-		return u
-	}
-	return "operator"
-}
-
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -111,22 +166,20 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	projects, err := s.Store.ListProjects(ctx)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load projects")
+		log.Printf("aegis-panel-api: overview list projects error: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
 	users, err := s.Store.ListUsers(ctx)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load users")
+		log.Printf("aegis-panel-api: overview list users error: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
 	tokens, err := s.Store.ListTokens(ctx)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load tokens")
-		return
-	}
-	audit, err := s.Store.ListAudit(ctx, 20)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load audit log")
+		log.Printf("aegis-panel-api: overview list tokens error: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
 
@@ -134,7 +187,9 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	var reachable bool
 	var external []caddy.DiscoveredSite
 	if !s.Cfg.SkipCaddySync && s.Caddy != nil {
-		scope, reachable = s.Caddy.GetAegisScope(ctx)
+		appCfg, ok := s.refreshCaddyAppConfig(ctx)
+		scope = appCfg.Scope
+		reachable = ok
 		if reachable {
 			discovered, err := s.Caddy.DiscoverSites(ctx)
 			if err == nil {
@@ -194,7 +249,6 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 			"tokens_total":       len(tokens),
 			"tokens_active":      activeTokens,
 		},
-		"recent_audit": audit,
 	})
 }
 
@@ -202,14 +256,15 @@ func (s *Server) handleReloadCaddy(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	projects, err := s.Store.ListProjects(ctx)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load projects")
+		log.Printf("aegis-panel-api: reload list projects error: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
+	s.refreshCaddyAppConfig(ctx)
 	if err := s.Syncer.Apply(ctx, projects); err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeMutationError(w, err)
 		return
 	}
-	s.Store.AddAudit(ctx, actorFrom(r), "caddy.reload", "caddy", s.Cfg.PanelDomain, "manual sync & reload")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -234,13 +289,14 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	managed, err := s.Store.ListProjects(ctx)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load projects")
+		log.Printf("aegis-panel-api: list projects error: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
 	external := []caddy.DiscoveredSite{}
 	reachable := false
 	if !s.Cfg.SkipCaddySync && s.Caddy != nil {
-		_, reachable = s.Caddy.GetAegisScope(ctx)
+		_, reachable = s.refreshCaddyAppConfig(ctx)
 		if reachable {
 			if discovered, err := s.Caddy.DiscoverSites(ctx); err == nil {
 				external = s.filterExternalSites(discovered, managed)
@@ -272,7 +328,8 @@ func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load project")
+		log.Printf("aegis-panel-api: get project error: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -282,6 +339,7 @@ func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 }
 
 type projectPayload struct {
+	ID            string   `json:"id"`
 	Name          string   `json:"name"`
 	Domain        string   `json:"domain"`
 	Upstream      string   `json:"upstream"`
@@ -309,7 +367,7 @@ func (s *Server) validateProjectPayload(in projectPayload) (store.Project, error
 	if domain == s.Cfg.PanelDomain {
 		return store.Project{}, fmt.Errorf("domain %q is reserved for the Aegis Panel", domain)
 	}
-	upstream, err := caddy.ValidateUpstream(in.Upstream)
+	upstream, err := caddy.ValidateUpstreamSafe(in.Upstream, s.Cfg.PanelPort, s.Cfg.AuthPort)
 	if err != nil {
 		return store.Project{}, err
 	}
@@ -396,14 +454,21 @@ func (s *Server) validateProjectPayload(in projectPayload) (store.Project, error
 
 func (s *Server) handlePreviewProject(w http.ResponseWriter, r *http.Request) {
 	var in projectPayload
-	if err := decodeJSON(r, &in); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 	p, err := s.validateProjectPayload(in)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if pid := strings.TrimSpace(in.ID); pid != "" {
+		if !previewIDRe.MatchString(pid) {
+			writeError(w, http.StatusBadRequest, "invalid project id")
+			return
+		}
+		p.ID = pid
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"caddyfile": caddy.RenderProjectBlock(p, s.Syncer.Opts, true),
@@ -428,8 +493,8 @@ func (s *Server) checkExternalDomainCollision(ctx context.Context, domain string
 
 func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	var in projectPayload
-	if err := decodeJSON(r, &in); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 	proj, err := s.validateProjectPayload(in)
@@ -441,7 +506,8 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	existingManaged, err := s.Store.ListProjects(ctx)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load projects")
+		log.Printf("aegis-panel-api: create project list error: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
 	if err := s.checkExternalDomainCollision(ctx, proj.Domain, existingManaged); err != nil {
@@ -468,7 +534,6 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.Verifier.Cache.Flush()
-	s.Store.AddAudit(ctx, actorFrom(r), "project.create", "project", created.Domain, fmt.Sprintf("upstream=%s auth=%s", created.Upstream, created.AuthMode))
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"project":           created,
 		"caddyfile_preview": caddy.RenderProjectBlock(created, s.Syncer.Opts, true),
@@ -478,8 +543,8 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var in projectPayload
-	if err := decodeJSON(r, &in); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 	proj, err := s.validateProjectPayload(in)
@@ -492,7 +557,8 @@ func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	existingManaged, err := s.Store.ListProjects(ctx)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load projects")
+		log.Printf("aegis-panel-api: update project list error: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
 	if err := s.checkExternalDomainCollision(ctx, proj.Domain, existingManaged); err != nil {
@@ -519,7 +585,6 @@ func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.Verifier.Cache.Flush()
-	s.Store.AddAudit(ctx, actorFrom(r), "project.update", "project", updated.Domain, fmt.Sprintf("upstream=%s auth=%s enabled=%v", updated.Upstream, updated.AuthMode, updated.Enabled))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"project":           updated,
 		"caddyfile_preview": caddy.RenderProjectBlock(updated, s.Syncer.Opts, true),
@@ -530,11 +595,8 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	ctx := r.Context()
 
-	var deleted store.Project
 	err := s.Store.RunInTx(ctx, func(tx *store.Tx) error {
-		var txErr error
-		deleted, txErr = tx.DeleteProject(ctx, id)
-		if txErr != nil {
+		if _, txErr := tx.DeleteProject(ctx, id); txErr != nil {
 			return txErr
 		}
 		all, txErr := tx.ListProjects(ctx)
@@ -549,19 +611,67 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.Verifier.Cache.Flush()
-	s.Store.AddAudit(ctx, actorFrom(r), "project.delete", "project", deleted.Domain, fmt.Sprintf("upstream=%s", deleted.Upstream))
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // --- Users ---
 
+func userSecretAAD(id string) string {
+	return "aegis-panel:user-password:v1:" + id
+}
+
+func tokenSecretAAD(id string) string {
+	return "aegis-panel:token-value:v1:" + id
+}
+
 func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	users, err := s.Store.ListUsers(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load users")
+		log.Printf("aegis-panel-api: list users error: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"users": users})
+}
+
+func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	user, err := s.Store.GetUser(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "user not found")
+		return
+	}
+	if err != nil {
+		log.Printf("aegis-panel-api: get user error: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"user": user})
+}
+
+func (s *Server) handleRevealUserSecret(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	user, err := s.Store.GetUser(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "user not found")
+		return
+	}
+	if err != nil {
+		log.Printf("aegis-panel-api: reveal user load error: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	if user.PasswordEnc == "" {
+		writeError(w, http.StatusNotFound, "no stored password available for this user")
+		return
+	}
+	pt, err := auth.OpenSecret(s.Cfg.Secrets.VaultKeyHex, userSecretAAD(user.ID), user.PasswordEnc)
+	if err != nil {
+		log.Printf("aegis-panel-api: ERROR failed to decrypt stored password for user %s: %v", user.ID, err)
+		writeError(w, http.StatusInternalServerError, "failed to decrypt stored credential")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"secret": pt})
 }
 
 type createUserPayload struct {
@@ -574,8 +684,8 @@ type createUserPayload struct {
 
 func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	var in createUserPayload
-	if err := decodeJSON(r, &in); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 	name, err := caddy.ValidateDisplayName(in.Name)
@@ -593,6 +703,18 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	id, err := store.NewID("usr")
+	if err != nil {
+		log.Printf("aegis-panel-api: generate user id error: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	enc, err := auth.SealSecret(s.Cfg.Secrets.VaultKeyHex, userSecretAAD(id), in.Password)
+	if err != nil {
+		log.Printf("aegis-panel-api: seal password error: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
 	enabled := true
 	if in.Enabled != nil {
 		enabled = *in.Enabled
@@ -603,13 +725,12 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := s.Store.CreateUser(r.Context(), name, login, hash, note, enabled)
+	user, err := s.Store.CreateUser(r.Context(), id, name, login, hash, enc, note, enabled)
 	if err != nil {
 		writeMutationError(w, err)
 		return
 	}
 	s.Verifier.Cache.Flush()
-	s.Store.AddAudit(r.Context(), actorFrom(r), "user.create", "user", user.Login, user.Name)
 	writeJSON(w, http.StatusCreated, map[string]any{"user": user})
 }
 
@@ -624,8 +745,8 @@ type updateUserPayload struct {
 func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var in updateUserPayload
-	if err := decodeJSON(r, &in); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 	name, err := caddy.ValidateDisplayName(in.Name)
@@ -638,14 +759,21 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var newHash *string
+	var newHash, newEnc *string
 	if in.Password != nil && *in.Password != "" {
 		h, err := auth.HashPassword(*in.Password)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		e, err := auth.SealSecret(s.Cfg.Secrets.VaultKeyHex, userSecretAAD(id), *in.Password)
+		if err != nil {
+			log.Printf("aegis-panel-api: seal updated password error: %v", err)
+			writeError(w, http.StatusInternalServerError, "internal server error")
+			return
+		}
 		newHash = &h
+		newEnc = &e
 	}
 	enabled := true
 	if in.Enabled != nil {
@@ -657,29 +785,22 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := s.Store.UpdateUser(r.Context(), id, name, login, note, enabled, newHash)
+	user, err := s.Store.UpdateUser(r.Context(), id, name, login, note, enabled, newHash, newEnc)
 	if err != nil {
 		writeMutationError(w, err)
 		return
 	}
 	s.Verifier.Cache.Flush()
-	detail := fmt.Sprintf("enabled=%v", user.Enabled)
-	if newHash != nil {
-		detail += " password_reset=true"
-	}
-	s.Store.AddAudit(r.Context(), actorFrom(r), "user.update", "user", user.Login, detail)
 	writeJSON(w, http.StatusOK, map[string]any{"user": user})
 }
 
 func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	deleted, err := s.Store.DeleteUser(r.Context(), id)
-	if err != nil {
+	if _, err := s.Store.DeleteUser(r.Context(), id); err != nil {
 		writeMutationError(w, err)
 		return
 	}
 	s.Verifier.Cache.Flush()
-	s.Store.AddAudit(r.Context(), actorFrom(r), "user.delete", "user", deleted.Login, deleted.Name)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -688,10 +809,51 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListTokens(w http.ResponseWriter, r *http.Request) {
 	tokens, err := s.Store.ListTokens(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load tokens")
+		log.Printf("aegis-panel-api: list tokens error: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tokens": tokens})
+}
+
+func (s *Server) handleGetToken(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	tok, err := s.Store.GetToken(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "token not found")
+		return
+	}
+	if err != nil {
+		log.Printf("aegis-panel-api: get token error: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"token": tok})
+}
+
+func (s *Server) handleRevealTokenSecret(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	tok, err := s.Store.GetToken(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "token not found")
+		return
+	}
+	if err != nil {
+		log.Printf("aegis-panel-api: reveal token load error: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	if tok.TokenEnc == "" {
+		writeError(w, http.StatusNotFound, "no stored token value available")
+		return
+	}
+	pt, err := auth.OpenSecret(s.Cfg.Secrets.VaultKeyHex, tokenSecretAAD(tok.ID), tok.TokenEnc)
+	if err != nil {
+		log.Printf("aegis-panel-api: ERROR failed to decrypt stored token %s: %v", tok.ID, err)
+		writeError(w, http.StatusInternalServerError, "failed to decrypt stored credential")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"secret": pt})
 }
 
 type createTokenPayload struct {
@@ -703,8 +865,8 @@ type createTokenPayload struct {
 
 func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 	var in createTokenPayload
-	if err := decodeJSON(r, &in); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 	name, err := caddy.ValidateDisplayName(in.Name)
@@ -724,6 +886,19 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	id, err := store.NewID("tok")
+	if err != nil {
+		log.Printf("aegis-panel-api: generate token id error: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	enc, err := auth.SealSecret(s.Cfg.Secrets.VaultKeyHex, tokenSecretAAD(id), plaintext)
+	if err != nil {
+		log.Printf("aegis-panel-api: seal token error: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+
 	exp, err := validateOptionalRFC3339(in.ExpiresAt)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -735,16 +910,11 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tok, err := s.Store.CreateToken(r.Context(), name, prefix, hashHex, note, exp)
+	tok, err := s.Store.CreateToken(r.Context(), id, name, prefix, hashHex, enc, note, exp)
 	if err != nil {
 		writeMutationError(w, err)
 		return
 	}
-	mode := "generated"
-	if in.CustomToken != nil && strings.TrimSpace(*in.CustomToken) != "" {
-		mode = "custom"
-	}
-	s.Store.AddAudit(r.Context(), actorFrom(r), "token.create", "token", tok.Name, fmt.Sprintf("prefix=%s mode=%s", tok.Prefix, mode))
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"token":  tok,
 		"secret": plaintext,
@@ -761,8 +931,8 @@ type updateTokenPayload struct {
 func (s *Server) handleUpdateToken(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var in updateTokenPayload
-	if err := decodeJSON(r, &in); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 	name, err := caddy.ValidateDisplayName(in.Name)
@@ -790,47 +960,41 @@ func (s *Server) handleUpdateToken(w http.ResponseWriter, r *http.Request) {
 		writeMutationError(w, err)
 		return
 	}
-	s.Store.AddAudit(r.Context(), actorFrom(r), "token.update", "token", tok.Name, fmt.Sprintf("enabled=%v", tok.Enabled))
 	writeJSON(w, http.StatusOK, map[string]any{"token": tok})
 }
 
 func (s *Server) handleDeleteToken(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	deleted, err := s.Store.DeleteToken(r.Context(), id)
-	if err != nil {
+	if _, err := s.Store.DeleteToken(r.Context(), id); err != nil {
 		writeMutationError(w, err)
 		return
 	}
-	s.Store.AddAudit(r.Context(), actorFrom(r), "token.delete", "token", deleted.Name, deleted.Prefix)
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// --- Audit ---
-
-func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
-	limit := 50
-	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 && n <= 200 {
-			limit = n
-		}
-	}
-	entries, err := s.Store.ListAudit(r.Context(), limit)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load audit log")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
 }
 
 // --- Helpers ---
 
-func decodeJSON(r *http.Request, dst any) error {
-	dec := json.NewDecoder(io.LimitReader(r.Body, maxJSONBodyBytes))
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
-		return fmt.Errorf("invalid JSON payload: %w", err)
+		return err
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return errors.New("unexpected trailing data after JSON body")
 	}
 	return nil
+}
+
+func writeDecodeError(w http.ResponseWriter, err error) {
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+		return
+	}
+	writeError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -852,10 +1016,13 @@ func writeMutationError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, err.Error())
 	case strings.Contains(err.Error(), "FOREIGN KEY"):
 		writeError(w, http.StatusBadRequest, "referenced user or token does not exist")
-	case strings.Contains(err.Error(), "caddy reload failed") || strings.Contains(err.Error(), "connect to caddy admin socket"):
-		writeError(w, http.StatusBadGateway, err.Error())
+	case strings.Contains(err.Error(), "caddy reload failed"):
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+	case strings.Contains(err.Error(), "connect to caddy admin socket"):
+		writeError(w, http.StatusBadGateway, "Caddy Admin API is unreachable")
 	default:
-		writeError(w, http.StatusInternalServerError, err.Error())
+		log.Printf("aegis-panel-api: mutation error: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
 	}
 }
 
