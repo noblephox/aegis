@@ -13,11 +13,6 @@ on:
 permissions:
   contents: read
 
-env:
-  CADDY_VERSION: v2.11.9
-  XCADDY_VERSION: v0.4.7
-  CARGO_ZIGBUILD_VERSION: "0.25.0"
-
 jobs:
   resolve-tag:
     name: Validate release tag
@@ -47,54 +42,38 @@ jobs:
           echo "is_stable=${IS_STABLE}" >> "$GITHUB_OUTPUT"
 
   test:
-    name: Verify Rust, Go & Panel test suites on tag
+    name: Verify Go Core & Frontend suites on tag
     needs: [resolve-tag]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.resolve-tag.outputs.tag }}
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: cli -> target
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version-file: caddy/go.mod
-          cache-dependency-path: |
-            caddy/go.sum
-            panel/api/go.sum
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
           cache: npm
-          cache-dependency-path: panel/web/package-lock.json
-      - name: Run Rust unit & integration tests
-        working-directory: cli
-        run: cargo test --release
-      - name: Run Caddy Go vet & race tests (incl. Rust CLI interop)
-        working-directory: caddy
-        run: |
-          go vet ./...
-          go test -race -count=1 -v ./...
-      - name: Run Panel API Go vet, race tests & govulncheck
-        working-directory: panel/api
+          cache-dependency-path: |
+            frontend/package-lock.json
+            portal/package-lock.json
+      - name: Run Go vet, race tests & govulncheck
         run: |
           go vet ./...
           go test -race -count=1 -v ./...
           go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           govulncheck ./...
-      - name: Run Panel Web typecheck, lint, palette check & unit tests
-        working-directory: panel/web
+      - name: Run web panel & SSO portal typecheck, lint & build
         run: |
-          npm ci --ignore-scripts
-          npm run typecheck
-          npm run lint
-          npm run palette:check
-          npm test
+          for app in frontend portal; do
+            (cd "$app" && npm ci --ignore-scripts && npm run typecheck && npm run lint && npm run build)
+          done
 
-  build-caddy:
-    name: Build caddy-aegis (${{ matrix.goos }}-${{ matrix.goarch }})
+  build-aegis:
+    name: Build aegis (${{ matrix.goos }}-${{ matrix.goarch }})
     needs: [resolve-tag, test]
     runs-on: ubuntu-latest
     strategy:
@@ -104,10 +83,6 @@ jobs:
           - goos: linux
             goarch: amd64
           - goos: linux
-            goarch: arm64
-          - goos: darwin
-            goarch: amd64
-          - goos: darwin
             goarch: arm64
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -115,118 +90,38 @@ jobs:
           ref: ${{ needs.resolve-tag.outputs.tag }}
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version-file: caddy/go.mod
-          cache-dependency-path: caddy/go.sum
-      - name: Install pinned xcaddy
-        run: go install "github.com/caddyserver/xcaddy/cmd/xcaddy@${XCADDY_VERSION}"
-      - name: Build static caddy-aegis binary
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Build static aegis binary
         env:
           CGO_ENABLED: "0"
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
         run: |
           mkdir -p dist/pkg
-          xcaddy build "${CADDY_VERSION}" \
-            --with github.com/noblephox/aegis/caddy=./caddy \
-            --output dist/pkg/caddy
+          go build -trimpath -ldflags "-s -w -X main.version=${TAG}" -o dist/pkg/aegis ./cmd/aegis
           cp LICENSE README.md dist/pkg/
-          tar -C dist/pkg -czf "dist/caddy-aegis-${GOOS}-${GOARCH}.tar.gz" caddy LICENSE README.md
+          tar -C dist/pkg -czf "dist/aegis-${GOOS}-${GOARCH}.tar.gz" aegis LICENSE README.md
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: caddy-aegis-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: dist/caddy-aegis-*.tar.gz
-
-  build-cli-linux:
-    name: Build aegis CLI (linux-${{ matrix.arch }})
-    needs: [resolve-tag, test]
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            target: x86_64-unknown-linux-musl
-            runner: ubuntu-latest
-          - arch: arm64
-            target: aarch64-unknown-linux-musl
-            runner: ubuntu-24.04-arm
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ needs.resolve-tag.outputs.tag }}
-      - name: Install musl-tools for static Linux builds
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: cli -> target
-      - name: Build & package aegis binary
-        run: |
-          cargo build --manifest-path cli/Cargo.toml --release --target "${{ matrix.target }}"
-          mkdir -p dist/pkg
-          cp "cli/target/${{ matrix.target }}/release/aegis" dist/pkg/aegis
-          cp LICENSE README.md dist/pkg/
-          tar -C dist/pkg -czf "dist/aegis-linux-${{ matrix.arch }}.tar.gz" aegis LICENSE README.md
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: aegis-linux-${{ matrix.arch }}
+          name: aegis-${{ matrix.goos }}-${{ matrix.goarch }}
           path: dist/aegis-*.tar.gz
 
-  build-cli-macos:
-    name: Build aegis CLI (darwin-arm64 & darwin-amd64)
+  publish-images:
+    name: Build & push GHCR ${{ matrix.image }} image
     needs: [resolve-tag, test]
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ needs.resolve-tag.outputs.tag }}
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: cli -> target
-      - name: Install pinned cargo-zigbuild (includes Zig macOS cross-linker)
-        run: |
-          python3 -m venv /tmp/zigbuild-venv
-          /tmp/zigbuild-venv/bin/pip install --no-cache-dir "cargo-zigbuild==${CARGO_ZIGBUILD_VERSION}"
-          echo "/tmp/zigbuild-venv/bin" >> "$GITHUB_PATH"
-      - name: Build & package macOS aegis binaries
-        run: |
-          mkdir -p dist
-          for pair in arm64:aarch64-apple-darwin amd64:x86_64-apple-darwin; do
-            arch=${pair%%:*}
-            target=${pair#*:}
-            cargo zigbuild --manifest-path cli/Cargo.toml --release --target "$target"
-            rm -rf dist/pkg && mkdir -p dist/pkg
-            cp "cli/target/${target}/release/aegis" dist/pkg/aegis
-            cp LICENSE README.md dist/pkg/
-            tar -C dist/pkg -czf "dist/aegis-darwin-${arch}.tar.gz" aegis LICENSE README.md
-          done
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: aegis-darwin
-          path: dist/aegis-darwin-*.tar.gz
-
-  publish-panel-images:
-    name: Build & push GHCR panel image (${{ matrix.name }})
-    needs: [resolve-tag, test]
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - app: frontend
+            image: aegis-frontend
+          - app: portal
+            image: aegis-sso
     permissions:
       contents: read
       packages: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: aegis-panel-api
-            context: panel/api
-            dockerfile: panel/api/Dockerfile
-          - name: aegis-panel-web
-            context: panel/web
-            dockerfile: panel/web/Dockerfile
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -243,20 +138,20 @@ jobs:
         env:
           TAG: ${{ needs.resolve-tag.outputs.tag }}
           IS_STABLE: ${{ needs.resolve-tag.outputs.is_stable }}
-          NAME: ${{ matrix.name }}
+          IMAGE: ${{ matrix.image }}
         run: |
           {
             echo "tags<<EOF"
-            echo "ghcr.io/noblephox/${NAME}:${TAG}"
+            echo "ghcr.io/noblephox/${IMAGE}:${TAG}"
             if [ "${IS_STABLE}" = "true" ]; then
-              echo "ghcr.io/noblephox/${NAME}:latest"
+              echo "ghcr.io/noblephox/${IMAGE}:latest"
             fi
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
-          context: ${{ matrix.context }}
-          file: ${{ matrix.dockerfile }}
+          context: ${{ matrix.app }}
+          file: ${{ matrix.app }}/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
@@ -264,12 +159,12 @@ jobs:
             org.opencontainers.image.source=https://github.com/noblephox/aegis
             org.opencontainers.image.licenses=MIT
             org.opencontainers.image.version=${{ needs.resolve-tag.outputs.tag }}
-          cache-from: type=gha,scope=${{ matrix.name }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
 
   publish:
     name: Publish GitHub Release
-    needs: [resolve-tag, build-caddy, build-cli-linux, build-cli-macos, publish-panel-images]
+    needs: [resolve-tag, build-aegis, publish-images]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -280,12 +175,17 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: release-assets
-          pattern: "{caddy-aegis-*,aegis-*}"
+          pattern: "aegis-*"
           merge-multiple: true
-      - name: Generate SHA256SUMS
-        working-directory: release-assets
+      - name: Include installer, optional panel & portal compose files + SHA256SUMS
         run: |
-          sha256sum *.tar.gz | sort -k2 > SHA256SUMS
+          cp scripts/install.sh release-assets/install.sh
+          cp frontend/deploy/docker-compose.yml release-assets/webpanel-docker-compose.yml
+          cp frontend/deploy/.env.example release-assets/webpanel.env.example
+          cp portal/deploy/docker-compose.yml release-assets/sso-docker-compose.yml
+          cp portal/deploy/.env.example release-assets/sso.env.example
+          cd release-assets
+          sha256sum *.tar.gz install.sh | sort -k2 > SHA256SUMS
           cat SHA256SUMS
       - name: Create or update GitHub Release
         env:

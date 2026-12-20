@@ -1,0 +1,13 @@
+# Keep secrets and host artefacts out of the build context (and so out of the
+# image): `next build` copies the .env files it loads into .next/standalone,
+# and `COPY . .` would also copy the host's node_modules over `npm ci`'s.
+.env*
+secrets/
+node_modules/
+.next*/
+.git/
+.kit/
+*.log
+coverage/
+playwright-report/
+test-results/

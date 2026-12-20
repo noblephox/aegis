@@ -1,0 +1,21 @@
+import { ProjectFormScreen } from "@/app/(panel)/_components/project-form-screen";
+import { serverAegisApi } from "@/lib/aegis-server-api";
+import { getOperatorContext } from "@/lib/operator-context";
+
+export const dynamic = "force-dynamic";
+
+export default async function NewProjectPage() {
+  const [status, groupsData] = await Promise.all([
+    serverAegisApi.status(),
+    serverAegisApi.groupsList(),
+  ]);
+  const operator = await getOperatorContext(status);
+  return (
+    <ProjectFormScreen
+      serverDomain={status.domain}
+      ssoEnabled={status.sso.enabled}
+      availableGroups={groupsData.groups}
+      operator={operator}
+    />
+  );
+}

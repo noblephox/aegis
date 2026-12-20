@@ -1,0 +1,643 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import {
+  ActivityIcon,
+  BoxesIcon,
+  RefreshCwIcon,
+  TagIcon,
+  UserIcon,
+} from "lucide-react";
+
+import { ActionButton } from "@/components/kit/action-button";
+import { DataTable, type Columns } from "@/components/kit/data-table";
+import {
+  FilterBar,
+  FilterField,
+  FilterToggle,
+} from "@/components/kit/filter-bar";
+import { MultiSelect } from "@/components/kit/multi-select";
+import { PageHeader } from "@/components/kit/page-header";
+import { SearchInput } from "@/components/kit/search-input";
+import { Definition, DefinitionList } from "@/components/kit/definition";
+import { Segmented } from "@/components/kit/segmented";
+import { EmptyState, ErrorBlock, NoMatches } from "@/components/kit/states";
+import { StatusBadge, defineStatuses } from "@/components/kit/status-badge";
+import { Tag } from "@/components/kit/tag";
+import { Time } from "@/components/kit/time";
+import {
+  Dialog,
+  DialogBody,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Separator } from "@/components/ui/separator";
+import { aegisApi, type AuditEntry, type LogEvent } from "@/lib/aegis-api";
+import {
+  parseJsonDetails,
+  parseKeyValueDetails,
+  summarizeFields,
+  type DetailField,
+} from "@/lib/log-details";
+
+const ACTOR = defineStatuses({
+  root: { tone: "warn", label: "root" },
+});
+
+const LEVEL = defineStatuses({
+  info: { tone: "info", label: "info" },
+  warn: { tone: "warn", label: "warn" },
+  error: { tone: "danger", label: "error" },
+});
+
+type LogView = "audit" | "events";
+
+type IndexedLogEvent = LogEvent & { _rowId: string };
+
+/** The row whose details the dialog shows. */
+type Inspected =
+  | { kind: "audit"; entry: AuditEntry }
+  | { kind: "event"; event: IndexedLogEvent };
+
+function levelLook(level: string) {
+  return level === "error"
+    ? LEVEL.error
+    : level === "warn"
+      ? LEVEL.warn
+      : LEVEL.info;
+}
+
+/** The Details cell: parsed fields as "key: value", else the raw text. */
+function DetailsSummary({
+  fields,
+  raw,
+  prefix,
+}: {
+  fields: DetailField[];
+  raw?: string;
+  prefix?: (string | undefined)[];
+}) {
+  const body = fields.length > 0 ? summarizeFields(fields) : (raw ?? "").trim();
+  const text = [...(prefix ?? []), body].filter(Boolean).join(" · ");
+  return (
+    <span
+      className="block max-w-md truncate text-xs text-muted-foreground"
+      title={text || undefined}
+    >
+      {text || "—"}
+    </span>
+  );
+}
+
+export function AuditScreen({
+  initialAudit,
+  initialEvents,
+}: {
+  initialAudit: AuditEntry[];
+  initialEvents: LogEvent[];
+}) {
+  const [view, setView] = useState<LogView>("audit");
+  const [entries, setEntries] = useState(initialAudit);
+  const [events, setEvents] = useState(initialEvents);
+
+  const [query, setQuery] = useState("");
+  const [actors, setActors] = useState<string[]>([]);
+  const [targetTypes, setTargetTypes] = useState<string[]>([]);
+  const [actions, setActions] = useState<string[]>([]);
+  const [rootOnly, setRootOnly] = useState(false);
+
+  const [eventQuery, setEventQuery] = useState("");
+  const [levels, setLevels] = useState<string[]>([]);
+  const [components, setComponents] = useState<string[]>([]);
+
+  const [inspected, setInspected] = useState<Inspected | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+
+  function inspect(next: Inspected) {
+    setInspected(next);
+    setDetailsOpen(true);
+  }
+
+  const activeAuditId =
+    detailsOpen && inspected?.kind === "audit"
+      ? String(inspected.entry.id)
+      : null;
+  const activeEventId =
+    detailsOpen && inspected?.kind === "event" ? inspected.event._rowId : null;
+
+  async function refresh() {
+    const [aRes, eRes] = await Promise.all([
+      aegisApi.auditList({ limit: 200 }),
+      aegisApi.logsEvents({ limit: 200 }),
+    ]);
+    setEntries(aRes.entries);
+    setEvents(eRes.events);
+  }
+
+  const facets = useMemo(() => {
+    const actorCounts = new Map<string, number>();
+    const targetCounts = new Map<string, number>();
+    const actionCounts = new Map<string, number>();
+    for (const e of entries) {
+      actorCounts.set(e.actor, (actorCounts.get(e.actor) ?? 0) + 1);
+      targetCounts.set(
+        e.target_type,
+        (targetCounts.get(e.target_type) ?? 0) + 1,
+      );
+      actionCounts.set(e.action, (actionCounts.get(e.action) ?? 0) + 1);
+    }
+    const toOptions = (m: Map<string, number>) =>
+      Array.from(m.entries())
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([value, count]) => ({ value, label: value, count }));
+    return {
+      actors: toOptions(actorCounts),
+      targets: toOptions(targetCounts),
+      actions: toOptions(actionCounts),
+    };
+  }, [entries]);
+
+  const filteredAudit = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return entries.filter((e) => {
+      if (rootOnly && e.actor !== "root") return false;
+      if (actors.length > 0 && !actors.includes(e.actor)) return false;
+      if (targetTypes.length > 0 && !targetTypes.includes(e.target_type))
+        return false;
+      if (actions.length > 0 && !actions.includes(e.action)) return false;
+      if (!q) return true;
+      return (
+        e.actor.toLowerCase().includes(q) ||
+        e.action.toLowerCase().includes(q) ||
+        e.target_type.toLowerCase().includes(q) ||
+        e.target_id.toLowerCase().includes(q) ||
+        (e.details_json ?? "").toLowerCase().includes(q)
+      );
+    });
+  }, [entries, query, actors, targetTypes, actions, rootOnly]);
+
+  const activeAuditFilters =
+    (query.trim() ? 1 : 0) +
+    (actors.length > 0 ? 1 : 0) +
+    (targetTypes.length > 0 ? 1 : 0) +
+    (actions.length > 0 ? 1 : 0) +
+    (rootOnly ? 1 : 0);
+
+  function resetAuditFilters() {
+    setQuery("");
+    setActors([]);
+    setTargetTypes([]);
+    setActions([]);
+    setRootOnly(false);
+  }
+
+  const eventFacets = useMemo(() => {
+    const levelCounts = new Map<string, number>();
+    const compCounts = new Map<string, number>();
+    for (const e of events) {
+      levelCounts.set(e.level, (levelCounts.get(e.level) ?? 0) + 1);
+      compCounts.set(e.component, (compCounts.get(e.component) ?? 0) + 1);
+    }
+    const toOptions = (m: Map<string, number>) =>
+      Array.from(m.entries())
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([value, count]) => ({ value, label: value, count }));
+    return {
+      levels: toOptions(levelCounts),
+      components: toOptions(compCounts),
+    };
+  }, [events]);
+
+  const indexedEvents = useMemo(
+    () =>
+      events.map((e, idx) => ({
+        ...e,
+        _rowId: `${e.ts}-${e.event}-${idx}`,
+      })),
+    [events],
+  );
+
+  const filteredEvents = useMemo(() => {
+    const q = eventQuery.trim().toLowerCase();
+    return indexedEvents.filter((e) => {
+      if (levels.length > 0 && !levels.includes(e.level)) return false;
+      if (components.length > 0 && !components.includes(e.component))
+        return false;
+      if (!q) return true;
+      return (
+        e.event.toLowerCase().includes(q) ||
+        (e.actor ?? "").toLowerCase().includes(q) ||
+        (e.host ?? "").toLowerCase().includes(q) ||
+        (e.detail ?? "").toLowerCase().includes(q) ||
+        (e.ip ?? "").toLowerCase().includes(q)
+      );
+    });
+  }, [indexedEvents, eventQuery, levels, components]);
+
+  const activeEventFilters =
+    (eventQuery.trim() ? 1 : 0) +
+    (levels.length > 0 ? 1 : 0) +
+    (components.length > 0 ? 1 : 0);
+
+  const auditFilterBar = (
+    <FilterBar
+      active={activeAuditFilters}
+      onClear={resetAuditFilters}
+      search={
+        <SearchInput
+          id="audit-search"
+          aria-label="Search audit log"
+          value={query}
+          onChange={setQuery}
+          placeholder="Search audit log"
+        />
+      }
+    >
+      <FilterField
+        id="audit-actor"
+        label="Actor"
+        active={actors.length > 0}
+        onClear={() => setActors([])}
+      >
+        <MultiSelect
+          id="audit-actor"
+          labelledBy="audit-actor-label"
+          icon={<UserIcon aria-hidden />}
+          noun="actors"
+          value={actors}
+          onChange={setActors}
+          options={facets.actors}
+        />
+      </FilterField>
+      <FilterField
+        id="audit-target"
+        label="Target"
+        active={targetTypes.length > 0}
+        onClear={() => setTargetTypes([])}
+      >
+        <MultiSelect
+          id="audit-target"
+          labelledBy="audit-target-label"
+          icon={<BoxesIcon aria-hidden />}
+          noun="targets"
+          value={targetTypes}
+          onChange={setTargetTypes}
+          options={facets.targets}
+        />
+      </FilterField>
+      <FilterField
+        id="audit-action"
+        label="Action"
+        active={actions.length > 0}
+        onClear={() => setActions([])}
+      >
+        <MultiSelect
+          id="audit-action"
+          labelledBy="audit-action-label"
+          icon={<TagIcon aria-hidden />}
+          noun="actions"
+          value={actions}
+          onChange={setActions}
+          options={facets.actions}
+        />
+      </FilterField>
+      <FilterToggle
+        id="audit-root-only"
+        checked={rootOnly}
+        onCheckedChange={setRootOnly}
+      >
+        CLI (root) only
+      </FilterToggle>
+    </FilterBar>
+  );
+
+  const eventFilterBar = (
+    <FilterBar
+      active={activeEventFilters}
+      onClear={() => {
+        setEventQuery("");
+        setLevels([]);
+        setComponents([]);
+      }}
+      search={
+        <SearchInput
+          id="events-search"
+          aria-label="Search daemon and auth events"
+          value={eventQuery}
+          onChange={setEventQuery}
+          placeholder="Search events"
+        />
+      }
+    >
+      <FilterField
+        id="events-level"
+        label="Level"
+        active={levels.length > 0}
+        onClear={() => setLevels([])}
+      >
+        <MultiSelect
+          id="events-level"
+          labelledBy="events-level-label"
+          icon={<TagIcon aria-hidden />}
+          noun="levels"
+          value={levels}
+          onChange={setLevels}
+          options={eventFacets.levels}
+        />
+      </FilterField>
+      <FilterField
+        id="events-component"
+        label="Source"
+        active={components.length > 0}
+        onClear={() => setComponents([])}
+      >
+        <MultiSelect
+          id="events-component"
+          labelledBy="events-component-label"
+          icon={<BoxesIcon aria-hidden />}
+          noun="sources"
+          value={components}
+          onChange={setComponents}
+          options={eventFacets.components}
+        />
+      </FilterField>
+    </FilterBar>
+  );
+
+  const auditColumns: Columns<AuditEntry> = useMemo(
+    () => [
+      {
+        accessorKey: "timestamp",
+        header: "Time",
+        cell: ({ row }) => <Time iso={row.original.timestamp} mode="slot" />,
+      },
+      {
+        accessorKey: "actor",
+        header: "Actor",
+        cell: ({ row }) =>
+          row.original.actor === "root" ? (
+            <StatusBadge look={ACTOR.root} />
+          ) : (
+            <Tag mono>{row.original.actor}</Tag>
+          ),
+      },
+      {
+        accessorKey: "action",
+        header: "Action",
+        cell: ({ row }) => <Tag mono>{row.original.action}</Tag>,
+      },
+      {
+        id: "target",
+        header: "Target",
+        cell: ({ row }) => (
+          <span className="font-mono text-xs">
+            {row.original.target_type}:{row.original.target_id}
+          </span>
+        ),
+      },
+      {
+        accessorKey: "details_json",
+        header: "Details",
+        cell: ({ row }) => (
+          <DetailsSummary
+            fields={parseJsonDetails(row.original.details_json)}
+            raw={row.original.details_json}
+          />
+        ),
+      },
+    ],
+    [],
+  );
+
+  const eventColumns: Columns<IndexedLogEvent> = useMemo(
+    () => [
+      {
+        accessorKey: "ts",
+        header: "Time",
+        cell: ({ row }) => <Time iso={row.original.ts} mode="slot" />,
+      },
+      {
+        accessorKey: "level",
+        header: "Level",
+        cell: ({ row }) => <StatusBadge look={levelLook(row.original.level)} />,
+      },
+      {
+        accessorKey: "event",
+        header: "Event",
+        cell: ({ row }) => <Tag mono>{row.original.event}</Tag>,
+      },
+      {
+        accessorKey: "actor",
+        header: "User",
+        cell: ({ row }) =>
+          row.original.actor ? (
+            <Tag mono>{row.original.actor}</Tag>
+          ) : (
+            <span className="text-muted-foreground">—</span>
+          ),
+      },
+      {
+        accessorKey: "host",
+        header: "Host",
+        cell: ({ row }) => (
+          <span className="font-mono text-xs">{row.original.host || "—"}</span>
+        ),
+      },
+      {
+        accessorKey: "detail",
+        header: "Details",
+        cell: ({ row }) => (
+          <DetailsSummary
+            fields={parseKeyValueDetails(row.original.detail)}
+            raw={row.original.detail}
+            prefix={[row.original.method, row.original.ip]}
+          />
+        ),
+      },
+    ],
+    [],
+  );
+
+  return (
+    <>
+      <PageHeader
+        title="Logs"
+        description="Admin audit trail and rotating daemon/auth events. Retention policy is configured in Settings."
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <Segmented<LogView>
+              label="Log view"
+              value={view}
+              onChange={setView}
+              options={[
+                { value: "audit", label: "Audit log" },
+                { value: "events", label: "Daemon & auth events" },
+              ]}
+            />
+            <ActionButton
+              variant="outline"
+              icon={<RefreshCwIcon aria-hidden />}
+              onAction={refresh}
+            >
+              Refresh
+            </ActionButton>
+          </div>
+        }
+      />
+
+      {view === "audit" ? (
+        <DataTable
+          data={filteredAudit}
+          columns={auditColumns}
+          getRowId={(e) => String(e.id)}
+          onRowOpen={(entry) => inspect({ kind: "audit", entry })}
+          activeRowId={activeAuditId}
+          rowLabel={(e) => `Show details of ${e.action} by ${e.actor}`}
+          filters={auditFilterBar}
+          empty={
+            activeAuditFilters > 0 ? (
+              <NoMatches what="audit entries" />
+            ) : (
+              <EmptyState
+                icon={ActivityIcon}
+                title="No audit entries yet"
+                description="Actions taken through sudo aegis or this panel will appear here."
+              />
+            )
+          }
+        />
+      ) : (
+        <DataTable
+          data={filteredEvents}
+          columns={eventColumns}
+          getRowId={(e) => e._rowId}
+          onRowOpen={(event) => inspect({ kind: "event", event })}
+          activeRowId={activeEventId}
+          rowLabel={(e) => `Show details of ${e.event}`}
+          filters={eventFilterBar}
+          empty={
+            activeEventFilters > 0 ? (
+              <NoMatches what="events" />
+            ) : (
+              <EmptyState
+                icon={ActivityIcon}
+                title="No daemon or auth events yet"
+                description="Authentication decisions, SSO logins, and daemon lifecycle events appear here."
+              />
+            )
+          }
+        />
+      )}
+
+      <Dialog open={detailsOpen} onOpenChange={setDetailsOpen}>
+        <DialogContent size="lg">
+          {inspected ? <LogDetails inspected={inspected} /> : null}
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+/** The details dialog: header, fixed fields, then the parsed details. */
+function LogDetails({ inspected }: { inspected: Inspected }) {
+  const audit = inspected.kind === "audit" ? inspected.entry : null;
+  const event = inspected.kind === "event" ? inspected.event : null;
+  const title = audit ? audit.action : (event?.event ?? "");
+  const iso = audit ? audit.timestamp : (event?.ts ?? "");
+  const raw = (audit ? audit.details_json : event?.detail) ?? "";
+  const fields = audit ? parseJsonDetails(raw) : parseKeyValueDetails(raw);
+
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle translate="no">{title}</DialogTitle>
+        <DialogDescription>
+          {audit ? "Audit entry" : "Daemon & auth event"} ·{" "}
+          <Time iso={iso} mode="stamp" />
+        </DialogDescription>
+      </DialogHeader>
+      <DialogBody>
+        <DefinitionList columns={2}>
+          {audit ? (
+            <>
+              <Definition label="Actor">
+                {audit.actor === "root" ? (
+                  <StatusBadge look={ACTOR.root} />
+                ) : (
+                  <Tag mono>{audit.actor}</Tag>
+                )}
+              </Definition>
+              <Definition label="Target" mono>
+                {audit.target_id
+                  ? `${audit.target_type}:${audit.target_id}`
+                  : audit.target_type}
+              </Definition>
+            </>
+          ) : event ? (
+            <>
+              <Definition label="Level">
+                <StatusBadge look={levelLook(event.level)} />
+              </Definition>
+              {event.component ? (
+                <Definition label="Source" mono>
+                  {event.component}
+                </Definition>
+              ) : null}
+              {event.actor ? (
+                <Definition label="User">
+                  <Tag mono>{event.actor}</Tag>
+                </Definition>
+              ) : null}
+              {event.host ? (
+                <Definition label="Host" mono>
+                  {event.host}
+                </Definition>
+              ) : null}
+              {event.method ? (
+                <Definition label="Method" mono>
+                  {event.method}
+                </Definition>
+              ) : null}
+              {event.ip ? (
+                <Definition label="IP" mono>
+                  {event.ip}
+                </Definition>
+              ) : null}
+            </>
+          ) : null}
+        </DefinitionList>
+
+        <Separator />
+        {fields.length > 0 ? (
+          <DefinitionList columns={2}>
+            {fields.map((field) => (
+              <Definition
+                key={field.key}
+                label={field.key}
+                mono
+                span={field.multiline || field.value.length > 40}
+              >
+                {field.multiline ? (
+                  <ErrorBlock label={field.key}>{field.value}</ErrorBlock>
+                ) : (
+                  field.value
+                )}
+              </Definition>
+            ))}
+          </DefinitionList>
+        ) : !raw.trim() ? (
+          <p className="text-sm text-muted-foreground">No details.</p>
+        ) : null}
+        {raw.trim() ? (
+          <DefinitionList columns={1}>
+            <Definition label="Raw details">
+              <ErrorBlock label="raw details">{raw}</ErrorBlock>
+            </Definition>
+          </DefinitionList>
+        ) : null}
+      </DialogBody>
+    </>
+  );
+}

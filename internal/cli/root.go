@@ -1,0 +1,454 @@
+package cli
+
+import (
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/noblephox/aegis/internal/backup"
+	"github.com/noblephox/aegis/internal/ca"
+	"github.com/noblephox/aegis/internal/daemon"
+	"github.com/noblephox/aegis/internal/store"
+)
+
+type appFlags struct {
+	socket  string
+	asJSON  bool
+	version string
+}
+
+func defaultSocket() string { return daemon.DefaultSocketPath }
+
+// NewRootCmd constructs the complete `aegis` CLI (daemon + root CLI commands).
+func NewRootCmd(version string) *cobra.Command {
+	root, _ := newRoot(version)
+	return root
+}
+
+func newRoot(version string) (*cobra.Command, *appFlags) {
+	flags := &appFlags{socket: defaultSocket(), version: version}
+
+	root := &cobra.Command{
+		Use:   "aegis",
+		Short: "Certificate authority, SSO portal and access control for one Caddy server",
+		Long: `Aegis manages who can reach the sites behind this server's Caddy: users and
+their credentials (client certificate, API token, SSO password), the sites
+themselves, and the server's own certificate authority.
+
+Set up, in this order; the last two are optional and independent:
+  aegis init            the server: domain, database, CA
+  aegis init webpanel   a web panel offering everything the CLI does
+  aegis init sso        a login portal for projects using --auth sso
+
+Run commands with sudo; they talk to the aegis daemon over
+/run/aegis/aegis.sock.`,
+		Example: `  sudo aegis init
+  sudo aegis users new
+  sudo aegis users alice --auth sso
+  sudo aegis projects add grafana --host grafana.example.com --upstream 127.0.0.1:3000 --auth sso`,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		Version:       version,
+	}
+	root.CompletionOptions.HiddenDefaultCmd = true
+
+	root.AddCommand(
+		newServeCmd(flags),
+		newInitCmd(flags),
+		newStatusCmd(flags),
+		newCACmd(flags),
+		newSSOCmd(flags),
+		newWebpanelCmd(flags),
+		newProjectsCmd(flags),
+		newUsersCmd(flags),
+		newGroupsCmd(flags),
+		newAuditCmd(flags),
+		newLogsCmd(flags),
+		newBackupCmd(flags),
+		newRestoreCmd(flags),
+	)
+	finalizeTree(root, flags)
+	return root, flags
+}
+
+func envOr(k, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func yesNo(v any) string {
+	if b, ok := v.(bool); ok && b {
+		return "yes"
+	}
+	return "no"
+}
+
+// ---------- serve & init ----------
+
+func newServeCmd(f *appFlags) *cobra.Command {
+	var opts daemon.Options
+	cmd := &cobra.Command{
+		Use:         "serve",
+		Short:       "Run the aegis daemon (started by aegis.service)",
+		Annotations: map[string]string{annoNoJSON: "1"},
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			opts.Version = f.version
+			opts.SocketPath = f.socket
+			return daemon.Run(cmd.Context(), opts)
+		},
+	}
+	cmd.Flags().StringVar(&f.socket, "socket", envOr("AEGIS_SOCKET", defaultSocket()), "Unix socket to serve the CLI on")
+	cmd.Flags().StringVar(&opts.DataDir, "data-dir", envOr("AEGIS_DATA_DIR", daemon.DefaultDataDir), "Data directory (database and CA key)")
+	cmd.Flags().StringVar(&opts.LogDir, "log-dir", envOr("AEGIS_LOG_DIR", daemon.DefaultLogDir), "Log directory for daemon/auth and Caddy access logs")
+	cmd.Flags().StringVar(&opts.ListenAddr, "listen", envOr("AEGIS_LISTEN", daemon.DefaultListenAddr), "Loopback HTTP address for Caddy and the web panel")
+	cmd.Flags().StringVar(&opts.CaddyfilePath, "caddyfile", envOr("AEGIS_CADDYFILE", daemon.DefaultCaddyfilePath), "Root Caddyfile")
+	cmd.Flags().StringVar(&opts.CaddyManaged, "caddy-dir", envOr("AEGIS_CADDY_DIR", daemon.DefaultCaddyManaged), "Directory for the Caddy snippets Aegis writes")
+	cmd.Flags().StringVar(&opts.CaddyAdminSock, "caddy-admin-sock", envOr("AEGIS_CADDY_ADMIN_SOCK", daemon.DefaultCaddyAdminSock), "Caddy admin API socket")
+	cmd.Flags().StringVar(&opts.Domain, "domain", envOr("AEGIS_DOMAIN", ""), "Server base domain (e.g. example.com)")
+	cmd.Flags().BoolVar(&opts.SkipCaddy, "skip-caddy", false, "Don't reload Caddy (local development)")
+	cmd.Annotations[annoNoDaemon] = "1"
+	return cmd
+}
+
+// ---------- status ----------
+
+func newStatusCmd(f *appFlags) *cobra.Command {
+	return &cobra.Command{
+		Use:   "status",
+		Short: "Show the server's CA, Caddy, SSO portal and counts",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			var resp map[string]any
+			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodGet, "/api/v1/status", nil, &resp); err != nil {
+				return err
+			}
+			if f.asJSON {
+				return printJSON(resp)
+			}
+			fmt.Printf("Aegis %v for %v\n", resp["version"], resp["domain"])
+			fmt.Printf("  Caddy reachable: %s\n", yesNo(resp["caddy_reachable"]))
+			if panel, _ := resp["panel_domain"].(string); panel != "" {
+				fmt.Printf("  Web panel:       https://%s (group %v)\n", panel, resp["panel_group"])
+			} else {
+				fmt.Printf("  Web panel:       not set up (aegis init webpanel)\n")
+			}
+			if ssoMap, ok := resp["sso"].(map[string]any); ok {
+				if en, _ := ssoMap["enabled"].(bool); en {
+					fmt.Printf("  SSO portal:      https://%v (cookie scope %v)\n", ssoMap["host"], ssoMap["cookie_domain"])
+				} else {
+					fmt.Printf("  SSO portal:      not set up (aegis init sso)\n")
+				}
+			}
+			if counts, ok := resp["counts"].(map[string]any); ok {
+				fmt.Printf("  Users:           %v (credentials: %v mTLS, %v token, %v SSO; %v sessions)\n",
+					counts["users"], counts["active_certs"], counts["active_tokens"], counts["active_sso_users"], counts["active_sessions"])
+				fmt.Printf("  Groups:          %v\n", counts["groups"])
+				fmt.Printf("  Projects:        %v (%v protected, %v public; %v external sites)\n",
+					counts["projects"], counts["protected_projects"], counts["public_projects"], counts["external_sites"])
+			}
+			return nil
+		},
+	}
+}
+
+// ---------- ca ----------
+
+func newCACmd(f *appFlags) *cobra.Command {
+	caCmd := &cobra.Command{Use: "ca", Short: "Inspect, export or rotate the server's certificate authority"}
+
+	caCmd.AddCommand(&cobra.Command{
+		Use:   "info",
+		Short: "Show the active CA (and the retiring one during a rotation)",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			var resp struct {
+				CAKeys []store.CAKey `json:"ca_keys"`
+			}
+			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodGet, "/api/v1/ca", nil, &resp); err != nil {
+				return err
+			}
+			if f.asJSON {
+				return printJSON(resp)
+			}
+			if len(resp.CAKeys) == 0 {
+				printEmpty("CA keys")
+				return nil
+			}
+			tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+			fmt.Fprintln(tw, "ROLE\tSERIAL\tFINGERPRINT\tEXPIRES")
+			for _, k := range resp.CAKeys {
+				fmt.Fprintf(tw, "%s\t%s\t%s…\t%s\n", k.Role, short(k.Serial, 16), short(k.Fingerprint, 24), fmtDate(k.NotAfter))
+			}
+			return tw.Flush()
+		},
+	})
+
+	var outPath string
+	exportCmd := &cobra.Command{
+		Use:   "export",
+		Short: "Export the public CA certificate (ca.pem)",
+		Example: `  sudo aegis ca export -o ca.pem
+  sudo aegis ca export > ca.pem`,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			raw, err := NewClient(f.socket).DoRaw(cmd.Context(), http.MethodGet, "/api/v1/ca/cert", nil)
+			if err != nil {
+				return err
+			}
+			toStdout := outPath == "" || outPath == "-"
+			if !toStdout {
+				if err := ca.WriteFileAtomic(outPath, raw, 0o644); err != nil {
+					return err
+				}
+			}
+			switch {
+			case f.asJSON && toStdout:
+				return printJSON(map[string]any{"ca_pem": string(raw)})
+			case f.asJSON:
+				return printJSON(map[string]any{"output": outPath})
+			case toStdout:
+				_, err = os.Stdout.Write(raw)
+				return err
+			}
+			fmt.Printf("Wrote the CA certificate to %s\n", outPath)
+			return nil
+		},
+	}
+	exportCmd.Flags().StringVarP(&outPath, "output", "o", "", "File to write (default: stdout)")
+	caCmd.AddCommand(exportCmd)
+
+	var immediate, finish, yes bool
+	var caDays int
+	rotateCmd := &cobra.Command{
+		Use:   "rotate",
+		Short: "Replace the CA: gradually by default, or at once with --immediate",
+		Long: `A normal rotation creates a new CA and keeps trusting the old one, so existing
+client certificates keep working while you reissue them. Finish it with
+--finish, which stops trusting the old CA and revokes certificates it signed.
+
+--immediate is for a compromised CA: it replaces the CA at once and revokes
+every client certificate and SSO session.`,
+		Example: `  sudo aegis ca rotate
+  sudo aegis ca rotate --finish
+  sudo aegis ca rotate --immediate`,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if immediate && finish {
+				return fmt.Errorf("cannot combine --immediate and --finish")
+			}
+			mode := "grace"
+			switch {
+			case immediate:
+				mode = "immediate"
+				if err := confirm(yes, "Replace the CA now and revoke every client certificate and SSO session?"); err != nil {
+					return err
+				}
+			case finish:
+				mode = "finish"
+				if err := confirm(yes, "Stop trusting the old CA and revoke the certificates it signed?"); err != nil {
+					return err
+				}
+			}
+			var resp map[string]any
+			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPost, "/api/v1/ca/rotate", map[string]any{
+				"mode": mode, "ca_days": caDays,
+			}, &resp); err != nil {
+				return err
+			}
+			if f.asJSON {
+				return printJSON(resp)
+			}
+			switch mode {
+			case "grace":
+				fmt.Println("Started CA rotation: both CAs are trusted for now.")
+				fmt.Println("Reissue client certificates, then run: sudo aegis ca rotate --finish")
+			case "finish":
+				fmt.Println("Finished CA rotation: the old CA is no longer trusted.")
+			case "immediate":
+				fmt.Println("Replaced the CA. All previous client certificates and SSO sessions were revoked.")
+			}
+			return nil
+		},
+	}
+	rotateCmd.Flags().BoolVar(&immediate, "immediate", false, "Replace at once and revoke all certificates and sessions")
+	rotateCmd.Flags().BoolVar(&finish, "finish", false, "Finish a rotation: stop trusting the old CA")
+	rotateCmd.Flags().IntVar(&caDays, "days", ca.DefaultCADays, "New CA validity in days")
+	addYesFlag(rotateCmd, &yes)
+	caCmd.AddCommand(rotateCmd)
+
+	return caCmd
+}
+
+// fmtDuration prints whole days or hours ("7d", "24h") where it can.
+func fmtDuration(d time.Duration) string {
+	switch {
+	case d%(24*time.Hour) == 0:
+		return fmt.Sprintf("%dd", int(d/(24*time.Hour)))
+	case d%time.Hour == 0:
+		return fmt.Sprintf("%dh", int(d/time.Hour))
+	}
+	return d.String()
+}
+
+// ---------- audit ----------
+
+func newAuditCmd(f *appFlags) *cobra.Command {
+	var actor string
+	var limit int
+	cmd := &cobra.Command{
+		Use:     "audit",
+		Short:   "Show the audit log of CLI (root) and web panel actions",
+		Example: "  sudo aegis audit --actor alice --limit 20",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			q := url.Values{}
+			if actor != "" {
+				q.Set("actor", actor)
+			}
+			if limit > 0 {
+				q.Set("limit", fmt.Sprintf("%d", limit))
+			}
+			path := "/api/v1/audit"
+			if enc := q.Encode(); enc != "" {
+				path += "?" + enc
+			}
+			var resp struct {
+				Entries []store.AuditEntry `json:"entries"`
+			}
+			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodGet, path, nil, &resp); err != nil {
+				return err
+			}
+			if f.asJSON {
+				return printJSON(resp)
+			}
+			if len(resp.Entries) == 0 {
+				printEmpty("audit entries")
+				return nil
+			}
+			tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+			fmt.Fprintln(tw, "TIME\tACTOR\tACTION\tTARGET")
+			for _, e := range resp.Entries {
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s:%s\n", fmtTime(e.Timestamp), e.Actor, e.Action, e.TargetType, e.TargetID)
+			}
+			return tw.Flush()
+		},
+	}
+	cmd.Flags().StringVar(&actor, "actor", "", "Only show actions by this actor (root or a username)")
+	cmd.Flags().IntVar(&limit, "limit", 50, "Maximum number of entries")
+	return cmd
+}
+
+// ---------- backup & restore ----------
+
+func newBackupCmd(f *appFlags) *cobra.Command {
+	var outPath, passFile string
+	cmd := &cobra.Command{
+		Use:     "backup",
+		Short:   "Write an encrypted backup of the database and CA key",
+		Example: "  sudo aegis backup -o aegis-backup.enc",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if outPath == "" {
+				return fmt.Errorf("-o is required (e.g. -o aegis-backup.enc)")
+			}
+			pass, err := readSecret(secretPrompt{label: "Backup passphrase", noun: "passphrases", confirm: true}, passFile)
+			if err != nil {
+				return err
+			}
+			raw, err := NewClient(f.socket).DoRaw(cmd.Context(), http.MethodPost, "/api/v1/backup", map[string]string{
+				"passphrase": pass,
+			})
+			if err != nil {
+				return err
+			}
+			if err := ca.WriteFileAtomic(outPath, raw, 0o600); err != nil {
+				return err
+			}
+			if f.asJSON {
+				return printJSON(map[string]any{"output": outPath, "bytes": len(raw)})
+			}
+			fmt.Printf("Wrote an encrypted backup to %s (%d bytes)\n", outPath, len(raw))
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&outPath, "output", "o", "", "Backup file to write")
+	cmd.Flags().StringVar(&passFile, "passphrase-file", "", "Read the passphrase from this file")
+	return cmd
+}
+
+func newRestoreCmd(f *appFlags) *cobra.Command {
+	var dataDir, passFile string
+	cmd := &cobra.Command{
+		Use:         "restore <backup-file>",
+		Short:       "Restore an encrypted backup into the data directory (stop aegis first)",
+		Example:     "  sudo systemctl stop aegis\n  sudo aegis restore aegis-backup.enc\n  sudo systemctl start aegis",
+		Annotations: map[string]string{annoNoDaemon: "1"},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			blob, err := os.ReadFile(args[0])
+			if err != nil {
+				return err
+			}
+			pass, err := readSecret(secretPrompt{label: "Backup passphrase", noun: "passphrases"}, passFile)
+			if err != nil {
+				return err
+			}
+			payload, err := backup.Restore(blob, pass, dataDir)
+			if err != nil {
+				return err
+			}
+			if f.asJSON {
+				return printJSON(map[string]any{"domain": payload.Domain, "data_dir": dataDir, "restored_at": payload.CreatedAt})
+			}
+			absDir, _ := filepath.Abs(dataDir)
+			fmt.Printf("Restored the backup of %s into %s\n", payload.Domain, absDir)
+			fmt.Println("Start aegis.service and reload caddy.service to apply it.")
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&dataDir, "data-dir", envOr("AEGIS_DATA_DIR", daemon.DefaultDataDir), "Data directory to restore into")
+	cmd.Flags().StringVar(&passFile, "passphrase-file", "", "Read the passphrase from this file")
+	return cmd
+}
+
+// upsertEnvFile sets keys in a .env file, keeping its other lines and
+// comments; keys not yet in it are appended in the given order.
+func upsertEnvFile(path string, updates map[string]string, order []string) error {
+	var lines []string
+	if raw, err := os.ReadFile(path); err == nil {
+		lines = strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+	}
+	seen := make(map[string]bool, len(updates))
+	out := make([]string, 0, len(lines)+len(updates))
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			out = append(out, line)
+			continue
+		}
+		if k, _, ok := strings.Cut(trimmed, "="); ok {
+			k = strings.TrimSpace(k)
+			if val, exists := updates[k]; exists {
+				out = append(out, k+"="+val)
+				seen[k] = true
+				continue
+			}
+		}
+		out = append(out, line)
+	}
+	for _, k := range order {
+		if val, ok := updates[k]; ok && !seen[k] {
+			out = append(out, k+"="+val)
+		}
+	}
+	content := strings.Join(out, "\n") + "\n"
+	return ca.WriteFileAtomic(path, []byte(content), 0o600)
+}
+
+// Execute runs the CLI; kept for callers that print errors themselves.
+func Execute(version string) error {
+	root, _ := newRoot(version)
+	return root.Execute()
+}

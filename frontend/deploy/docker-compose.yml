@@ -1,0 +1,22 @@
+services:
+  aegis-frontend:
+    image: ghcr.io/noblephox/aegis-frontend:${IMAGE_TAG:-latest}
+    container_name: aegis-frontend
+    restart: unless-stopped
+    # Host networking lets aegis-frontend reach 127.0.0.1:18081 without exposing
+    # the Aegis daemon on the Docker bridge to other enrolled app containers.
+    network_mode: host
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      HOSTNAME: 127.0.0.1
+      PORT: ${PORT:-3100}
+      AUTH_MODE: ${AUTH_MODE:-headers}
+      BACKEND_URL: ${BACKEND_URL:-http://127.0.0.1:18081/api/v1}
+      BACKEND_TOKEN: ${BACKEND_TOKEN:?Run `sudo aegis init webpanel` first}
+      PROXY_SECRET: ${PROXY_SECRET:?Run `sudo aegis init webpanel` first}

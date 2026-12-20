@@ -1,28 +1,28 @@
-# Target & build artifacts
-/cli/target/
-/caddy/caddy
-/caddy/dist/
-/panel/web/node_modules/
-/panel/web/.next/
-/panel/web/.next-*/
-/panel/web/tsconfig.tsbuildinfo
-/panel/api/panel-api
-/panel/api/*.db
-/panel/api/*.db-shm
-/panel/api/*.db-wal
-/panel/api/secrets.json
-/panel/deploy/.env
-*.p12
-*.pem
-*.key
-*.aegis
-
-# Local machine config
-local.env
+# Local secrets, certificates, databases, and backups (never commit)
 .magic/
+*.aegis
+*.p12
+*.pfx
+*.pem
+*.crt
+*.key
+*.crl
+*.db
+*.db-wal
+*.db-shm
+*.enc
+.env
 
-# OS & editor junk
+# Build artifacts
+/aegis
+/dist/
+frontend/node_modules/
+frontend/.next/
+frontend/.next-*/
+frontend/tsconfig.tsbuildinfo
+frontend/test-results/
+portal/node_modules/
+portal/.next/
+portal/.next-*/
+portal/tsconfig.tsbuildinfo
 .DS_Store
-.idea/
-.vscode/
-*.swp

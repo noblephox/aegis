@@ -1,0 +1,27 @@
+services:
+  aegis-sso:
+    image: ghcr.io/noblephox/aegis-sso:${IMAGE_TAG:-latest}
+    container_name: aegis-sso
+    restart: unless-stopped
+    # Host networking: Caddy reaches the portal on 127.0.0.1:${PORT}. The
+    # portal itself never calls the daemon; the browser talks to /_auth/*,
+    # which Caddy routes to aegis.
+    network_mode: host
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      HOSTNAME: 127.0.0.1
+      PORT: ${PORT:-3200}
+      AUTH_MODE: ${AUTH_MODE:-proxy}
+      AUTH_SCOPE: ${AUTH_SCOPE:?Run `sudo aegis init sso` first}
+      PROXY_SECRET: ${PROXY_SECRET:?Run `sudo aegis init sso` first}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:${PORT:-3200}/healthz"]
+      interval: 30s
+      timeout: 3s
+      retries: 3

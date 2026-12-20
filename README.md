@@ -1,95 +1,66 @@
-# Aegis
+# Aegis v2
 
-**Aegis** is a minimal, zero-trust mTLS identity and access control toolkit built from two components:
+**Aegis** decides who can reach the sites behind one server's Caddy. It is a single static Go binary (**`aegis`**) next to **stock Caddy v2**, with two optional add-ons that each run as their own service: a **web panel** (`aegis-frontend`) and an **SSO login portal** (`aegis-sso`), both built on Ashy.
 
-1. **`aegis` (Rust CLI)** — A local, offline-first Certificate Authority (CA). It manages isolated, passphrase-encrypted **scopes**, issues X.509 client certificates with embedded group memberships, revokes compromised certificates, and exports public verification bundles (`ca.pem` + signed `crl.pem`).
-2. **`caddy-aegis` (Custom Caddy build in Go)** — A prebuilt Caddy binary distributed via GitHub Releases with a native `aegis` module that enforces mTLS authentication, hot-reloads revocations, and authorizes requests by certificate group membership using one-line Caddyfile snippets.
+## Core Design
 
-## Core Principles
+- **1 server = 1 scope:** each server runs its own non-root `aegis` daemon, owning a local ECDSA P-256 CA (`ca.key` `0600`), its SQLite state and the Caddy config it generates.
+- **Stock Caddy v2:** Caddy handles HTTPS/ACME and client certificates (`trust_pool file /var/lib/aegis/ca.pem`) and asks `aegis` about every request (`forward_auth /internal/verify`), so revocation and group changes apply at once.
+- **First-class groups:** groups are managed as their own category (`aegis groups` / **Groups** page). A fresh server starts with zero groups; users with no groups cannot access any protected project, and `aegis init webpanel` creates `sudo` (or your `--group` override) automatically.
+- **One user, up to three credentials:** every user has zero or more groups and at most one **client certificate** (mtls), one **API token** and one **SSO password**.
+- **CLI (`root`) and web panel:** `sudo aegis ...` needs no credentials and is audited as `root`. The web panel is a normal, editable project (created with `aegis init webpanel` using mTLS + your chosen group, editable afterwards like any other project).
+- **Projects:** `public`, or any mix of `mtls`, `sso` and `token`, allowed strictly by group (`any` / `all`), with `--public-path` exceptions. Every app gets the same headers: `X-Proxy-Secret` on every request, plus `X-Forwarded-User`, `X-Forwarded-Groups` and `X-Auth-Method` once a user is signed in. On `sso` projects, `POST /_auth/logout` on the app's own origin signs the user out everywhere.
+- **Logs with retention:** SQLite audit log, rotating daemon/auth JSONL logs in `/var/log/aegis/aegis.log`, and Caddy rolling JSON access logs in `/var/log/aegis/caddy/access.log` — all governed by configurable max-size and TTL policies (`aegis logs policy` / **Settings**).
+- **CLI = panel:** the CLI and the web panel are thin clients over the same `/api/v1/*` API.
 
-- **Simplicity** — One encrypted file per scope. One CLI command to issue a user cert. One `import aegis` line in a Caddyfile to guard a service.
-- **Security** — Each scope is encrypted at rest with Argon2id + XChaCha20-Poly1305. Root CA private keys never leave `aegis`; Caddy servers only hold public verification material (`ca.pem` and signed `crl.pem`).
-- **Scopeability** — Every Caddy deployment is its own isolated trust scope with its own Root CA. Compromising one server or scope cannot forge identities in any other scope.
+## Quick Start
 
-## Quick Preview
-
-```sh
-# 1. Initialize a new encrypted scope (prompts for scope passphrase)
-aegis scope init prod
-
-# 2. Export the public bundle Caddy needs to verify clients (ca.pem + crl.pem)
-aegis export --scope prod -o ./caddy-bundle
-
-# 3. Issue a client certificate with group memberships
-aegis new --scope prod --username alice --groups admin,ops -o ./alice-cert
-
-# 4. Revoke a certificate and export an updated CRL
-aegis revoke --scope prod <serial> -o ./caddy-bundle
-```
-
-In Caddy (`Caddyfile`):
-
-```caddyfile
-{
-    aegis {
-        scope prod
-        ca_cert /etc/aegis/ca.pem
-        crl /etc/aegis/crl.pem
-    }
-}
-
-(aegis) {
-    tls {
-        client_auth {
-            mode require_and_verify
-            trust_pool aegis
-        }
-    }
-    aegis {args[:]}
-}
-
-# Allow any valid certificate in the `prod` scope
-portal.example.com {
-    import aegis
-    reverse_proxy localhost:8080
-}
-
-# Restrict to certificates carrying the `admin` or `ops` group
-grafana.example.com {
-    import aegis admin ops
-    reverse_proxy localhost:3000
-}
-```
-
-## Implementation Docs
-
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — System architecture, trust boundaries, end-to-end workflows, and threat model.
-- [docs/STORAGE_AND_CRYPTO.md](docs/STORAGE_AND_CRYPTO.md) — Encrypted scope vault format, KDF/AEAD primitives, X.509 certificate profile, custom OIDs, CRLs, and PKCS#12 output.
-- [docs/CLI_SPEC.md](docs/CLI_SPEC.md) — Complete `aegis` CLI command reference, flags, interactive UX, output formats, and mock CLI specification.
-- [docs/CADDY_MODULE.md](docs/CADDY_MODULE.md) — `caddy-aegis` Go module design, TLS trust pool, HTTP authorization middleware, Caddyfile syntax, headers, and CRL hot-reload.
-- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) — GitHub Releases packaging, server installation, systemd setup, and operational runbook.
-- [docs/PANEL_PLAN.md](docs/PANEL_PLAN.md) — Optional Aegis Panel addon architecture (Ashy UI + Go backend + composable mTLS / HTTP Basic / Token auth).
-- [docs/PANEL_INSTALL.md](docs/PANEL_INSTALL.md) — Installing the optional Aegis Panel addon in `/opt/aegis-panel` with Docker Compose.
-
-## Installation
-
-Install prebuilt binaries (with SHA-256 verification) from GitHub Releases:
+### 1. Install and set up the server
 
 ```sh
-# Install custom caddy-aegis binary on a server
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/noblephox/aegis/main/scripts/install-caddy.sh | sudo sh
-
-# Install aegis CLI locally
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/noblephox/aegis/main/scripts/install-aegis.sh | sh
+curl -fsSL https://github.com/noblephox/aegis/releases/latest/download/install.sh | sudo bash
+sudo aegis init            # asks for your base domain, e.g. example.com
 ```
 
-## Roadmap
+(`... | sudo bash -s -- --domain example.com` does both in one go.)
 
-1. **Phase 1 — Design & Specs** *(done)*: Architecture, crypto/storage format, CLI spec, Caddy module spec, and deployment guide.
-2. **Phase 2 — Interactive Mock CLI** *(done)*: Polished terminal UX prototype of `aegis` in `cli/` for hands-on workflow testing.
-3. **Phase 3 — Rust CA Backend & CLI** *(done)*: Full cryptographic vault (Argon2id + XChaCha20-Poly1305), ECDSA P-256 X.509/CRL/PKCS#12 engine, and OpenSSL-verified integration tests.
-4. **Phase 4 — Caddy Module & Releases** *(done)*: `caddy-aegis` Go module (`aegis`, `tls.ca_pool.source.aegis`, `http.handlers.aegis` incl. `mode optional`), cross-language mTLS & CRL hot-reload tests, installer scripts, and GitHub Releases pipeline (Linux musl + macOS CLI & Caddy binaries).
-5. **Phase 5 — Optional Aegis Panel Addon** *(done)*: Self-hosted Ashy v2 frontend + Go/SQLite backend in `/opt/aegis-panel` managing Caddy sites, Users (HTTP Basic Auth), and Tokens (`Bearer` / `Aegis-Token`), shipped as multi-arch GHCR images.
+### 2. Groups, users and projects
+
+```sh
+sudo aegis groups new ops                # create a group (fresh server starts with none)
+sudo aegis users new                     # asks for the name and groups (optional)
+sudo aegis users alice --auth mtls -o .  # client certificate (alice.p12)
+sudo aegis users alice --auth sso        # SSO password (needs step 4)
+sudo aegis users alice --auth token      # API token
+
+# An app on 127.0.0.1:3000, for SSO users in the ops group.
+# Prints the app's .env lines (AUTH_MODE, PROXY_SECRET).
+sudo aegis projects add grafana --host grafana.example.com --upstream 127.0.0.1:3000 --auth sso --groups ops
+```
+
+### 3. Optional: web panel (`/opt/aegis-frontend`)
+
+```sh
+sudo mkdir -p /opt/aegis-frontend && cd /opt/aegis-frontend
+# From the release: webpanel-docker-compose.yml -> docker-compose.yml, webpanel.env.example -> .env
+sudo aegis init webpanel                 # asks for subdomain, port and the group allowed in (default sudo)
+sudo docker compose up -d
+```
+
+### 4. Optional: SSO login portal (`/opt/aegis-sso`)
+
+```sh
+sudo mkdir -p /opt/aegis-sso && cd /opt/aegis-sso
+# From the release: sso-docker-compose.yml -> docker-compose.yml, sso.env.example -> .env
+sudo aegis init sso                      # asks for subdomain (default auth) and port
+sudo docker compose up -d
+```
+
+The panel and the portal are independent: either works without the other. `aegis webpanel status|remove` and `aegis sso status|remove` show or undo them.
+
+## Documentation
+
+- [docs/V2_SPEC.md](docs/V2_SPEC.md) — Architecture, threat model, SQLite schema, generated Caddy config, the app header contract, the SSO portal, and the CLI ↔ panel parity matrix.
 
 ## License
 

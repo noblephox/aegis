@@ -1,0 +1,371 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import Link from "next/link";
+import {
+  ExternalLinkIcon,
+  GlobeIcon,
+  LayersIcon,
+  LockIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  SignalIcon,
+} from "lucide-react";
+
+import { ActionButton } from "@/components/kit/action-button";
+import { DataTable, type Columns } from "@/components/kit/data-table";
+import { FilterBar, FilterField } from "@/components/kit/filter-bar";
+import { MultiSelect } from "@/components/kit/multi-select";
+import { PageHeader } from "@/components/kit/page-header";
+import { SearchInput } from "@/components/kit/search-input";
+import { SelectField } from "@/components/kit/select-field";
+import { EmptyState, NoMatches } from "@/components/kit/states";
+import { StatusBadge, defineStatuses } from "@/components/kit/status-badge";
+import { Tag } from "@/components/kit/tag";
+import { Button } from "@/components/ui/button";
+import {
+  aegisApi,
+  type AegisProject,
+  type ExternalSite,
+} from "@/lib/aegis-api";
+import { safeHref } from "@/lib/safe-href";
+
+const STATUS = defineStatuses({
+  enabled: { tone: "ok", label: "Enabled" },
+  disabled: { tone: "neutral", label: "Disabled" },
+  external: { tone: "info", label: "Caddyfile" },
+});
+
+const AUTH_OPTIONS = [
+  { value: "mtls", label: "mTLS" },
+  { value: "sso", label: "SSO" },
+  { value: "token", label: "Token" },
+  { value: "public", label: "Public" },
+];
+
+const STATUS_OPTIONS = [
+  { value: "enabled", label: "Enabled" },
+  { value: "disabled", label: "Disabled" },
+  { value: "external", label: "External (Caddyfile)" },
+];
+
+type ProjectRow = {
+  id: string;
+  kind: "managed" | "external";
+  name: string;
+  domain: string;
+  upstream: string;
+  project?: AegisProject;
+};
+
+export function ProjectsScreen({
+  initialManaged,
+  initialExternal,
+}: {
+  initialManaged: AegisProject[];
+  initialExternal: ExternalSite[];
+}) {
+  const [managed, setManaged] = useState(initialManaged);
+  const [external, setExternal] = useState(initialExternal);
+  const [query, setQuery] = useState("");
+  const [authFilters, setAuthFilters] = useState<string[]>([]);
+  const [groupFilters, setGroupFilters] = useState<string[]>([]);
+  const [statusFilter, setStatusFilter] = useState<string | null>(null);
+
+  async function refresh() {
+    const data = await aegisApi.projectsList();
+    setManaged(data.managed);
+    setExternal(data.external);
+  }
+
+  const groupOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of managed) {
+      for (const g of p.groups) {
+        counts.set(g, (counts.get(g) ?? 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([value, count]) => ({ value, label: value, count }));
+  }, [managed]);
+
+  const allRows = useMemo<ProjectRow[]>(
+    () => [
+      ...managed.map((p) => ({
+        id: `m-${p.id}`,
+        kind: "managed" as const,
+        name: p.name,
+        domain: p.domain,
+        upstream: p.upstream,
+        project: p,
+      })),
+      ...external.map((e) => ({
+        id: `e-${e.domain}`,
+        kind: "external" as const,
+        name: e.domain,
+        domain: e.domain,
+        upstream: e.upstreams.join(", ") || "—",
+      })),
+    ],
+    [managed, external],
+  );
+
+  const rows = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return allRows.filter((r) => {
+      const p = r.project;
+      if (statusFilter) {
+        if (statusFilter === "external" && r.kind !== "external") return false;
+        if (statusFilter === "enabled" && (!p || !p.enabled)) return false;
+        if (statusFilter === "disabled" && (!p || p.enabled)) return false;
+      }
+      if (authFilters.length > 0) {
+        if (!p) return false;
+        const matchesAuth = authFilters.some((m) => {
+          if (m === "public") return p.auth_mode === "public";
+          if (m === "mtls") return p.mtls_enabled;
+          if (m === "sso") return p.sso_enabled;
+          if (m === "token") return p.token_enabled;
+          return false;
+        });
+        if (!matchesAuth) return false;
+      }
+      if (groupFilters.length > 0) {
+        if (!p || !groupFilters.some((g) => p.groups.includes(g))) return false;
+      }
+      if (!q) return true;
+      return (
+        r.name.toLowerCase().includes(q) ||
+        r.domain.toLowerCase().includes(q) ||
+        r.upstream.toLowerCase().includes(q) ||
+        (p?.groups.some((g) => g.toLowerCase().includes(q)) ?? false)
+      );
+    });
+  }, [allRows, query, authFilters, groupFilters, statusFilter]);
+
+  const activeFilters =
+    (query.trim() ? 1 : 0) +
+    (authFilters.length > 0 ? 1 : 0) +
+    (groupFilters.length > 0 ? 1 : 0) +
+    (statusFilter ? 1 : 0);
+
+  function resetFilters() {
+    setQuery("");
+    setAuthFilters([]);
+    setGroupFilters([]);
+    setStatusFilter(null);
+  }
+
+  const filterBar = (
+    <FilterBar
+      active={activeFilters}
+      onClear={resetFilters}
+      search={
+        <SearchInput
+          id="projects-search"
+          aria-label="Search projects"
+          value={query}
+          onChange={setQuery}
+          placeholder="Search projects"
+        />
+      }
+    >
+      <FilterField
+        id="projects-auth"
+        label="Auth"
+        active={authFilters.length > 0}
+        onClear={() => setAuthFilters([])}
+      >
+        <MultiSelect
+          id="projects-auth"
+          labelledBy="projects-auth-label"
+          icon={<LockIcon aria-hidden />}
+          noun="methods"
+          value={authFilters}
+          onChange={setAuthFilters}
+          options={AUTH_OPTIONS}
+        />
+      </FilterField>
+      <FilterField
+        id="projects-group"
+        label="Group"
+        active={groupFilters.length > 0}
+        onClear={() => setGroupFilters([])}
+      >
+        <MultiSelect
+          id="projects-group"
+          labelledBy="projects-group-label"
+          icon={<LayersIcon aria-hidden />}
+          noun="groups"
+          value={groupFilters}
+          onChange={setGroupFilters}
+          options={groupOptions}
+        />
+      </FilterField>
+      <FilterField
+        id="projects-status"
+        label="Status"
+        active={statusFilter !== null}
+        onClear={() => setStatusFilter(null)}
+      >
+        <SelectField
+          id="projects-status"
+          labelledBy="projects-status-label"
+          icon={<SignalIcon aria-hidden />}
+          value={statusFilter}
+          onValueChange={setStatusFilter}
+          options={STATUS_OPTIONS}
+        />
+      </FilterField>
+    </FilterBar>
+  );
+
+  const columns: Columns<ProjectRow> = useMemo(
+    () => [
+      {
+        accessorKey: "name",
+        header: "Project",
+        cell: ({ row }) => {
+          const item = row.original;
+          if (item.kind === "managed" && item.project) {
+            return <span className="font-medium">{item.name}</span>;
+          }
+          return (
+            <span className="font-mono text-muted-foreground">
+              {item.domain}
+            </span>
+          );
+        },
+      },
+      {
+        accessorKey: "domain",
+        header: "Domain",
+        cell: ({ row }) => {
+          const href = safeHref(`https://${row.original.domain}`);
+          return (
+            <div className="flex items-center gap-1.5 font-mono text-xs">
+              <span>{row.original.domain}</span>
+              {href ? (
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={`Open ${row.original.domain}`}
+                  render={
+                    <a href={href} target="_blank" rel="noopener noreferrer" />
+                  }
+                  nativeButton={false}
+                >
+                  <ExternalLinkIcon aria-hidden />
+                </Button>
+              ) : null}
+            </div>
+          );
+        },
+      },
+      {
+        accessorKey: "upstream",
+        header: "Upstream",
+        cell: ({ row }) => (
+          <span className="font-mono text-xs">{row.original.upstream}</span>
+        ),
+      },
+      {
+        id: "auth",
+        meta: { priority: 3 },
+        header: "Access policy",
+        cell: ({ row }) => {
+          const p = row.original.project;
+          if (!p) return <Tag variant="dashed">Unmanaged</Tag>;
+          if (p.auth_mode === "public") return <Tag>Public</Tag>;
+          return (
+            <div className="flex flex-wrap items-center gap-1">
+              {p.mtls_enabled ? <Tag>mTLS</Tag> : null}
+              {p.sso_enabled ? <Tag>SSO</Tag> : null}
+              {p.token_enabled ? <Tag>Token</Tag> : null}
+            </div>
+          );
+        },
+      },
+      {
+        id: "groups",
+        meta: { priority: 3 },
+        header: "Allowed groups",
+        cell: ({ row }) => {
+          const p = row.original.project;
+          if (!p || p.auth_mode === "public") {
+            return <span className="text-muted-foreground">—</span>;
+          }
+          if (p.groups.length === 0) {
+            return <Tag variant="dashed">None</Tag>;
+          }
+          return (
+            <div className="flex flex-wrap items-center gap-1">
+              {p.groups.map((g) => (
+                <Tag key={g} mono>
+                  {g}
+                </Tag>
+              ))}
+            </div>
+          );
+        },
+      },
+      {
+        id: "status",
+        header: "Status",
+        cell: ({ row }) => {
+          const p = row.original.project;
+          if (!p) return <StatusBadge look={STATUS.external} />;
+          return (
+            <StatusBadge look={p.enabled ? STATUS.enabled : STATUS.disabled} />
+          );
+        },
+      },
+    ],
+    [],
+  );
+
+  return (
+    <>
+      <PageHeader
+        title="Projects"
+        description="Managed Caddy sites and read-only external Caddyfile hosts."
+        actions={
+          <div className="flex items-center gap-2">
+            <ActionButton
+              variant="outline"
+              icon={<RefreshCwIcon aria-hidden />}
+              onAction={refresh}
+            >
+              Refresh
+            </ActionButton>
+            <Button render={<Link href="/projects/new" />} nativeButton={false}>
+              <PlusIcon aria-hidden />
+              New project
+            </Button>
+          </div>
+        }
+      />
+
+      <DataTable
+        data={rows}
+        columns={columns}
+        getRowId={(r) => r.id}
+        rowHref={(r) => (r.project ? `/projects/${r.project.id}` : "")}
+        rowLabel={(r) => `Open ${r.name}`}
+        filters={filterBar}
+        empty={
+          activeFilters > 0 ? (
+            <NoMatches what="projects" />
+          ) : (
+            <EmptyState
+              icon={GlobeIcon}
+              title="No projects registered"
+              description="Add a project to configure Caddy TLS routing and Aegis access control."
+            />
+          )
+        }
+      />
+    </>
+  );
+}

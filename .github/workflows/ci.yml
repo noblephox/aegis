@@ -2,124 +2,74 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, v2]
   pull_request:
-    branches: [main]
+    branches: [main, v2]
 
 permissions:
   contents: read
 
-env:
-  CADDY_VERSION: v2.11.9
-  XCADDY_VERSION: v0.4.7
-
 jobs:
-  rust-cli:
-    name: Rust CLI (test & clippy)
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: cli
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: cli -> target
-      - name: Run unit & integration tests (incl. OpenSSL interop)
-        run: cargo test --release
-      - name: Run clippy
-        run: cargo clippy --all-targets -- -D warnings
-
-  caddy-module:
-    name: Caddy Module (vet, race tests, Rust interop, govulncheck & xcaddy build)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: cli -> target
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with:
-          go-version-file: caddy/go.mod
-          cache-dependency-path: caddy/go.sum
-      - name: Build Rust aegis CLI for cross-language interop test
-        working-directory: cli
-        run: cargo build --release
-      - name: Run go vet & go test -race (incl. Rust CLI interop)
-        working-directory: caddy
-        run: |
-          go vet ./...
-          go test -race -count=1 -v ./...
-      - name: Run govulncheck (fail on any fixable reachable advisory)
-        working-directory: caddy
-        run: |
-          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
-          set +e
-          OUT=$(govulncheck ./... 2>&1)
-          RC=$?
-          set -e
-          printf '%s\n' "$OUT"
-          if [ "$RC" -ne 0 ]; then
-            if printf '%s\n' "$OUT" | grep -E 'Fixed in:' | grep -vq 'Fixed in: N/A'; then
-              echo "error: reachable vulnerabilities with available fixes detected" >&2
-              exit 1
-            fi
-          fi
-      - name: Verify xcaddy build & module registration
-        run: |
-          go install "github.com/caddyserver/xcaddy/cmd/xcaddy@${XCADDY_VERSION}"
-          CGO_ENABLED=0 xcaddy build "${CADDY_VERSION}" \
-            --with github.com/noblephox/aegis/caddy=./caddy \
-            --output /tmp/caddy-aegis
-          go version -m /tmp/caddy-aegis | grep -E '(^/tmp/caddy-aegis:|golang\.org/x/net|klauspost/compress|opentelemetry\.io/otel\b)'
-          /tmp/caddy-aegis list-modules | grep -q '^aegis$'
-          /tmp/caddy-aegis list-modules | grep -q '^http\.handlers\.aegis$'
-          /tmp/caddy-aegis list-modules | grep -q '^tls\.ca_pool\.source\.aegis$'
-
-  panel-api:
-    name: Panel API (Go vet, race tests & govulncheck)
+  go-core:
+    name: Go Core (vet, race tests, build & govulncheck)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version-file: panel/api/go.mod
-          cache-dependency-path: panel/api/go.sum
-      - name: Run go vet, go test -race & build
-        working-directory: panel/api
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Run go vet, go test -race & static build
         run: |
           go vet ./...
           go test -race -count=1 -v ./...
-          CGO_ENABLED=0 go build ./...
+          CGO_ENABLED=0 go build -o /tmp/aegis ./cmd/aegis
+          /tmp/aegis --help >/dev/null
+      - name: Check installer syntax
+        run: bash -n scripts/install.sh
       - name: Run govulncheck
-        working-directory: panel/api
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           govulncheck ./...
 
-  panel-web:
-    name: Panel Web (typecheck, lint, test, palette & next build)
+  frontend:
+    name: Optional Web Panel (typecheck, lint & next build)
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: panel/web
+        working-directory: frontend
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
           cache: npm
-          cache-dependency-path: panel/web/package-lock.json
+          cache-dependency-path: frontend/package-lock.json
       - name: Install dependencies
         run: npm ci --ignore-scripts
-      - name: Typecheck, lint, unit tests, palette check & build
+      - name: Typecheck, lint & build
         run: |
           npm run typecheck
           npm run lint
-          npm test
-          npm run palette:check
+          npm run build
+
+  portal:
+    name: Optional SSO Portal (typecheck, lint & next build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: portal
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: portal/package-lock.json
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Typecheck, lint & build
+        run: |
+          npm run typecheck
+          npm run lint
           npm run build

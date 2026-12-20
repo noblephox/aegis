@@ -1,30 +1,30 @@
 # aegis
 
-Local encrypted mTLS Certificate Authority (`aegis` CLI in Rust) paired with a custom Caddy v2 module (`caddy-aegis` in Go) for scope-isolated, group-based zero-trust access control, plus an optional self-hosted Aegis Panel addon.
+Single-server zero-trust reverse-proxy CA and Caddy access control (`aegis` Go daemon + root-only CLI) paired with stock Caddy v2, plus two optional, independent Ashy-based services: a web panel (`frontend/`) and an SSO login portal (`portal/`).
 
 ## Repository Layout
 
-- `docs/` — Architecture and implementation specs:
-  - `docs/ARCHITECTURE.md` — Trust model, component responsibilities, workflows, threat model.
-  - `docs/STORAGE_AND_CRYPTO.md` — `.aegis` vault format (Argon2id + XChaCha20-Poly1305), X.509 profile, OIDs (`1.3.6.1.4.1.157479520.*`), CRL v2, PKCS#12.
-  - `docs/CLI_SPEC.md` — Full `aegis` CLI commands, flags, exit codes, and Phase 2 mock spec.
-  - `docs/CADDY_MODULE.md` — `caddy-aegis` Go plugin (`aegis` app, `tls.ca_pool.source.aegis`, `http.handlers.aegis` incl. `mode optional`), Caddyfile syntax, headers, CRL hot-reload.
-  - `docs/DEPLOYMENT.md` — GitHub Releases packaging, server installation, systemd setup, and operational runbook.
-  - `docs/PANEL_PLAN.md` — Optional Aegis Panel addon architecture (Ashy v2 UI + Go/SQLite API + composable mTLS / Basic / Token auth).
-  - `docs/PANEL_INSTALL.md` — Server install guide for `/opt/aegis-panel` (Docker Compose + host Caddy Unix Admin API integration).
-- `cli/` — Rust `aegis` CLI crate (Argon2id + XChaCha20-Poly1305 vault, ECDSA P-256 X.509/CRL/PKCS#12).
-- `caddy/` — Go `caddy-aegis` Caddy v2 module (`github.com/noblephox/aegis/caddy`).
-- `panel/` — Optional Aegis Panel addon (core `aegis` + `caddy-aegis` work 100% standalone without it):
-  - `panel/api/` — Go + SQLite backend (`forward_auth` `/internal/verify`, Argon2id users, SHA-256 tokens, atomic Caddyfile sync + Unix Admin API reload/rollback).
-  - `panel/web/` — Next.js 16 + Ashy v2 frontend (Overview, Projects, Users, Tokens).
-  - `panel/deploy/` — `docker-compose.yml` and `.env.example` for `/opt/aegis-panel`.
-- `scripts/` — POSIX installers (`install-caddy.sh`, `install-aegis.sh`) verifying GitHub Release `SHA256SUMS`.
-- `.github/workflows/` — CI (`ci.yml`) and unified GitHub Releases + GHCR images (`release.yml`, triggered on `v*` tags).
+- `docs/V2_SPEC.md` — Complete v2 architecture, threat model, SQLite schema, stock Caddy integration, built-in SSO contract, and 100% CLI ↔ Panel parity matrix.
+- `cmd/aegis/` — Single Go binary entrypoint (`aegis serve` daemon + `aegis <cmd>` root-only CLI).
+- `internal/ca/` — ECDSA P-256 Root CA, client cert issuance (no groups in X.509), PKCS#12, atomic file writes.
+- `internal/store/` — Pure-Go SQLite (`modernc.org/sqlite`) store with first-class `groups`, unified `User` + `groups[]` + `0..1` (`user_mtls`, `user_tokens`, `user_sso`), `sso_sessions`, `projects`, `ca_keys`, `audit_log` (with TTL + max-size pruning), and `LogPolicy` settings.
+- `internal/logging/` — Rotating JSONL event logger (`/var/log/aegis/aegis.log`) for daemon lifecycle and auth/SSO events with per-file max size, total size cap, TTL pruning, stats, and tailing.
+- `internal/auth/` — `/internal/verify` (project access) and `/internal/session` (never-blocking identity for the SSO portal) handlers for stock Caddy `forward_auth` (in-memory cache flushed immediately on mutations, mTLS fingerprint lookup, SSO cookie sessions, Bearer/`Aegis-Token`/Basic-token auth, strict groups-only authorization — zero-group users and zero-group protected projects fail closed).
+- `internal/sso/` — SSO login API (`/_auth/login`, `/_auth/logout`: Argon2id, sessions, CSRF, rate limiting, `SafeReturnURL`); the login page is the `portal/` app.
+- `internal/caddy/` — Strict validators, stock Caddy v2 snippet renderer (`00-sso.caddy`, `10-projects.caddy` including rolling JSON access logs in `/var/log/aegis/caddy/access.log`; one header contract for every app: `X-Proxy-Secret`, `X-Forwarded-User`, `X-Forwarded-Groups`, `X-Auth-Method`, same-origin `/_auth/logout`), app env generator, and atomic Admin API Unix-socket sync/rollback.
+- `internal/api/` — Unified `/api/v1/*` management API served over `/run/aegis/aegis.sock` (`SO_PEERCRED uid == 0`, actor `root`) and loopback HTTP (`BACKEND_TOKEN` + panel project's live access policy, including public mode when configured).
+- `internal/backup/` — Argon2id + XChaCha20-Poly1305 encrypted backup and restore.
+- `internal/daemon/` — Idempotent bootstrap (used by `aegis init`) and systemd daemon runner (`aegis serve`, with periodic session/audit/log pruning).
+- `internal/cli/` — Thin Cobra CLI over `/run/aegis/aegis.sock` (`--json` everywhere): setup is `aegis init`, `aegis init webpanel` (creates `sudo` or `--group` override and registers the panel as a normal editable project), `aegis init sso`; management via `aegis groups`, `aegis users`, `aegis projects`, `aegis audit`, `aegis logs`.
+- `frontend/` — Optional Ashy Next.js 16 web panel + `frontend/deploy/docker-compose.yml` (`/opt/aegis-frontend`, `network_mode: host`).
+- `portal/` — Optional SSO login portal: a slim Ashy Next.js 16 app (login screen, signed-in card, theme) + `portal/deploy/docker-compose.yml` (`/opt/aegis-sso`). Served on `auth.<domain>` behind `/internal/session`; it never calls the daemon (the browser posts to `/_auth/*`).
+- `scripts/install.sh` — One-line SHA-256-verified installer for `aegis` + stock Caddy + systemd units (`--domain` optional; otherwise `sudo aegis init` asks).
+- `.github/workflows/` — CI (`ci.yml`) and Release (`release.yml`: Linux `aegis` tarballs, `install.sh`, `SHA256SUMS`, and GHCR `aegis-frontend` + `aegis-sso` images).
 
 ## Rules
 
-- Keep `docs/STORAGE_AND_CRYPTO.md` OID constants (`1.3.6.1.4.1.157479520.1` for `aegisGroups`, `.2` for `aegisScope`) strictly synchronized between `cli/` (Rust) and `caddy/` (Go).
-- Keep core `aegis` CLI and `caddy-aegis` 100% functional without the optional `panel/` addon.
-- Never store scope metadata in plaintext outside scope names (`scopes/<name>.aegis`).
-- Never export Root CA private keys from `aegis`, and never commit `.aegis`, `.p12`, `.pem`, `.key`, or machine-specific paths/hosts into this public repository.
+- Keep 100% feature parity between `sudo aegis ...` CLI and `frontend/` web panel (both are thin clients over `/api/v1/*`).
+- Keep core `aegis` + stock Caddy (users, projects, mTLS and token auth) fully functional without Docker; the web panel and the SSO portal are optional services, and neither may require the other.
+- Never run `aegis serve` as `root`; keep `/var/lib/aegis/ca.key` `0600 aegis:aegis` and `/run/aegis/aegis.sock` `0600 aegis:aegis` gated by `SO_PEERCRED uid == 0`.
+- Never commit `.db`, `.key`, `.pem`, `.p12`, `.enc`, `.env`, or machine-specific paths/hosts into this public repository.
 - Keep `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md` at the repo root identical (three real files, no symlinks).

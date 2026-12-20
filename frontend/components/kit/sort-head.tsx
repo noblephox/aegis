@@ -1,0 +1,117 @@
+import { ArrowUpDownIcon, ArrowUpIcon } from "lucide-react"
+
+import { CutText } from "@/components/kit/cut-text"
+import { TableHead } from "@/components/ui/table"
+import { cn } from "@/lib/utils"
+
+/**
+ * A table's column head, with the sort button when the column sorts
+ * (`onSort`): the header text and an arrow for the direction, `aria-sort` on
+ * the cell. One for ListTable and DataTable, so their heads
+ * look and read the same.
+ *
+ * The arrow sits mostly in the cell's own side padding, so it costs the
+ * column next to nothing (`columnHeadPx` in table-columns.ts counts on it).
+ * In a table too narrow for all it holds, the arrows of the columns that are
+ * not the sort give way first: they show when the head is pointed at or
+ * focused (`--idle-arrow`, set by the column widths). Nothing moves either way.
+ */
+export function SortHead({
+  sorted,
+  align,
+  colId,
+  colSpan,
+  style,
+  className,
+  onSort,
+  children,
+}: {
+  /** The column's current direction; falsy when it isn't the sort. */
+  sorted?: "asc" | "desc" | false | null
+  align?: "start" | "end"
+  /** Optional column identifier emitted as `data-col-id` on the `<th>`. */
+  colId?: string
+  colSpan?: number
+  style?: React.CSSProperties
+  className?: string
+  /** Makes the head a sort button; omit for a plain head. */
+  onSort?: (event: React.MouseEvent<HTMLButtonElement>) => void
+  children: React.ReactNode
+}) {
+  return (
+    <TableHead
+      data-col-id={colId}
+      colSpan={colSpan}
+      style={style}
+      aria-sort={
+        sorted === "asc"
+          ? "ascending"
+          : sorted === "desc"
+            ? "descending"
+            : undefined
+      }
+      className={cn(
+        // Touch: the head row is 40px, the sort button's hit area (it
+        // clips what reaches past it).
+        "overflow-hidden text-ellipsis pointer-coarse:h-10",
+        align === "end" && "text-right",
+        className
+      )}
+    >
+      {onSort ? (
+        <div
+          className={cn(
+            "flex min-w-0 items-center",
+            align === "end" && "justify-end"
+          )}
+        >
+          <button
+            type="button"
+            onClick={onSort}
+            className={cn(
+              "group/sort touch-hit relative flex h-6 max-w-[calc(100%+1rem)] min-w-0 cursor-pointer items-center gap-0.5 rounded-md transition-[color,background-color,box-shadow] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] outline-none hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+              align === "end"
+                ? "-mr-1.5 -ml-2.5 flex-row-reverse pr-1.5 pl-1"
+                : "-mr-2.5 -ml-1.5 pr-1 pl-1.5",
+              sorted && "text-foreground"
+            )}
+          >
+            {typeof children === "string" && children.length > 0 ? (
+              <CutText>{children}</CutText>
+            ) : (
+              <span className="min-w-0 truncate">{children}</span>
+            )}
+            <span
+              aria-hidden
+              className="inline-grid size-3 shrink-0 place-items-center"
+            >
+              <ArrowUpIcon
+                className={cn(
+                  "col-start-1 row-start-1 size-3 transition-[scale,rotate,opacity] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
+                  sorted
+                    ? cn(
+                        "scale-100 opacity-100",
+                        sorted === "desc" && "rotate-180"
+                      )
+                    : "scale-75 opacity-0"
+                )}
+              />
+              <ArrowUpDownIcon
+                className={cn(
+                  "col-start-1 row-start-1 size-3 transition-[scale,opacity] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
+                  sorted
+                    ? "scale-75 opacity-0"
+                    : "scale-100 opacity-(--idle-arrow,0.5) group-hover/sort:opacity-100 group-focus-visible/sort:opacity-100"
+                )}
+              />
+            </span>
+          </button>
+        </div>
+      ) : typeof children === "string" && children.length > 0 ? (
+        <CutText>{children}</CutText>
+      ) : (
+        children
+      )}
+    </TableHead>
+  )
+}

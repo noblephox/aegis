@@ -1,0 +1,394 @@
+import { query, request, segment, type Fetcher } from "@/lib/api";
+
+export type CAKey = {
+  id: number;
+  role: "active" | "retiring";
+  cert_pem: string;
+  fingerprint: string;
+  serial: string;
+  not_before: string;
+  not_after: string;
+  created_at: string;
+};
+
+export type SSOConfig = {
+  enabled: boolean;
+  host: string;
+  cookie_domain: string;
+  session_ttl_sec: number;
+  portal_port: number;
+};
+
+/** PUT /sso answers with the portal app's .env lines (incl. its secret). */
+export type SSOSetupResponse = SSOConfig & { env: string[] };
+
+export type AegisGroup = {
+  name: string;
+  description: string;
+  user_count: number;
+  project_count: number;
+  created_at: string;
+};
+
+export type AegisGroupDetail = AegisGroup & {
+  users: string[];
+  projects: string[];
+};
+
+export type LogPolicy = {
+  audit_ttl_days: number;
+  audit_max_mb: number;
+  log_ttl_days: number;
+  log_max_size_mb: number;
+  log_max_total_mb: number;
+  caddy_access_logs: boolean;
+};
+
+export type AuditStats = {
+  count: number;
+  bytes: number;
+  oldest?: string | null;
+};
+
+export type LogFileStats = {
+  files: number;
+  bytes: number;
+};
+
+export type LogPolicyResponse = {
+  policy: LogPolicy;
+  log_dir: string;
+  audit_stats: AuditStats;
+  daemon_logs: LogFileStats;
+  caddy_logs: LogFileStats;
+  audit_deleted?: number;
+  files_removed?: number;
+};
+
+export type LogEvent = {
+  ts: string;
+  level: string;
+  component: string;
+  event: string;
+  actor?: string;
+  host?: string;
+  method?: string;
+  ip?: string;
+  detail?: string;
+};
+
+export type StatusResponse = {
+  version: string;
+  domain: string;
+  actor: string;
+  caddy_reachable: boolean;
+  panel_domain: string;
+  panel_group: string;
+  sso: SSOConfig;
+  ca_keys: CAKey[];
+  counts: {
+    users: number;
+    groups: number;
+    sudo_users: number;
+    active_certs: number;
+    active_tokens: number;
+    active_sso_users: number;
+    active_sessions: number;
+    projects: number;
+    protected_projects: number;
+    public_projects: number;
+    external_sites: number;
+  };
+};
+
+export type UserMTLS = {
+  user_id: number;
+  ca_id: number;
+  serial: string;
+  fingerprint: string;
+  cert_pem?: string;
+  not_before: string;
+  not_after: string;
+  issued_at: string;
+  last_used_at?: string | null;
+};
+
+export type UserToken = {
+  user_id: number;
+  prefix: string;
+  expires_at?: string | null;
+  issued_at: string;
+  last_used_at?: string | null;
+};
+
+export type UserSSO = {
+  user_id: number;
+  updated_at: string;
+  last_auth_at?: string | null;
+};
+
+export type SSOSession = {
+  id: number;
+  user_id: number;
+  user_agent: string;
+  ip: string;
+  created_at: string;
+  expires_at: string;
+  last_seen_at: string;
+};
+
+export type AegisUser = {
+  id: number;
+  username: string;
+  enabled: boolean;
+  groups: string[];
+  note: string;
+  mtls?: UserMTLS | null;
+  token?: UserToken | null;
+  sso?: UserSSO | null;
+  active_sessions: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type IssuedMTLSResponse = {
+  user: AegisUser;
+  serial: string;
+  fingerprint: string;
+  not_before: string;
+  not_after: string;
+  cert_pem: string;
+  key_pem: string;
+  ca_pem: string;
+  p12_base64: string;
+  p12_password: string;
+};
+
+export type IssuedTokenResponse = {
+  user: AegisUser;
+  token: string;
+  prefix: string;
+  expires_at?: string | null;
+};
+
+export type AegisProject = {
+  id: number;
+  name: string;
+  domain: string;
+  upstream: string;
+  enabled: boolean;
+  auth_mode: "public" | "protected";
+  mtls_enabled: boolean;
+  sso_enabled: boolean;
+  token_enabled: boolean;
+  groups: string[];
+  groups_match: "any" | "all";
+  public_paths: string[];
+  note: string;
+  created_at: string;
+  updated_at: string;
+  caddyfile_preview: string;
+  env: string[];
+  loopback_warning: boolean;
+};
+
+export type ExternalSite = {
+  domain: string;
+  upstreams: string[];
+};
+
+export type ProjectPayload = {
+  name: string;
+  domain: string;
+  upstream: string;
+  enabled?: boolean;
+  auth_mode: "public" | "protected";
+  mtls_enabled: boolean;
+  sso_enabled: boolean;
+  token_enabled: boolean;
+  groups: string[];
+  groups_match: "any" | "all";
+  public_paths: string[];
+  note: string;
+};
+
+export type AuditEntry = {
+  id: number;
+  timestamp: string;
+  actor: string;
+  action: string;
+  target_type: string;
+  target_id: string;
+  details_json?: string;
+};
+
+export function createAegisApi(fetchFn: Fetcher) {
+  return {
+    status: () => fetchFn<StatusResponse>("/status"),
+    caList: () => fetchFn<{ ca_keys: CAKey[] }>("/ca"),
+    caRotate: (mode: "grace" | "finish" | "immediate", caDays?: number) =>
+      fetchFn<{ mode: string; ca_keys: CAKey[] }>("/ca/rotate", {
+        method: "POST",
+        body: JSON.stringify({ mode, ca_days: caDays ?? 0 }),
+      }),
+
+    ssoGet: () => fetchFn<SSOConfig>("/sso"),
+    ssoEnable: (host: string, sessionTtlSec: number, portalPort: number) =>
+      fetchFn<SSOSetupResponse>("/sso", {
+        method: "PUT",
+        body: JSON.stringify({
+          host,
+          session_ttl_sec: sessionTtlSec,
+          portal_port: portalPort,
+        }),
+      }),
+    ssoDisable: () => fetchFn<SSOConfig>("/sso", { method: "DELETE" }),
+
+    projectsList: () =>
+      fetchFn<{ managed: AegisProject[]; external: ExternalSite[] }>(
+        "/projects",
+      ),
+    projectGet: (id: string | number, revealSecret = false) =>
+      fetchFn<{ project: AegisProject }>(
+        `/projects/${segment(String(id))}${revealSecret ? "?reveal_secret=1" : ""}`,
+      ),
+    projectCreate: (body: ProjectPayload) =>
+      fetchFn<{ project: AegisProject }>("/projects", {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
+    projectUpdate: (id: string | number, body: ProjectPayload) =>
+      fetchFn<{ project: AegisProject }>(`/projects/${segment(String(id))}`, {
+        method: "PUT",
+        body: JSON.stringify(body),
+      }),
+    projectDelete: (id: string | number) =>
+      fetchFn<void>(`/projects/${segment(String(id))}`, {
+        method: "DELETE",
+      }),
+    projectPreview: (body: ProjectPayload) =>
+      fetchFn<{
+        caddyfile_preview: string;
+        env: string[];
+        loopback_warning: boolean;
+      }>("/projects/preview", {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
+
+    usersList: () => fetchFn<{ users: AegisUser[] }>("/users"),
+    userGet: (username: string) =>
+      fetchFn<{ user: AegisUser; sessions: SSOSession[] }>(
+        `/users/${segment(username)}`,
+      ),
+    userCreate: (body: {
+      username: string;
+      groups: string[];
+      enabled?: boolean;
+      note?: string;
+    }) =>
+      fetchFn<{ user: AegisUser }>("/users", {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
+    userUpdate: (
+      username: string,
+      body: { groups?: string[]; enabled?: boolean; note?: string },
+    ) =>
+      fetchFn<{ user: AegisUser }>(`/users/${segment(username)}`, {
+        method: "PUT",
+        body: JSON.stringify(body),
+      }),
+    userDelete: (username: string) =>
+      fetchFn<void>(`/users/${segment(username)}`, { method: "DELETE" }),
+
+    userMTLSIssue: (
+      username: string,
+      opts: { days?: number; passwordless?: boolean },
+    ) =>
+      fetchFn<IssuedMTLSResponse>(`/users/${segment(username)}/mtls`, {
+        method: "POST",
+        body: JSON.stringify(opts),
+      }),
+    userMTLSRotate: (
+      username: string,
+      opts: { days?: number; passwordless?: boolean },
+    ) =>
+      fetchFn<IssuedMTLSResponse>(`/users/${segment(username)}/mtls/rotate`, {
+        method: "POST",
+        body: JSON.stringify(opts),
+      }),
+    userMTLSRevoke: (username: string) =>
+      fetchFn<void>(`/users/${segment(username)}/mtls`, { method: "DELETE" }),
+
+    userTokenIssue: (
+      username: string,
+      opts: { custom_token?: string; expires_days?: number },
+    ) =>
+      fetchFn<IssuedTokenResponse>(`/users/${segment(username)}/token`, {
+        method: "POST",
+        body: JSON.stringify(opts),
+      }),
+    userTokenRotate: (
+      username: string,
+      opts: { custom_token?: string; expires_days?: number },
+    ) =>
+      fetchFn<IssuedTokenResponse>(`/users/${segment(username)}/token/rotate`, {
+        method: "POST",
+        body: JSON.stringify(opts),
+      }),
+    userTokenRevoke: (username: string) =>
+      fetchFn<void>(`/users/${segment(username)}/token`, { method: "DELETE" }),
+
+    userSSOSetPassword: (username: string, password: string) =>
+      fetchFn<{ user: AegisUser }>(`/users/${segment(username)}/sso`, {
+        method: "PUT",
+        body: JSON.stringify({ password }),
+      }),
+    userSSODisable: (username: string) =>
+      fetchFn<void>(`/users/${segment(username)}/sso`, { method: "DELETE" }),
+    userSessionsRevoke: (username: string) =>
+      fetchFn<{ revoked: number }>(`/users/${segment(username)}/sessions`, {
+        method: "DELETE",
+      }),
+
+    groupsList: () => fetchFn<{ groups: AegisGroup[] }>("/groups"),
+    groupGet: (name: string) =>
+      fetchFn<{ group: AegisGroupDetail }>(`/groups/${segment(name)}`),
+    groupCreate: (body: { name: string; description?: string }) =>
+      fetchFn<{ group: AegisGroup }>("/groups", {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
+    groupUpdate: (name: string, body: { description: string }) =>
+      fetchFn<{ group: AegisGroup }>(`/groups/${segment(name)}`, {
+        method: "PUT",
+        body: JSON.stringify(body),
+      }),
+    groupDelete: (name: string, force = false) =>
+      fetchFn<void>(
+        `/groups/${segment(name)}${force ? "?force=1" : ""}`,
+        { method: "DELETE" },
+      ),
+
+    auditList: (opts?: { actor?: string; limit?: number }) =>
+      fetchFn<{ entries: AuditEntry[] }>(
+        `/audit${query({ actor: opts?.actor, limit: opts?.limit ?? 100 })}`,
+      ),
+
+    logsPolicyGet: () => fetchFn<LogPolicyResponse>("/logs/policy"),
+    logsPolicyUpdate: (body: Partial<LogPolicy>) =>
+      fetchFn<LogPolicyResponse>("/logs/policy", {
+        method: "PUT",
+        body: JSON.stringify(body),
+      }),
+    logsPrune: () =>
+      fetchFn<LogPolicyResponse>("/logs/prune", { method: "POST" }),
+    logsEvents: (opts?: { limit?: number }) =>
+      fetchFn<{ events: LogEvent[] }>(
+        `/logs/events${query({ limit: opts?.limit ?? 100 })}`,
+      ),
+  };
+}
+
+export const aegisApi = createAegisApi(request);

@@ -1,0 +1,224 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestStoreUnifiedIdentityAndConstraints(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "aegis.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	mutations := 0
+	st.SetOnMutate(func() { mutations++ })
+
+	// Reserved root user cannot be created in DB.
+	if _, err := st.CreateUser(ctx, "root", []string{"sudo"}, true, ""); err == nil {
+		t.Fatal("expected error creating reserved 'root' user")
+	}
+
+	// Create CA key.
+	now := time.Now().UTC()
+	caKey, err := st.InsertCAKey(ctx, CARoleActive, "CERT1", "/tmp/ca1.key", "fp1", "01", now, now.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("InsertCAKey: %v", err)
+	}
+
+	// Fresh database starts with zero groups.
+	initialGroups, err := st.ListGroups(ctx)
+	if err != nil || len(initialGroups) != 0 {
+		t.Fatalf("expected 0 initial groups, got %d (%v)", len(initialGroups), err)
+	}
+
+	// Assigning an unknown group fails with ErrGroupNotFound.
+	if _, err := st.CreateUser(ctx, "alice", []string{"ops"}, true, ""); !errors.Is(err, ErrGroupNotFound) {
+		t.Fatalf("expected ErrGroupNotFound for unknown group, got %v", err)
+	}
+
+	// Create first-class groups first.
+	if _, err := st.CreateGroup(ctx, "ops", "Operations"); err != nil {
+		t.Fatalf("CreateGroup ops: %v", err)
+	}
+	if _, err := st.CreateGroup(ctx, "sudo", "Admins"); err != nil {
+		t.Fatalf("CreateGroup sudo: %v", err)
+	}
+
+	// Create user with groups.
+	u, err := st.CreateUser(ctx, "alice", []string{"ops", "sudo"}, true, "admin user")
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	if !u.IsSudo() || len(u.Groups) != 2 {
+		t.Fatalf("unexpected groups: %+v", u.Groups)
+	}
+
+	// Deleting a group in use is rejected without force, allowed with force.
+	if err := st.DeleteGroup(ctx, "ops", false); !errors.Is(err, ErrGroupInUse) {
+		t.Fatalf("expected ErrGroupInUse deleting assigned group, got %v", err)
+	}
+	if err := st.DeleteGroup(ctx, "ops", true); err != nil {
+		t.Fatalf("force DeleteGroup ops: %v", err)
+	}
+	uReloaded, _ := st.GetUserByUsername(ctx, "alice")
+	if len(uReloaded.Groups) != 1 || uReloaded.Groups[0] != "sudo" {
+		t.Fatalf("expected ops removed from alice after force delete, got %+v", uReloaded.Groups)
+	}
+
+	// Users can also be created with zero groups.
+	noGrp, err := st.CreateUser(ctx, "nobody", nil, true, "")
+	if err != nil || len(noGrp.Groups) != 0 {
+		t.Fatalf("CreateUser with zero groups: %v %+v", err, noGrp)
+	}
+
+	// 0..1 mTLS constraint: second insert without allowReplace fails with ErrConflict.
+	if err := st.SetUserMTLS(ctx, u.ID, caKey.ID, "s1", "fp-a", "PEM1", now, now.Add(time.Hour), false); err != nil {
+		t.Fatalf("SetUserMTLS #1: %v", err)
+	}
+	if err := st.SetUserMTLS(ctx, u.ID, caKey.ID, "s2", "fp-b", "PEM2", now, now.Add(time.Hour), false); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict on duplicate mTLS without replace, got %v", err)
+	}
+	// Rotate replaces in place.
+	if err := st.SetUserMTLS(ctx, u.ID, caKey.ID, "s2", "fp-b", "PEM2", now, now.Add(time.Hour), true); err != nil {
+		t.Fatalf("SetUserMTLS rotate: %v", err)
+	}
+	if _, _, err := st.FindUserByMTLSFingerprint(ctx, "fp-a"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected old fingerprint fp-a to be gone, got %v", err)
+	}
+	found, _, err := st.FindUserByMTLSFingerprint(ctx, "fp-b")
+	if err != nil || found.Username != "alice" {
+		t.Fatalf("FindUserByMTLSFingerprint(fp-b): %v, %+v", err, found)
+	}
+
+	// 0..1 Token constraint.
+	if err := st.SetUserToken(ctx, u.ID, "aeg_1234", "hash1", nil, false); err != nil {
+		t.Fatalf("SetUserToken #1: %v", err)
+	}
+	if err := st.SetUserToken(ctx, u.ID, "aeg_5678", "hash2", nil, false); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict on duplicate token, got %v", err)
+	}
+
+	// SSO + sessions + password rotation invalidates sessions.
+	if err := st.SetUserSSO(ctx, u.ID, "argon2hash1"); err != nil {
+		t.Fatalf("SetUserSSO: %v", err)
+	}
+	if _, err := st.CreateSSOSession(ctx, u.ID, "sesshash1", "Mozilla", "1.2.3.4", now.Add(time.Hour)); err != nil {
+		t.Fatalf("CreateSSOSession: %v", err)
+	}
+	if err := st.SetUserSSO(ctx, u.ID, "argon2hash2"); err != nil {
+		t.Fatalf("SetUserSSO rotate: %v", err)
+	}
+	if _, _, err := st.FindUserBySessionHash(ctx, "sesshash1", now); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected session revoked on password rotation, got %v", err)
+	}
+
+	// Planned CA rotation keeps old CA retiring, then finish cascades remaining certs.
+	ca2, _, err := st.RotateCAStart(ctx, "CERT2", "/tmp/ca2.key", "fp2", "02", now, now.Add(2*time.Hour))
+	if err != nil || ca2.Role != CARoleActive {
+		t.Fatalf("RotateCAStart: %v, %+v", err, ca2)
+	}
+	keys, _ := st.ListCAKeys(ctx)
+	if len(keys) != 2 {
+		t.Fatalf("expected 2 CA keys during grace period, got %d", len(keys))
+	}
+	removed, err := st.RotateCAFinish(ctx)
+	if err != nil || len(removed) != 1 {
+		t.Fatalf("RotateCAFinish: %v, removed=%d", err, len(removed))
+	}
+	if _, _, err := st.FindUserByMTLSFingerprint(ctx, "fp-b"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected cert signed by retired CA to be cascaded, got %v", err)
+	}
+
+	if mutations == 0 {
+		t.Fatal("expected mutation callback to have fired")
+	}
+}
+
+func TestMigrateProxySecretsFromAshyColumns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The projects table as it was when only "Ashy" projects had a secret.
+	_, err = db.Exec(`CREATE TABLE projects (
+		id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, domain TEXT NOT NULL UNIQUE,
+		upstream TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, is_system_panel INTEGER NOT NULL DEFAULT 0,
+		auth_mode TEXT NOT NULL, mtls_enabled INTEGER NOT NULL DEFAULT 0, sso_enabled INTEGER NOT NULL DEFAULT 0,
+		token_enabled INTEGER NOT NULL DEFAULT 0, groups_match TEXT NOT NULL DEFAULT 'any',
+		ashy_enabled INTEGER NOT NULL DEFAULT 0, ashy_proxy_secret TEXT NOT NULL DEFAULT '',
+		note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+	INSERT INTO projects(name, domain, upstream, auth_mode, ashy_enabled, ashy_proxy_secret, created_at, updated_at)
+		VALUES ('Ashy', 'a.example.com', '127.0.0.1:1', 'protected', 1, 'kept', 'x', 'x'),
+		       ('Plain', 'b.example.com', '127.0.0.1:2', 'public', 0, '', 'x', 'x');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("open old db: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	a, err := st.GetProjectByDomain(ctx, "a.example.com")
+	if err != nil || a.ProxySecret != "kept" {
+		t.Fatalf("existing secret not kept: %+v %v", a, err)
+	}
+	b, err := st.GetProjectByDomain(ctx, "b.example.com")
+	if err != nil || len(b.ProxySecret) != 64 {
+		t.Fatalf("missing secret not generated: %+v %v", b, err)
+	}
+	// Opening again changes nothing.
+	_ = st.Close()
+	st2, err := Open(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer st2.Close()
+	b2, _ := st2.GetProjectByDomain(ctx, "b.example.com")
+	if b2.ProxySecret != b.ProxySecret {
+		t.Fatal("secret regenerated on reopen")
+	}
+}
+
+func TestAuditRetentionTTLAndMaxSize(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "aegis.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	now := time.Now().UTC()
+	oldTS := now.Add(-100 * 24 * time.Hour).Format(time.RFC3339Nano)
+	newTS := now.Add(-1 * time.Hour).Format(time.RFC3339Nano)
+
+	if _, err := st.db.ExecContext(ctx, `
+		INSERT INTO audit_log(timestamp, actor, action, target_type, target_id, details_json)
+		VALUES (?, 'root', 'old.event', 'test', '1', '{}'),
+		       (?, 'root', 'new.event', 'test', '2', '{}')`, oldTS, newTS); err != nil {
+		t.Fatal(err)
+	}
+
+	deleted, err := st.PruneAudit(ctx, now, 30, 50)
+	if err != nil || deleted != 1 {
+		t.Fatalf("PruneAudit TTL: deleted=%d err=%v", deleted, err)
+	}
+	entries, err := st.ListAudit(ctx, "", 10)
+	if err != nil || len(entries) != 1 || entries[0].Action != "new.event" {
+		t.Fatalf("unexpected remaining audit entries: %+v (%v)", entries, err)
+	}
+	stats, err := st.AuditStats(ctx)
+	if err != nil || stats.Count != 1 || stats.Bytes <= 0 {
+		t.Fatalf("AuditStats: %+v (%v)", stats, err)
+	}
+}
