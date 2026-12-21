@@ -374,6 +374,8 @@ func TestCLISetupAndUserShortcuts(t *testing.T) {
 
 	// --auth shortcuts.
 	mustOK(t, aegis(t, sock, "correct-horse-battery\n", "users", "zz-cli-test", "--auth", "sso"))
+	// --password-file - reads from stdin explicitly.
+	mustOK(t, aegis(t, sock, "second-horse-battery\n", "users", "sso", "set-password", "zz-cli-test", "--password-file", "-"))
 	r = aegis(t, sock, "", "users", "zz-cli-test", "--auth", "token")
 	mustOK(t, r)
 	if !strings.Contains(r.stdout, "Issued an API token") {
@@ -388,9 +390,26 @@ func TestCLISetupAndUserShortcuts(t *testing.T) {
 	}
 	mustFail(t, aegis(t, sock, "", "users", "zz-cli-test", "--auth", "mtls"), "-o is required")
 	out := filepath.Join(t.TempDir(), "b")
-	mustOK(t, aegis(t, sock, "", "users", "zz-cli-test", "--auth", "mtls", "-o", out))
+	r = aegis(t, sock, "", "users", "zz-cli-test", "--auth", "mtls", "-o", out)
+	mustOK(t, r)
+	if !strings.Contains(r.stdout, ".p12 password:") {
+		t.Fatalf("mtls default format should print .p12 password: %q", r.stdout)
+	}
 	if _, err := os.Stat(filepath.Join(out, "zz-cli-test.p12")); err != nil {
 		t.Fatalf("mtls bundle: %v", err)
+	}
+	// --format pem writes only PEM files and must not print a .p12 password line.
+	pemOut := filepath.Join(t.TempDir(), "pem")
+	r = aegis(t, sock, "", "users", "mtls", "rotate", "zz-cli-test", "-o", pemOut, "--format", "pem")
+	mustOK(t, r)
+	if strings.Contains(r.stdout, ".p12 password") {
+		t.Fatalf("--format pem should not print .p12 password: %q", r.stdout)
+	}
+	if _, err := os.Stat(filepath.Join(pemOut, "zz-cli-test.crt")); err != nil {
+		t.Fatalf("pem cert: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(pemOut, "zz-cli-test.p12")); !os.IsNotExist(err) {
+		t.Fatalf("--format pem should not write .p12, stat err=%v", err)
 	}
 	mustFail(t, aegis(t, sock, "", "users", "zz-cli-test", "--auth", "kerberos"), `unknown --auth "kerberos"`)
 	r = aegis(t, sock, "", "users", "zz-cli-test")

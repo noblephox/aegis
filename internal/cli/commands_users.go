@@ -73,7 +73,7 @@ with 'aegis groups new <name>'.
 	userCmd.Flags().BoolVar(&mopts.passwordless, "no-p12-passphrase", false, "mtls: don't password-protect the .p12")
 	userCmd.Flags().IntVar(&topts.expiresDays, "expires-days", 0, "token: days until it expires (0 = never)")
 	userCmd.Flags().StringVar(&topts.custom, "custom", "", "token: use this value instead of a generated one")
-	userCmd.Flags().StringVar(&passFile, "password-file", "", "sso: read the password from this file")
+	userCmd.Flags().StringVar(&passFile, "password-file", "", "sso: read the password from this file (use - for stdin)")
 	addYesFlag(userCmd, &yes)
 
 	userCmd.AddCommand(&cobra.Command{
@@ -532,7 +532,7 @@ func newUserSSOCmd(f *appFlags) *cobra.Command {
 			return runSetPassword(cmd, f, args[0], passFile)
 		},
 	}
-	setCmd.Flags().StringVar(&passFile, "password-file", "", "Read the password from this file")
+	setCmd.Flags().StringVar(&passFile, "password-file", "", "Read the password from this file (use - for stdin)")
 	ssoCmd.AddCommand(setCmd)
 
 	var yes bool

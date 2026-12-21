@@ -393,7 +393,7 @@ func newBackupCmd(f *appFlags) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVarP(&outPath, "output", "o", "", "Backup file to write")
-	cmd.Flags().StringVar(&passFile, "passphrase-file", "", "Read the passphrase from this file")
+	cmd.Flags().StringVar(&passFile, "passphrase-file", "", "Read the passphrase from this file (use - for stdin)")
 	return cmd
 }
 
@@ -430,7 +430,7 @@ func newRestoreCmd(f *appFlags) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&dataDir, "data-dir", envOr("AEGIS_DATA_DIR", daemon.DefaultDataDir), "Data directory to restore into")
-	cmd.Flags().StringVar(&passFile, "passphrase-file", "", "Read the passphrase from this file")
+	cmd.Flags().StringVar(&passFile, "passphrase-file", "", "Read the passphrase from this file (use - for stdin)")
 	return cmd
 }
 

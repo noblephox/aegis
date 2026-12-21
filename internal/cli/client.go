@@ -140,9 +140,12 @@ type secretPrompt struct {
 	confirm bool   // ask twice
 }
 
-// readSecret reads a secret from a file, from piped stdin (first line, no
-// confirmation, for scripts), or from the terminal without echo.
+// readSecret reads a secret from a file (or "-" for stdin), from piped stdin
+// (first line, no confirmation, for scripts), or from the terminal without echo.
 func readSecret(p secretPrompt, filePath string) (string, error) {
+	if filePath == "-" {
+		return readSecretStdin()
+	}
 	if filePath != "" {
 		raw, err := os.ReadFile(filePath)
 		if err != nil {
@@ -155,15 +158,7 @@ func readSecret(p secretPrompt, filePath string) (string, error) {
 		return line, nil
 	}
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		raw, err := io.ReadAll(io.LimitReader(os.Stdin, 4096))
-		if err != nil {
-			return "", err
-		}
-		line := strings.TrimRight(strings.SplitN(string(raw), "\n", 2)[0], "\r")
-		if line == "" {
-			return "", errors.New("no secret on stdin (pipe it in, or run in a terminal)")
-		}
-		return line, nil
+		return readSecretStdin()
 	}
 	fmt.Fprintf(os.Stderr, "%s: ", p.label)
 	b1, err := term.ReadPassword(int(os.Stdin.Fd()))
@@ -187,6 +182,18 @@ func readSecret(p secretPrompt, filePath string) (string, error) {
 		}
 	}
 	return s1, nil
+}
+
+func readSecretStdin() (string, error) {
+	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 4096))
+	if err != nil {
+		return "", err
+	}
+	line := strings.TrimRight(strings.SplitN(string(raw), "\n", 2)[0], "\r")
+	if line == "" {
+		return "", errors.New("no secret on stdin (pipe it in, or run in a terminal)")
+	}
+	return line, nil
 }
 
 func printJSON(v any) error {

@@ -45,7 +45,7 @@ func runMTLS(cmd *cobra.Command, f *appFlags, username string, rotate bool, o mt
 		KeyPEM      string `json:"key_pem,omitempty"`
 		CAPEM       string `json:"ca_pem"`
 		P12Base64   string `json:"p12_base64,omitempty"`
-		P12Password string `json:"p12_password"`
+		P12Password string `json:"p12_password,omitempty"`
 	}
 	if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPost, userPath(username, endpoint), map[string]any{
 		"days": days, "passwordless": passwordless,
@@ -59,10 +59,14 @@ func runMTLS(cmd *cobra.Command, f *appFlags, username string, rotate bool, o mt
 			return fmt.Errorf("certificate issued but saving it failed (%w); run 'aegis users mtls rotate %s -o <dir>' to get a new one", err, username)
 		}
 	}
+	writesP12 := out == nil || out.format != "pem"
 	if f.asJSON {
 		if out != nil {
 			// The key is on disk now; don't also print it.
 			resp.KeyPEM, resp.P12Base64 = "", ""
+			if !writesP12 {
+				resp.P12Password = ""
+			}
 			return printJSON(map[string]any{"certificate": resp, "files": written})
 		}
 		return printJSON(resp)
@@ -75,10 +79,12 @@ func runMTLS(cmd *cobra.Command, f *appFlags, username string, rotate bool, o mt
 	fmt.Printf("  Serial:        %s\n", resp.Serial)
 	fmt.Printf("  Fingerprint:   %s\n", resp.Fingerprint)
 	fmt.Printf("  Expires:       %s\n", fmtDateString(resp.NotAfter))
-	if resp.P12Password != "" {
-		fmt.Printf("  .p12 password: %s\n", resp.P12Password)
-	} else {
-		fmt.Printf("  .p12 password: none\n")
+	if writesP12 {
+		if resp.P12Password != "" {
+			fmt.Printf("  .p12 password: %s\n", resp.P12Password)
+		} else {
+			fmt.Printf("  .p12 password: none\n")
+		}
 	}
 	fmt.Println("  Files:")
 	for _, w := range written {
