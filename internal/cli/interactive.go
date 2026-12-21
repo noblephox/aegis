@@ -106,6 +106,7 @@ func promptMulti(title, description string, choices []choice, current []string, 
 	for _, c := range current {
 		on[c] = true
 	}
+	choices = tickedFirst(choices, on)
 	opts := make([]huh.Option[string], len(choices))
 	for i, c := range choices {
 		opts[i] = huh.NewOption(c.label, c.value).Selected(on[c.value])
@@ -130,6 +131,23 @@ func promptMulti(title, description string, choices []choice, current []string, 
 	}
 	answered(title, listOr(v, "none"))
 	return v, nil
+}
+
+// tickedFirst moves the ticked choices to the top. huh opens a list scrolled
+// to its first ticked option and hides the ones above it, so a method that is
+// off would look as if it didn't exist.
+func tickedFirst(choices []choice, on map[string]bool) []choice {
+	out := slices.Clone(choices)
+	slices.SortStableFunc(out, func(a, b choice) int {
+		switch {
+		case on[a.value] == on[b.value]:
+			return 0
+		case on[a.value]:
+			return -1
+		}
+		return 1
+	})
+	return out
 }
 
 // ---------- data ----------

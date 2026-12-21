@@ -143,7 +143,7 @@ func runSetPassword(cmd *cobra.Command, f *appFlags, username, passFile string) 
 		return err
 	}
 	pass, err := readSecret(secretPrompt{
-		label:   "New SSO password for " + username,
+		label:   "New SSO password for " + username + " (8 characters or more)",
 		noun:    "passwords",
 		confirm: true,
 	}, passFile)

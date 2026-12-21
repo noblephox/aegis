@@ -492,3 +492,14 @@ func TestFindProjectAmbiguousLabel(t *testing.T) {
 		t.Fatalf("name lookup: %q", d)
 	}
 }
+
+func TestTickedFirst(t *testing.T) {
+	in := []choice{{"SSO", "sso"}, {"mTLS", "mtls"}, {"Token", "token"}}
+	got := tickedFirst(in, map[string]bool{"mtls": true})
+	if got[0].value != "mtls" || got[1].value != "sso" || got[2].value != "token" {
+		t.Fatalf("order: %v", got)
+	}
+	if in[0].value != "sso" {
+		t.Fatal("input reordered")
+	}
+}
