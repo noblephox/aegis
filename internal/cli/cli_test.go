@@ -421,3 +421,74 @@ func TestCLISetupAndUserShortcuts(t *testing.T) {
 	mustOK(t, aegis(t, sock, "", "webpanel", "remove", "--yes"))
 	mustOK(t, aegis(t, sock, "", "sso", "remove", "--yes"))
 }
+
+func TestCLIProjectNamesAndChanges(t *testing.T) {
+	sock := startDaemon(t)
+	mustOK(t, aegis(t, sock, "", "groups", "new", "ops"))
+
+	// What `projects add` needs is named when it can't be asked for.
+	mustFail(t, aegis(t, sock, "", "projects", "add"), "missing <name>")
+	mustFail(t, aegis(t, sock, "", "projects", "add", "x"), "--host is required")
+	r := aegis(t, sock, "", "projects", "add", "My Grafana", "--host", "grafana.example.com", "--upstream", "127.0.0.1:3000", "--auth", "mtls", "--groups", "ops")
+	mustOK(t, r)
+	if !strings.Contains(r.stderr, "nobody in ops has a credential") {
+		t.Fatalf("no warning about a project nobody can open: %q", r.stderr)
+	}
+
+	// Domain, name in any case and first label all find it.
+	for _, name := range []string{"grafana.example.com", "my grafana", "grafana"} {
+		mustOK(t, aegis(t, sock, "", "projects", "show", name))
+	}
+	mustOK(t, aegis(t, sock, "", "projects", "grafana"))
+	mustFail(t, aegis(t, sock, "", "projects", "edit", "nope", "--auth", "sso"), "project nope not found (projects: grafana.example.com)")
+	mustFail(t, aegis(t, sock, "", "projects", "edit", "grafana", "--auth"), "--auth needs a value: public, or any of mtls,sso,token")
+
+	// An edit says what changed, or that there was nothing to change.
+	mustFail(t, aegis(t, sock, "", "projects", "edit", "grafana", "--auth", "mtls,sso"), "aegis init sso")
+	mustOK(t, aegis(t, sock, "", "init", "sso", "--env", filepath.Join(t.TempDir(), "sso.env")))
+	r = aegis(t, sock, "", "projects", "edit", "grafana", "--auth", "mtls,sso")
+	mustOK(t, r)
+	if !strings.Contains(r.stdout, "mtls -> mtls+sso") {
+		t.Fatalf("edit output: %q / %q", r.stdout, r.stderr)
+	}
+	r = aegis(t, sock, "", "projects", "edit", "grafana", "--auth", "mtls,sso")
+	mustOK(t, r)
+	if !strings.HasPrefix(r.stdout, "No change:") {
+		t.Fatalf("repeated edit: %q", r.stdout)
+	}
+}
+
+func TestCLISetupKeepsLaterEdits(t *testing.T) {
+	sock := startDaemon(t)
+	env := filepath.Join(t.TempDir(), "x.env")
+
+	mustOK(t, aegis(t, sock, "", "init", "webpanel", "--subdomain", "panel", "--port", "3300", "--group", "ops", "--env", env))
+	mustOK(t, aegis(t, sock, "", "init", "sso", "--subdomain", "login", "--ttl", "24h", "--env", env))
+	mustOK(t, aegis(t, sock, "", "projects", "edit", "panel", "--auth", "mtls,sso"))
+	mustOK(t, aegis(t, sock, "", "init", "webpanel", "--env", env))
+	r := aegis(t, sock, "", "projects", "show", "panel")
+	mustOK(t, r)
+	for _, want := range []string{"mtls+sso", "127.0.0.1:3300", "ops"} {
+		if !strings.Contains(r.stdout, want) {
+			t.Fatalf("init webpanel again lost %q: %s", want, r.stdout)
+		}
+	}
+	r = aegis(t, sock, "", "init", "sso", "--env", env)
+	mustOK(t, r)
+	if !strings.Contains(r.stdout, "https://login.example.com") || strings.Contains(r.stdout, "7 days") {
+		t.Fatalf("init sso again lost its settings: %s", r.stdout)
+	}
+}
+
+func TestFindProjectAmbiguousLabel(t *testing.T) {
+	projects := []projectItemResp{
+		{Project: store.Project{Name: "one", Domain: "app.example.com"}},
+		{Project: store.Project{Name: "two", Domain: "app.example.org"}},
+	}
+	if d, ok := findProject(projects, "app"); ok {
+		t.Fatalf("ambiguous label picked %s", d)
+	}
+	if d, _ := findProject(projects, "TWO"); d != "app.example.org" {
+		t.Fatalf("name lookup: %q", d)
+	}
+}

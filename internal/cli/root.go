@@ -47,12 +47,31 @@ Set up, in this order; the last two are optional and independent:
   aegis init webpanel   a web panel offering everything the CLI does
   aegis init sso        a login portal for projects using --auth sso
 
-Run commands with sudo; they talk to the aegis daemon over
-/run/aegis/aegis.sock.`,
-		Example: `  sudo aegis init
+Run it with sudo. In a terminal, 'sudo aegis' opens a menu, and any command
+that is missing a name or a value asks for it.`,
+		Example: `  sudo aegis                                  # menu
+  sudo aegis init
   sudo aegis users new
   sudo aegis users alice --auth sso
   sudo aegis projects add grafana --host grafana.example.com --upstream 127.0.0.1:3000 --auth sso`,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				return groupRunE(cmd, args)
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if canMenu(flags) {
+				err := mainMenu(cmd, flags)
+				if err == nil {
+					return nil
+				}
+				_ = cmd.Help()
+				fmt.Fprintf(os.Stderr, "\nNo menu: %s\n", errorText(err))
+				return nil
+			}
+			return cmd.Help()
+		},
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Version:       version,
@@ -74,6 +93,16 @@ Run commands with sudo; they talk to the aegis daemon over
 		newBackupCmd(flags),
 		newRestoreCmd(flags),
 	)
+	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		if strings.Contains(err.Error(), "needs an argument: --auth") {
+			valid := "public, or any of mtls,sso,token"
+			if cmd.Name() == "users" {
+				valid = "sso, token or mtls"
+			}
+			return fmt.Errorf("--auth needs a value: %s; or leave it out and choose from a list", valid)
+		}
+		return err
+	})
 	finalizeTree(root, flags)
 	return root, flags
 }

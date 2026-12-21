@@ -32,6 +32,9 @@ any protected project; aegis init webpanel creates the sudo group (or your
   aegis groups delete ops`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
+				if canMenu(f) {
+					return groupsMenu(cmd, f)
+				}
 				return cmd.Help()
 			}
 			name := args[0]
@@ -74,7 +77,6 @@ any protected project; aegis init webpanel creates the sudo group (or your
 	grpCmd.AddCommand(&cobra.Command{
 		Use:   "show <name>",
 		Short: "Show a group's members and projects (same as: aegis groups <name>)",
-		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return showGroup(cmd, f, args[0])
 		},
@@ -123,10 +125,15 @@ any protected project; aegis init webpanel creates the sudo group (or your
 		Use:     "edit <name>",
 		Aliases: []string{"update"},
 		Short:   "Update a group's description",
-		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !cmd.Flags().Changed("description") {
-				return fmt.Errorf("nothing to change: pass --description")
+				if !canPrompt(f) {
+					return fmt.Errorf("nothing to change: pass --description")
+				}
+				var err error
+				if editDesc, err = promptText("Description", "", "", false); err != nil {
+					return err
+				}
 			}
 			var resp struct {
 				Group store.Group `json:"group"`
@@ -151,7 +158,6 @@ any protected project; aegis init webpanel creates the sudo group (or your
 		Use:     "delete <name>",
 		Aliases: []string{"rm", "remove"},
 		Short:   "Delete a group (rejected while assigned to users or projects unless --force)",
-		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
 			prompt := fmt.Sprintf("Delete group %s?", name)

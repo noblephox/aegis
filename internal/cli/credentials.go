@@ -3,7 +3,6 @@ package cli
 import (
 	"fmt"
 	"net/http"
-	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -26,6 +25,12 @@ func runMTLS(cmd *cobra.Command, f *appFlags, username string, rotate bool, o mt
 	endpoint := "mtls"
 	if rotate {
 		endpoint = "mtls/rotate"
+	}
+	if outPath == "" && canPrompt(f) {
+		var err error
+		if outPath, err = promptText("Save the certificate bundle to", "The private key is shown only once.", "./"+username, true); err != nil {
+			return err
+		}
 	}
 	if outPath == "" && !f.asJSON {
 		return fmt.Errorf("-o is required: the private key is shown only once (e.g. -o ./%s, or --json to print the bundle)", username)
@@ -195,24 +200,10 @@ func setUpCredential(cmd *cobra.Command, f *appFlags, username, kind string, yes
 		if err != nil {
 			return err
 		}
-		if mo.outPath == "" && !f.asJSON && stdinIsTerminal() {
-			if mo.outPath, err = ask(cmd, "Save the certificate bundle to", "./"+username, "-o"); err != nil {
-				return err
-			}
-		}
 		if mo.format == "" {
 			mo.format = "all"
 		}
 		return runMTLS(cmd, f, username, rotate, mo)
 	}
 	return fmt.Errorf("unknown --auth %q (valid: sso, token, mtls)", kind)
-}
-
-// askOptional asks for a value that may be left empty.
-func askOptional(label string) (string, error) {
-	if !stdinIsTerminal() {
-		return "", nil
-	}
-	fmt.Fprintf(os.Stderr, "%s: ", label)
-	return readLine()
 }

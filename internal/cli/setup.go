@@ -236,6 +236,35 @@ func writeEnvOrPrint(path string, lines []string, keys []string, service string)
 	return nil
 }
 
+// currentPanel returns the panel's address and group, or the defaults when it
+// has not been set up.
+func currentPanel(cmd *cobra.Command, f *appFlags) (sub string, port int, group string, err error) {
+	sub, port, group = "aegis", 3100, store.ReservedSudoGroup
+	s, err := fetchStatus(cmd, f)
+	if err != nil || s.PanelDomain == "" {
+		return sub, port, group, err
+	}
+	sub = s.PanelDomain
+	projects, err := fetchProjects(cmd, f)
+	if err != nil {
+		return sub, port, group, err
+	}
+	for _, p := range projects {
+		if p.Domain != s.PanelDomain {
+			continue
+		}
+		if _, raw, ok := strings.Cut(p.Upstream, ":"); ok {
+			if n, err := strconv.Atoi(raw); err == nil {
+				port = n
+			}
+		}
+		if len(p.Groups) > 0 {
+			group = p.Groups[0]
+		}
+	}
+	return sub, port, group, nil
+}
+
 func newInitWebpanelCmd(f *appFlags) *cobra.Command {
 	var sub, group, envPath string
 	var port int
@@ -255,23 +284,29 @@ the subdomain, port, or group.`,
 			if err != nil {
 				return err
 			}
-			if sub, err = askIfUnset(cmd, "subdomain", sub, "Panel subdomain", "aegis"); err != nil {
+			// Running it again starts from the current address.
+			defSub, defPort, defGroup, err := currentPanel(cmd, f)
+			if err != nil {
 				return err
 			}
-			if port, err = askIntIfUnset(cmd, "port", port, "Panel port on 127.0.0.1", 3100); err != nil {
+			if sub, err = askIfUnset(cmd, "subdomain", sub, "Panel subdomain", defSub); err != nil {
 				return err
 			}
-			if group, err = askIfUnset(cmd, "group", group, "Group allowed to use the panel", store.ReservedSudoGroup); err != nil {
+			if port, err = askIntIfUnset(cmd, "port", port, "Panel port on 127.0.0.1", defPort); err != nil {
+				return err
+			}
+			if group, err = askIfUnset(cmd, "group", group, "Group allowed to use the panel", defGroup); err != nil {
 				return err
 			}
 			var resp struct {
-				Host         string `json:"host"`
-				Port         int    `json:"port"`
-				Group        string `json:"group"`
-				BackendURL   string `json:"backend_url"`
-				BackendToken string `json:"backend_token"`
-				ProxySecret  string `json:"proxy_secret"`
-				AuthMode     string `json:"auth_mode"`
+				Project      store.Project `json:"project"`
+				Host         string        `json:"host"`
+				Port         int           `json:"port"`
+				Group        string        `json:"group"`
+				BackendURL   string        `json:"backend_url"`
+				BackendToken string        `json:"backend_token"`
+				ProxySecret  string        `json:"proxy_secret"`
+				AuthMode     string        `json:"auth_mode"`
 			}
 			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPost, "/api/v1/frontend", map[string]any{
 				"host": hostFor(sub, domain), "port": port, "group": group,
@@ -296,7 +331,7 @@ the subdomain, port, or group.`,
 			}
 			fmt.Printf("Web panel at https://%s\n", resp.Host)
 			fmt.Printf("  Upstream:     127.0.0.1:%d\n", resp.Port)
-			fmt.Printf("  Access:       client certificate + group %s\n", resp.Group)
+			fmt.Printf("  Access:       %s + group %s\n", describeAuth(resp.Project), resp.Group)
 			if err := writeEnvOrPrint(target, lines, panelEnvKeys, "panel"); err != nil {
 				return err
 			}
@@ -330,10 +365,22 @@ subdomain, port or session lifetime.`,
 			if err != nil {
 				return err
 			}
-			if sub, err = askIfUnset(cmd, "subdomain", sub, "Portal subdomain", "auth"); err != nil {
+			// Running it again starts from the current settings.
+			var cur store.SSOConfig
+			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodGet, "/api/v1/sso", nil, &cur); err != nil {
 				return err
 			}
-			if port, err = askIntIfUnset(cmd, "port", port, "Portal port on 127.0.0.1", store.DefaultSSOPortalPort); err != nil {
+			defSub, defPort := "auth", store.DefaultSSOPortalPort
+			if cur.Enabled {
+				defSub, defPort = cur.Host, cur.PortalPort
+				if !cmd.Flags().Changed("ttl") {
+					ttl = time.Duration(cur.SessionTTLSec) * time.Second
+				}
+			}
+			if sub, err = askIfUnset(cmd, "subdomain", sub, "Portal subdomain", defSub); err != nil {
+				return err
+			}
+			if port, err = askIntIfUnset(cmd, "port", port, "Portal port on 127.0.0.1", defPort); err != nil {
 				return err
 			}
 			var resp struct {

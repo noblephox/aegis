@@ -23,12 +23,34 @@ type projectItemResp struct {
 
 func newProjectsCmd(f *appFlags) *cobra.Command {
 	projCmd := &cobra.Command{
-		Use:     "projects",
+		Use:     "projects <name-or-domain>",
 		Aliases: []string{"project"},
 		Short:   "Manage the sites Caddy serves and who can reach them",
 		Long: `A project is one site (domain) that Caddy proxies to a local upstream.
 Its access policy is public, or any of mtls, sso and token; protected projects
-only allow users belonging to the project's configured group(s).`,
+only allow users belonging to the project's configured group(s).
+
+In a terminal, 'aegis projects' and 'aegis projects grafana' open a menu.
+Projects go by domain, name or first label (grafana for grafana.example.com).`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				if canMenu(f) {
+					return projectsMenu(cmd, f)
+				}
+				return cmd.Help()
+			}
+			if len(cmd.SuggestionsFor(args[0])) > 0 {
+				return groupRunE(cmd, args)
+			}
+			domain, err := resolveProject(cmd, f, args[0])
+			if err != nil {
+				return err
+			}
+			if canMenu(f) {
+				return projectMenu(cmd, f, domain)
+			}
+			return showProject(cmd, f, domain)
+		},
 	}
 
 	projCmd.AddCommand(&cobra.Command{
@@ -71,40 +93,7 @@ only allow users belonging to the project's configured group(s).`,
 		Use:   "show <name-or-domain>",
 		Short: "Show a project's settings and its generated Caddyfile",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			var resp struct {
-				Project projectItemResp `json:"project"`
-			}
-			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodGet, "/api/v1/projects/"+url.PathEscape(args[0]), nil, &resp); err != nil {
-				return err
-			}
-			if f.asJSON {
-				return printJSON(resp)
-			}
-			p := resp.Project
-			fmt.Printf("Project %s (https://%s)\n", p.Name, p.Domain)
-			fmt.Printf("  Status:       %s\n", enabledWord(p.Enabled))
-			fmt.Printf("  Upstream:     %s\n", p.Upstream)
-			fmt.Printf("  Auth:         %s\n", describeAuth(p.Project))
-			if p.AuthMode != store.AuthModePublic {
-				need := "any"
-				if p.GroupsMatch == "all" {
-					need = "all"
-				}
-				if len(p.Groups) == 0 {
-					fmt.Printf("  Groups:       none (no access)\n")
-				} else {
-					fmt.Printf("  Groups:       %s (users need %s of them)\n", strings.Join(p.Groups, ", "), need)
-				}
-			}
-			if len(p.PublicPaths) > 0 {
-				fmt.Printf("  Public paths: %s\n", strings.Join(p.PublicPaths, ", "))
-			}
-			fmt.Printf("  App env:      sudo aegis projects env %s\n", p.Domain)
-			if p.Note != "" {
-				fmt.Printf("  Note:         %s\n", p.Note)
-			}
-			fmt.Printf("\nGenerated Caddyfile:\n%s", p.CaddyfilePreview)
-			return nil
+			return showProject(cmd, f, args[0])
 		},
 	})
 
@@ -137,12 +126,18 @@ Ashy apps; other apps can ignore it.`,
 	var addHost, addUpstream, addAuth, addNote string
 	var addGroups, addPubPaths []string
 	addCmd := &cobra.Command{
-		Use:   "add <name>",
-		Short: "Add a project and reload Caddy",
+		Use:     "add [name]",
+		Aliases: []string{"new"},
+		Short:   "Add a project and reload Caddy (asks for what is not given)",
+		Args:    cobra.MaximumNArgs(1),
 		Example: `  sudo aegis projects add grafana --host grafana.example.com --upstream 127.0.0.1:3000 --auth sso --groups ops
   sudo aegis projects add status --host status.example.com --upstream 127.0.0.1:5000 --auth public
   sudo aegis projects add console --host ops.example.com --upstream 127.0.0.1:3200 --auth mtls,sso`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			name, err := completeNewProject(cmd, f, args, &addHost, &addUpstream, &addAuth, &addGroups)
+			if err != nil {
+				return err
+			}
 			authMode, mtls, ssoOn, tok, err := parseAuthSpec(addAuth)
 			if err != nil {
 				return err
@@ -151,7 +146,7 @@ Ashy apps; other apps can ignore it.`,
 				Project projectItemResp `json:"project"`
 			}
 			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPost, "/api/v1/projects", map[string]any{
-				"name":          args[0],
+				"name":          name,
 				"domain":        addHost,
 				"upstream":      addUpstream,
 				"auth_mode":     authMode,
@@ -177,6 +172,7 @@ Ashy apps; other apps can ignore it.`,
 				fmt.Println("\nAdd these lines to the app's .env:")
 				fmt.Println(strings.Join(p.Env, "\n"))
 			}
+			warnUnreachable(cmd, f, p.Project)
 			return nil
 		},
 	}
@@ -186,8 +182,6 @@ Ashy apps; other apps can ignore it.`,
 	addCmd.Flags().StringSliceVarP(&addGroups, "groups", "g", nil, "Comma-separated groups allowed in (empty denies everyone on protected projects)")
 	addCmd.Flags().StringSliceVar(&addPubPaths, "public-path", nil, "Path pattern that skips auth (e.g. /webhook/*); repeatable")
 	addCmd.Flags().StringVar(&addNote, "note", "", "Free-text note")
-	_ = addCmd.MarkFlagRequired("host")
-	_ = addCmd.MarkFlagRequired("upstream")
 	projCmd.AddCommand(addCmd)
 
 	// edit
@@ -197,9 +191,11 @@ Ashy apps; other apps can ignore it.`,
 		Use:   "edit <name-or-domain>",
 		Short: "Change a project and reload Caddy",
 		Example: `  sudo aegis projects edit grafana.example.com --auth mtls,sso --groups ops,dev
-  sudo aegis projects edit grafana.example.com --upstream 127.0.0.1:3001`,
+  sudo aegis projects edit grafana --upstream 127.0.0.1:3001
+  sudo aegis projects edit grafana            # choose what to change`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if cmd.Flags().NFlag() == countGlobalFlags(cmd) {
+			ask := cmd.Flags().NFlag() == countGlobalFlags(cmd)
+			if ask && !canPrompt(f) {
 				return fmt.Errorf("nothing to change: pass at least one of --name, --host, --upstream, --auth, --groups, --public-path, --note")
 			}
 			c := NewClient(f.socket)
@@ -210,6 +206,11 @@ Ashy apps; other apps can ignore it.`,
 				return err
 			}
 			p := cur.Project
+			if ask {
+				if err := askProjectChange(cmd, f, p.Project); err != nil {
+					return err
+				}
+			}
 			payload := map[string]any{
 				"name":          p.Name,
 				"domain":        p.Domain,
@@ -262,7 +263,8 @@ Ashy apps; other apps can ignore it.`,
 			if f.asJSON {
 				return printJSON(updated)
 			}
-			fmt.Printf("Updated project %s (%s)\n", updated.Project.Name, updated.Project.Domain)
+			printProjectChange(p.Project, updated.Project.Project)
+			warnUnreachable(cmd, f, updated.Project.Project)
 			return nil
 		},
 	}
@@ -339,6 +341,118 @@ Ashy apps; other apps can ignore it.`,
 	projCmd.AddCommand(removeCmd)
 
 	return projCmd
+}
+
+func showProject(cmd *cobra.Command, f *appFlags, name string) error {
+	var resp struct {
+		Project projectItemResp `json:"project"`
+	}
+	if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodGet, "/api/v1/projects/"+url.PathEscape(name), nil, &resp); err != nil {
+		return err
+	}
+	if f.asJSON {
+		return printJSON(resp)
+	}
+	p := resp.Project
+	fmt.Printf("Project %s (https://%s)\n", p.Name, p.Domain)
+	fmt.Printf("  Status:       %s\n", enabledWord(p.Enabled))
+	fmt.Printf("  Upstream:     %s\n", p.Upstream)
+	fmt.Printf("  Auth:         %s\n", describeAuth(p.Project))
+	if p.AuthMode != store.AuthModePublic {
+		need := "any"
+		if p.GroupsMatch == "all" {
+			need = "all"
+		}
+		if len(p.Groups) == 0 {
+			fmt.Printf("  Groups:       none (no access)\n")
+		} else {
+			fmt.Printf("  Groups:       %s (users need %s of them)\n", strings.Join(p.Groups, ", "), need)
+		}
+	}
+	if len(p.PublicPaths) > 0 {
+		fmt.Printf("  Public paths: %s\n", strings.Join(p.PublicPaths, ", "))
+	}
+	fmt.Printf("  App env:      sudo aegis projects env %s\n", p.Domain)
+	if p.Note != "" {
+		fmt.Printf("  Note:         %s\n", p.Note)
+	}
+	fmt.Printf("\nGenerated Caddyfile:\n%s", p.CaddyfilePreview)
+	return nil
+}
+
+// completeNewProject fills in what `aegis projects add` was not given: asked
+// for in a terminal, reported as missing otherwise.
+func completeNewProject(cmd *cobra.Command, f *appFlags, args []string, host, upstream, authSpec *string, groups *[]string) (string, error) {
+	name := ""
+	if len(args) == 1 {
+		name = args[0]
+	}
+	if !canPrompt(f) {
+		if name == "" {
+			return "", fmt.Errorf("missing <name>; see '%s --help'", cmd.CommandPath())
+		}
+		for _, r := range []struct{ flag, val string }{{"host", *host}, {"upstream", *upstream}} {
+			if r.val == "" {
+				return "", fmt.Errorf("--%s is required; see '%s --help'", r.flag, cmd.CommandPath())
+			}
+		}
+		return name, nil
+	}
+	var err error
+	if name == "" {
+		if name, err = promptText("Project name", "For example grafana.", "", true); err != nil {
+			return "", err
+		}
+	}
+	// With the address given on the command line, only what is missing is asked.
+	full := *host == "" || *upstream == ""
+	if *host == "" {
+		def := ""
+		if s, err := fetchStatus(cmd, f); err == nil && s.Domain != "" {
+			def = strings.ToLower(strings.ReplaceAll(name, " ", "-")) + "." + s.Domain
+		}
+		if *host, err = promptText("Domain", "", def, true); err != nil {
+			return "", err
+		}
+	}
+	if *upstream == "" {
+		if *upstream, err = promptText("Upstream", "Local address the app listens on.", "127.0.0.1:3000", true); err != nil {
+			return "", err
+		}
+	}
+	if full && !cmd.Flags().Changed("auth") {
+		if *authSpec, err = askAuth(cmd, f, []string{"sso"}, false); err != nil {
+			return "", err
+		}
+	}
+	if full && !cmd.Flags().Changed("groups") && *authSpec != "public" {
+		if *groups, err = askGroups(cmd, f, "Groups allowed in", "With none, nobody gets in.", nil); err != nil {
+			return "", err
+		}
+	}
+	return name, nil
+}
+
+// printProjectChange says what an edit changed, or that it changed nothing.
+func printProjectChange(before, after store.Project) {
+	var changes []string
+	add := func(what, from, to string) {
+		if from != to {
+			changes = append(changes, fmt.Sprintf("  %-13s %s -> %s", what+":", from, to))
+		}
+	}
+	add("Name", before.Name, after.Name)
+	add("Domain", before.Domain, after.Domain)
+	add("Upstream", before.Upstream, after.Upstream)
+	add("Auth", describeAuth(before), describeAuth(after))
+	add("Groups", describeGroups(before), describeGroups(after))
+	add("Public paths", listOr(before.PublicPaths, "none"), listOr(after.PublicPaths, "none"))
+	add("Note", orDash(before.Note), orDash(after.Note))
+	if len(changes) == 0 {
+		fmt.Printf("No change: %s already had these settings (auth: %s, groups: %s)\n", after.Domain, describeAuth(after), describeGroups(after))
+		return
+	}
+	fmt.Printf("Updated project %s (%s)\n%s\n", after.Name, after.Domain, strings.Join(changes, "\n"))
 }
 
 func parseAuthSpec(raw string) (authMode string, mtls, ssoOn, tok bool, err error) {

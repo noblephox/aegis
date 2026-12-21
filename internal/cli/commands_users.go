@@ -41,20 +41,35 @@ certificate (mtls), an API token (token) and an SSO password (sso).
 Users with no groups cannot access any protected project. Create groups first
 with 'aegis groups new <name>'.
 
+In a terminal, 'aegis users' and 'aegis users alice' open a menu.
+
   aegis users new                      add a user (asks for name and groups)
-  aegis users alice                    show alice
+  aegis users alice                    show alice and what can be changed
   aegis users alice --auth sso         set alice's SSO password
   aegis users alice --auth token       issue alice an API token
   aegis users alice --auth mtls -o .   issue alice a client certificate`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
+				if authKind != "" && canPrompt(f) {
+					name, err := pickUser(cmd, f, "Which user?")
+					if err != nil {
+						return err
+					}
+					return setUpCredential(cmd, f, name, authKind, yes, mopts, topts, passFile)
+				}
 				if authKind != "" || cmd.Flags().NFlag() > countGlobalFlags(cmd) {
 					return fmt.Errorf("missing <username>; see '%s --help'", cmd.CommandPath())
+				}
+				if canMenu(f) {
+					return usersMenu(cmd, f)
 				}
 				return cmd.Help()
 			}
 			username := args[0]
 			if authKind == "" {
+				if canMenu(f) && len(cmd.SuggestionsFor(username)) == 0 {
+					return userMenu(cmd, f, username)
+				}
 				err := showUser(cmd, f, username)
 				if err != nil && strings.Contains(err.Error(), "not found") {
 					if s := cmd.SuggestionsFor(username); len(s) > 0 {
@@ -104,7 +119,7 @@ with 'aegis groups new <name>'.
 
 	userCmd.AddCommand(&cobra.Command{
 		Use:   "show <username>",
-		Short: "Show a user's groups, credentials and SSO sessions (same as: aegis users <username>)",
+		Short: "Show a user's groups, credentials and SSO sessions without opening a menu",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return showUser(cmd, f, args[0])
 		},
@@ -130,12 +145,11 @@ with 'aegis groups new <name>'.
 				}
 			}
 			groups := splitCSV(addGroups)
-			if !cmd.Flags().Changed("groups") && stdinIsTerminal() && !f.asJSON {
-				raw, err := askOptional("Groups, comma-separated (sudo = full access; Enter for none)")
-				if err != nil {
+			if !cmd.Flags().Changed("groups") && canPrompt(f) {
+				var err error
+				if groups, err = askGroups(cmd, f, "Groups", "They decide which projects "+username+" can open.", nil); err != nil {
 					return err
 				}
-				groups = splitCSV([]string{raw})
 			}
 			var resp struct {
 				User store.User `json:"user"`
@@ -149,10 +163,15 @@ with 'aegis groups new <name>'.
 				return printJSON(resp)
 			}
 			fmt.Printf("Created user %s (groups: %s)\n", resp.User.Username, listOr(resp.User.Groups, "none"))
-			if stdinIsTerminal() {
-				kind, err := askOptional("Give them a credential now? sso, token or mtls (Enter to skip)")
+			if canPrompt(f) {
+				kind, err := promptChoice("How will "+resp.User.Username+" sign in?", "", []choice{
+					{"SSO password: login page, any browser", "sso"},
+					{"Client certificate: installed on their device", "mtls"},
+					{"API token: scripts", "token"},
+					{"Decide later", ""},
+				})
 				if err != nil || kind == "" {
-					fmt.Printf("Later: sudo aegis users %s --auth sso|token|mtls\n", resp.User.Username)
+					fmt.Printf("Later: sudo aegis users %s\n", resp.User.Username)
 					return nil
 				}
 				return setUpCredential(cmd, f, resp.User.Username, kind, false, mtlsOpts{format: "all", days: ca.DefaultClientDays}, tokenOpts{}, "")
@@ -180,7 +199,24 @@ with 'aegis groups new <name>'.
 				payload["note"] = editNote
 			}
 			if len(payload) == 0 {
-				return fmt.Errorf("nothing to change: pass --groups or --note")
+				if !canPrompt(f) {
+					return fmt.Errorf("nothing to change: pass --groups or --note")
+				}
+				var cur struct {
+					User store.User `json:"user"`
+				}
+				if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodGet, userPath(args[0]), nil, &cur); err != nil {
+					return err
+				}
+				groups, err := askGroups(cmd, f, "Groups", "They decide which projects "+args[0]+" can open.", cur.User.Groups)
+				if err != nil {
+					return err
+				}
+				note, err := promptText("Note", "", cur.User.Note, false)
+				if err != nil {
+					return err
+				}
+				payload["groups"], payload["note"] = append([]string{}, groups...), note
 			}
 			var resp struct {
 				User store.User `json:"user"`

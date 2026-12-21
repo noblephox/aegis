@@ -1,18 +1,17 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/huh"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
@@ -34,7 +33,8 @@ var argNamePattern = regexp.MustCompile(`<([^>]+)>`)
 //   - A group command (`aegis user`) prints its help when run bare and fails
 //     on an unknown subcommand (`aegis projects lst`) instead of exiting 0.
 //   - A leaf command without explicit Args takes exactly the `<name>`
-//     arguments its Use line declares, and says which one is missing.
+//     arguments its Use line declares, and says which one is missing. In a
+//     terminal it shows a list to pick from instead (askMissingArg).
 //   - --socket and --json are added to the commands that use them only.
 func finalizeTree(cmd *cobra.Command, f *appFlags) {
 	runnable := cmd.Run != nil || cmd.RunE != nil
@@ -60,6 +60,7 @@ func finalizeTree(cmd *cobra.Command, f *appFlags) {
 		}
 	} else if cmd.Args == nil {
 		cmd.Args = argsFromUse(cmd)
+		askMissingArg(cmd, f)
 	}
 	if cmd.Annotations[annoNoDaemon] == "" && cmd.Flags().Lookup("socket") == nil {
 		cmd.Flags().StringVar(&f.socket, "socket", envOr("AEGIS_SOCKET", defaultSocket()), "Aegis daemon socket")
@@ -73,23 +74,7 @@ func finalizeTree(cmd *cobra.Command, f *appFlags) {
 
 func stdinIsTerminal() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
 
-var stdinReader *bufio.Reader
-
-func readLine() (string, error) {
-	if stdinReader == nil {
-		stdinReader = bufio.NewReader(os.Stdin)
-	}
-	line, err := stdinReader.ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return "", err
-	}
-	if errors.Is(err, io.EOF) && line == "" {
-		return "", errors.New("no input")
-	}
-	return strings.TrimSpace(line), nil
-}
-
-// ask prompts for a value in a terminal ("Label [default]: "). Without a
+// ask prompts for a value in a terminal, with the default filled in. Without a
 // terminal it can't ask: it returns the default, or an error naming the
 // flag to pass when there is none.
 func ask(_ *cobra.Command, label, def, flag string) (string, error) {
@@ -99,23 +84,7 @@ func ask(_ *cobra.Command, label, def, flag string) (string, error) {
 		}
 		return "", fmt.Errorf("%s is required (pass %s)", strings.ToLower(label[:1])+label[1:], flag)
 	}
-	for {
-		if def != "" {
-			fmt.Fprintf(os.Stderr, "%s [%s]: ", label, def)
-		} else {
-			fmt.Fprintf(os.Stderr, "%s: ", label)
-		}
-		v, err := readLine()
-		if err != nil {
-			return "", err
-		}
-		if v == "" {
-			v = def
-		}
-		if v != "" {
-			return v, nil
-		}
-	}
+	return promptText(label, "", def, true)
 }
 
 // askIfUnset returns the flag's value when it was given, else asks.
@@ -181,6 +150,44 @@ func argsFromUse(cmd *cobra.Command) cobra.PositionalArgs {
 	}
 }
 
+// askMissingArg lets a command that names an existing user, project or group
+// (`aegis projects edit`) be run without it in a terminal: it shows the list.
+// It also accepts a project's short name wherever one is expected.
+func askMissingArg(cmd *cobra.Command, f *appFlags) {
+	names := argNamePattern.FindAllStringSubmatch(cmd.Use, -1)
+	if len(names) != 1 || cmd.RunE == nil {
+		return
+	}
+	placeholder := names[0][1]
+	pick := pickerFor(cmd, placeholder)
+	if pick == nil {
+		return
+	}
+	check, run := cmd.Args, cmd.RunE
+	cmd.Args = func(c *cobra.Command, args []string) error {
+		if len(args) == 0 && canPrompt(f) {
+			return nil
+		}
+		return check(c, args)
+	}
+	cmd.RunE = func(c *cobra.Command, args []string) error {
+		if len(args) == 0 {
+			name, err := pick(c, f, capitalize(c.Name())+" which "+c.Parent().Name()[:len(c.Parent().Name())-1]+"?")
+			if err != nil {
+				return err
+			}
+			args = []string{name}
+		} else if placeholder == "name-or-domain" {
+			domain, err := resolveProject(c, f, args[0])
+			if err != nil {
+				return err
+			}
+			args = []string{domain}
+		}
+		return run(c, args)
+	}
+}
+
 // confirm asks before a destructive or hard-to-undo action. --yes skips the
 // question; without a terminal to ask on, the command refuses instead of
 // guessing.
@@ -191,16 +198,14 @@ func confirm(yes bool, question string) error {
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
 		return errors.New("refusing without confirmation: stdin is not a terminal; pass --yes")
 	}
-	fmt.Fprintf(os.Stderr, "%s [y/N] ", question)
-	line, err := readLine()
-	if err != nil {
-		return errors.New("cancelled")
+	ok := false
+	if err := runField(huh.NewConfirm().Title(question).Affirmative("Yes").Negative("No").Value(&ok)); err != nil {
+		return err
 	}
-	switch strings.ToLower(line) {
-	case "y", "yes":
-		return nil
+	if !ok {
+		return errCancelled
 	}
-	return errors.New("cancelled")
+	return nil
 }
 
 func addYesFlag(cmd *cobra.Command, yes *bool) {

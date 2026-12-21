@@ -475,6 +475,13 @@ func (s *Server) handleFrontendAdd(w http.ResponseWriter, r *http.Request) {
 		ProxySecret:  proxySecret,
 		Note:         "Aegis web panel",
 	}
+	// It also keeps what was edited on the project since: setup only decides
+	// the address and the group.
+	if existing != nil {
+		in.Name, in.Note, in.PublicPaths = existing.Name, existing.Note, existing.PublicPaths
+		in.AuthMode, in.MTLSEnabled = existing.AuthMode, existing.MTLSEnabled
+		in.SSOEnabled, in.TokenEnabled = existing.SSOEnabled, existing.TokenEnabled
+	}
 
 	prevGroup, _ := s.store.GetPanelGroup(ctx)
 	if err := s.store.SetSetting(ctx, store.SettingPanelGroup, group); err != nil {
