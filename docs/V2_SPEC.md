@@ -403,6 +403,8 @@ External sites written manually in `/etc/caddy/Caddyfile` are discovered read-on
 
 ## 8. 100% CLI ↔ Panel Feature Parity Matrix
 
+**Interactive mode.** In a terminal, `aegis`, `aegis users`, `aegis projects` and `aegis groups` open menus, and a command missing a name or a value asks for it. Each menu action runs the ordinary command and prints it first, so menus add no features of their own. Without a terminal, or with `--json`, nothing prompts: commands print help or fail naming the flag to pass. Projects can be given by domain, name, or first label (`grafana` for `grafana.example.com`) when only one matches.
+
 Every command below hits the exact same `aegis` HTTP API (`/api/v1/*`) — via `/run/aegis/aegis.sock` (`actor = root`) for CLI, and via `aegis-frontend` (`actor = <panel user>`) for the web panel. All CLI commands support `--json`.
 
 | Domain | CLI (`sudo aegis ...`) | REST API (`/api/v1/...`) | Panel Screen (`aegis-frontend`) |

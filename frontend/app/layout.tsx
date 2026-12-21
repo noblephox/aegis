@@ -17,6 +17,7 @@ import {
   parsePageSizePrefsCookie,
 } from "@/lib/page-size-prefs"
 import { ashyMeta } from "@/lib/ashy-meta"
+import { getAuthConfig } from "@/lib/auth"
 import {
   CONTRAST_COOKIE,
   GRAY_COOKIE,
@@ -166,6 +167,7 @@ export default async function RootLayout({
             initialTheme={initialTheme}
             initialGray={initialGray}
             initialContrast={initialContrast}
+            cookieScope={getAuthConfig().scope}
           >
             <TablePrefsProvider
               initialColumns={initialColumns}

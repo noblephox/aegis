@@ -46,7 +46,7 @@ export const ashyMeta: AshyMeta = {
     mode: "proxy",
   },
   defaultMode: "light",
-  defaultTheme: "cornflower",
+  defaultTheme: "ash",
   defaultGray: "graphite",
   defaultContrast: "balanced",
   stripTrailingSlash: false,

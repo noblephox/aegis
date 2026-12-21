@@ -3,11 +3,13 @@ import { redirect } from "next/navigation";
 
 import { AuthFrame } from "@/components/kit/auth-frame";
 import { SignedInCard } from "@/app/_components/signed-in-card";
+import { ashyMeta } from "@/lib/ashy-meta";
 import { getAuthConfig } from "@/lib/auth";
 import { getAuthMethod, getOperator } from "@/lib/operator";
 
 export const metadata: Metadata = {
-  title: "Account",
+  // The layout's title template skips the page in its own segment.
+  title: { absolute: `Account · ${ashyMeta.productName}` },
 };
 
 /**

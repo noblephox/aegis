@@ -9,6 +9,7 @@ import { Toaster } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { NONCE_HEADER } from "@/lib/csp";
 import { ashyMeta } from "@/lib/ashy-meta";
+import { getAuthConfig } from "@/lib/auth";
 import {
   CONTRAST_COOKIE,
   GRAY_COOKIE,
@@ -134,6 +135,7 @@ export default async function RootLayout({
             initialTheme={initialTheme}
             initialGray={initialGray}
             initialContrast={initialContrast}
+            cookieScope={getAuthConfig().scope}
           >
             <TooltipProvider>
               <Toaster>{children}</Toaster>

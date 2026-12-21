@@ -1,6 +1,9 @@
+import type { Metadata } from "next";
+
 import { UsersScreen } from "@/app/(panel)/_components/users-screen";
 import { serverAegisApi } from "@/lib/aegis-server-api";
 
+export const metadata: Metadata = { title: "Users" };
 export const dynamic = "force-dynamic";
 
 export default async function UsersPage() {

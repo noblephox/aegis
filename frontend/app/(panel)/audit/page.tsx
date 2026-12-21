@@ -1,6 +1,9 @@
+import type { Metadata } from "next";
+
 import { AuditScreen } from "@/app/(panel)/_components/audit-screen";
 import { serverAegisApi } from "@/lib/aegis-server-api";
 
+export const metadata: Metadata = { title: "Audit log" };
 export const dynamic = "force-dynamic";
 
 export default async function AuditPage() {

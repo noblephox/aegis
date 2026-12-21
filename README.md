@@ -26,6 +26,8 @@ sudo aegis init            # asks for your base domain, e.g. example.com
 
 ### 2. Groups, users and projects
 
+`sudo aegis` opens a menu for all of this: pick a user or project, then what to change. Any command that is missing a name or a value asks for it, for example `sudo aegis projects edit`. In scripts nothing asks; pass everything as below.
+
 ```sh
 sudo aegis groups new ops                # create a group (fresh server starts with none)
 sudo aegis users new                     # asks for the name and groups (optional)
@@ -36,6 +38,9 @@ sudo aegis users alice --auth token      # API token
 # An app on 127.0.0.1:3000, for SSO users in the ops group.
 # Prints the app's .env lines (AUTH_MODE, PROXY_SECRET).
 sudo aegis projects add grafana --host grafana.example.com --upstream 127.0.0.1:3000 --auth sso --groups ops
+
+# Change how people sign in. --auth replaces the list, so this turns SSO off.
+sudo aegis projects edit grafana --auth mtls
 ```
 
 ### 3. Optional: web panel (`/opt/aegis-frontend`)

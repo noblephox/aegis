@@ -1,7 +1,10 @@
+import type { Metadata } from "next";
+
 import { ProjectFormScreen } from "@/app/(panel)/_components/project-form-screen";
 import { serverAegisApi } from "@/lib/aegis-server-api";
 import { getOperatorContext } from "@/lib/operator-context";
 
+export const metadata: Metadata = { title: "New project" };
 export const dynamic = "force-dynamic";
 
 export default async function NewProjectPage() {

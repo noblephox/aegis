@@ -24,19 +24,21 @@ import { ActionButton } from "@/components/kit/action-button";
 import { ConfirmDialog } from "@/components/kit/confirm-dialog";
 import { SetCrumb } from "@/components/kit/crumbs";
 import { Definition, DefinitionList } from "@/components/kit/definition";
-import { CardGrid } from "@/components/kit/layout";
+import { CappedList } from "@/components/kit/capped-list";
+import { CardGrid, CardStack } from "@/components/kit/layout";
 import { MultiSelect } from "@/components/kit/multi-select";
 import { NumberField } from "@/components/kit/number-field";
 import { PageHeader } from "@/components/kit/page-header";
 import { SecretField } from "@/components/kit/secret-field";
 import { StatusBadge, defineStatuses } from "@/components/kit/status-badge";
 import { LockoutNote } from "@/app/(panel)/_components/lockout-note";
+import { browserLabel } from "@/lib/browser-label";
 import { userLockout, type OperatorContext } from "@/lib/lockout";
-import { Tag } from "@/components/kit/tag";
 import { Time } from "@/components/kit/time";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
+  CARD_BLEED,
   Card,
   CardAction,
   CardContent,
@@ -67,6 +69,12 @@ import {
   InputGroupButton,
   InputGroupInput,
 } from "@/components/ui/input-group";
+import {
+  Item,
+  ItemContent,
+  ItemDescription,
+  ItemTitle,
+} from "@/components/ui/item";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
 import {
@@ -318,7 +326,8 @@ export function UserDetailScreen({
     setModalErr(null);
     const rotate = Boolean(user.mtls);
     const rawDays = mtlsDays ?? 90;
-    const days = Number.isFinite(rawDays) && rawDays >= 1 ? Math.round(rawDays) : 90;
+    const days =
+      Number.isFinite(rawDays) && rawDays >= 1 ? Math.round(rawDays) : 90;
     try {
       const res = rotate
         ? await aegisApi.userMTLSRotate(user.username, {
@@ -356,7 +365,8 @@ export function UserDetailScreen({
     setModalErr(null);
     const rotate = Boolean(user.token);
     const rawExp = tokenExpDays ?? 0;
-    const expiresDays = Number.isFinite(rawExp) && rawExp > 0 ? Math.round(rawExp) : 0;
+    const expiresDays =
+      Number.isFinite(rawExp) && rawExp > 0 ? Math.round(rawExp) : 0;
     const opts = {
       custom_token: customToken.trim() || undefined,
       expires_days: expiresDays > 0 ? expiresDays : undefined,
@@ -494,13 +504,47 @@ export function UserDetailScreen({
         }
       />
 
-      <Card>
-        <CardHeader>
-          <CardTitle as="h2">Profile & groups</CardTitle>
-          <CardDescription>
-            Group changes take effect immediately on the next request.
-          </CardDescription>
-          <CardAction>
+      <CardStack>
+        <Card>
+          <CardHeader>
+            <CardTitle as="h2">Profile & groups</CardTitle>
+            <CardDescription>
+              Group changes take effect immediately on the next request.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="grid gap-4 md:grid-cols-2">
+            <Field>
+              <FieldLabel id="u-groups-label" htmlFor="u-groups">
+                Groups
+              </FieldLabel>
+              <MultiSelect
+                id="u-groups"
+                labelledBy="u-groups-label"
+                icon={<LayersIcon aria-hidden />}
+                noun="groups"
+                placeholder="No groups"
+                options={groupOptions}
+                value={groups}
+                onChange={setGroups}
+                disabled={groupOptions.length === 0}
+              />
+              <FieldDescription>
+                {groupOptions.length === 0
+                  ? "No groups defined yet. Create groups under Control Plane → Groups first."
+                  : "A user with no groups cannot access any protected project."}
+              </FieldDescription>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="u-note">Note</FieldLabel>
+              <Input
+                id="u-note"
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="Optional description"
+              />
+            </Field>
+          </CardContent>
+          <CardFooter>
             <ActionButton
               icon={<SaveIcon aria-hidden />}
               onAction={() =>
@@ -509,228 +553,208 @@ export function UserDetailScreen({
             >
               Save profile
             </ActionButton>
-          </CardAction>
-        </CardHeader>
-        <CardContent className="grid gap-4 md:grid-cols-2">
-          <Field>
-            <FieldLabel id="u-groups-label" htmlFor="u-groups">
-              Groups
-            </FieldLabel>
-            <MultiSelect
-              id="u-groups"
-              labelledBy="u-groups-label"
-              icon={<LayersIcon aria-hidden />}
-              noun="groups"
-              placeholder="No groups"
-              options={groupOptions}
-              value={groups}
-              onChange={setGroups}
-              disabled={groupOptions.length === 0}
-            />
-            <FieldDescription>
-              {groupOptions.length === 0
-                ? "No groups defined yet. Create groups under Control Plane → Groups first."
-                : "A user with no groups cannot access any protected project."}
-            </FieldDescription>
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="u-note">Note</FieldLabel>
-            <Input
-              id="u-note"
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder="Optional description"
-            />
-          </Field>
-        </CardContent>
-      </Card>
-
-      <CardGrid cols={3} min="19rem">
-        {/* 1. mTLS Card (0..1) */}
-        <Card>
-          <CardHeader>
-            <CardTitle as="h2" className="flex items-center gap-2">
-              <ShieldCheckIcon className="size-4 shrink-0" aria-hidden />
-              mTLS certificate
-            </CardTitle>
-            <CardDescription>At most one active client cert.</CardDescription>
-            <CardAction>
-              <StatusBadge look={user.mtls ? CRED.active : CRED.off} />
-            </CardAction>
-          </CardHeader>
-          <CardContent className="flex-1">
-            {user.mtls ? (
-              <DefinitionList columns={2}>
-                <Definition label="Serial" mono span>
-                  {user.mtls.serial.slice(0, 16)}
-                </Definition>
-                <Definition label="Expires">
-                  <Time iso={user.mtls.not_after} mode="day" />
-                </Definition>
-                <Definition label="Last used">
-                  <Time iso={user.mtls.last_used_at} mode="ago" empty="Never" />
-                </Definition>
-              </DefinitionList>
-            ) : (
-              <p className="text-sm text-muted-foreground">
-                No client certificate issued yet.
-              </p>
-            )}
-          </CardContent>
-          <CardFooter className="mt-auto flex-wrap gap-2">
-            <Button variant="outline" onClick={() => openCredModal("mtls")}>
-              <RotateCwIcon aria-hidden />
-              {user.mtls ? "Rotate cert" : "Issue cert"}
-            </Button>
-            {user.mtls ? (
-              <Button
-                variant="outline-danger"
-                onClick={() => setConfirmKind("mtls")}
-              >
-                Revoke
-              </Button>
-            ) : null}
           </CardFooter>
         </Card>
 
-        {/* 2. API Token Card (0..1) */}
-        <Card>
-          <CardHeader>
-            <CardTitle as="h2" className="flex items-center gap-2">
-              <KeyRoundIcon className="size-4 shrink-0" aria-hidden />
-              API token
-            </CardTitle>
-            <CardDescription>
-              Bearer, Aegis-Token, or Basic auth.
-            </CardDescription>
-            <CardAction>
-              <StatusBadge look={user.token ? CRED.active : CRED.off} />
-            </CardAction>
-          </CardHeader>
-          <CardContent className="flex-1">
-            {user.token ? (
+        {/* The three cards show the same rows whether or not the credential is
+          set, so they stay level. What grows (sessions) is a card below. */}
+        <CardGrid cols={3} min="19rem">
+          {/* 1. mTLS Card (0..1) */}
+          <Card>
+            <CardHeader>
+              <CardTitle as="h2" className="flex items-center gap-2">
+                <ShieldCheckIcon className="size-4 shrink-0" aria-hidden />
+                mTLS certificate
+              </CardTitle>
+              <CardDescription>At most one active client cert.</CardDescription>
+              <CardAction>
+                <StatusBadge look={user.mtls ? CRED.active : CRED.off} />
+              </CardAction>
+            </CardHeader>
+            <CardContent className="flex-1">
               <DefinitionList columns={2}>
-                <Definition label="Prefix" span>
-                  <Tag mono>{`${user.token.prefix}_••••`}</Tag>
+                <Definition label="Serial" mono={Boolean(user.mtls)} span>
+                  {user.mtls ? user.mtls.serial.slice(0, 16) : "—"}
                 </Definition>
                 <Definition label="Expires">
-                  <Time iso={user.token.expires_at} mode="day" empty="Never" />
+                  <Time iso={user.mtls?.not_after} mode="day" />
                 </Definition>
                 <Definition label="Last used">
                   <Time
-                    iso={user.token.last_used_at}
+                    iso={user.mtls?.last_used_at}
                     mode="ago"
-                    empty="Never"
+                    empty={user.mtls ? "Never" : "—"}
                   />
                 </Definition>
               </DefinitionList>
-            ) : (
-              <p className="text-sm text-muted-foreground">
-                No API token issued yet.
-              </p>
-            )}
-          </CardContent>
-          <CardFooter className="mt-auto flex-wrap gap-2">
-            <Button variant="outline" onClick={() => openCredModal("token")}>
-              <RotateCwIcon aria-hidden />
-              {user.token ? "Rotate token" : "Issue token"}
-            </Button>
-            {user.token ? (
-              <Button
-                variant="outline-danger"
-                onClick={() => setConfirmKind("token")}
-              >
-                Revoke
+            </CardContent>
+            <CardFooter className="mt-auto gap-2">
+              <Button variant="outline" onClick={() => openCredModal("mtls")}>
+                <RotateCwIcon aria-hidden />
+                {user.mtls ? "Rotate cert" : "Issue cert"}
               </Button>
-            ) : null}
-          </CardFooter>
-        </Card>
+              {user.mtls ? (
+                <Button
+                  variant="outline-danger"
+                  onClick={() => setConfirmKind("mtls")}
+                >
+                  Revoke
+                </Button>
+              ) : null}
+            </CardFooter>
+          </Card>
 
-        {/* 3. SSO Login Card (0..1) */}
-        <Card>
-          <CardHeader>
-            <CardTitle as="h2" className="flex items-center gap-2">
-              <LockIcon className="size-4 shrink-0" aria-hidden />
-              SSO login
-            </CardTitle>
-            <CardDescription>
-              Password for cookie SSO across apps.
-            </CardDescription>
-            <CardAction>
-              <StatusBadge look={user.sso ? CRED.active : CRED.off} />
-            </CardAction>
-          </CardHeader>
-          <CardContent className="flex-1 space-y-4">
-            {user.sso ? (
+          {/* 2. API Token Card (0..1) */}
+          <Card>
+            <CardHeader>
+              <CardTitle as="h2" className="flex items-center gap-2">
+                <KeyRoundIcon className="size-4 shrink-0" aria-hidden />
+                API token
+              </CardTitle>
+              <CardDescription>
+                Bearer, Aegis-Token, or Basic auth.
+              </CardDescription>
+              <CardAction>
+                <StatusBadge look={user.token ? CRED.active : CRED.off} />
+              </CardAction>
+            </CardHeader>
+            <CardContent className="flex-1">
               <DefinitionList columns={2}>
-                <Definition label="Updated">
-                  <Time iso={user.sso.updated_at} mode="ago" />
+                <Definition label="Prefix" mono={Boolean(user.token)} span>
+                  {user.token ? `${user.token.prefix}_••••` : "—"}
                 </Definition>
-                <Definition label="Last login">
-                  <Time iso={user.sso.last_auth_at} mode="ago" empty="Never" />
+                <Definition label="Expires">
+                  <Time
+                    iso={user.token?.expires_at}
+                    mode="day"
+                    empty={user.token ? "Never" : "—"}
+                  />
                 </Definition>
-                <Definition label="Active sessions" span>
-                  <span className="tabular-nums">{sessions.length}</span>
+                <Definition label="Last used">
+                  <Time
+                    iso={user.token?.last_used_at}
+                    mode="ago"
+                    empty={user.token ? "Never" : "—"}
+                  />
                 </Definition>
               </DefinitionList>
-            ) : (
-              <p className="text-sm text-muted-foreground">
-                No SSO password set yet.
-              </p>
-            )}
-
-            {sessions.length > 0 ? (
-              <div className="space-y-2 border-t border-border pt-3">
-                <div className="text-xs font-medium text-muted-foreground">
-                  Active sessions
-                </div>
-                {sessions.map((s) => (
-                  <div
-                    key={s.id}
-                    className="rounded-md border border-border p-2 text-xs"
-                  >
-                    <div className="font-mono" translate="no">
-                      {s.ip || "—"}
-                    </div>
-                    <div className="truncate text-muted-foreground">
-                      {s.user_agent || "Browser session"}
-                    </div>
-                    <div className="text-muted-foreground">
-                      Seen <Time iso={s.last_seen_at} mode="ago" /> · expires{" "}
-                      <Time iso={s.expires_at} mode="day" />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : null}
-          </CardContent>
-          <CardFooter className="mt-auto flex-wrap gap-2">
-            <Button variant="outline" onClick={() => openCredModal("sso")}>
-              <RotateCwIcon aria-hidden />
-              {user.sso ? "Rotate password" : "Enable SSO"}
-            </Button>
-            {user.sso && sessions.length > 0 ? (
-              <ActionButton
-                variant="outline"
-                icon={<LogOutIcon aria-hidden />}
-                onAction={() =>
-                  attempt(revokeSessions, "Could not sign out sessions.")
-                }
-              >
-                Sign out all
-              </ActionButton>
-            ) : null}
-            {user.sso ? (
-              <Button
-                variant="outline-danger"
-                onClick={() => setConfirmKind("sso")}
-              >
-                Disable
+            </CardContent>
+            <CardFooter className="mt-auto gap-2">
+              <Button variant="outline" onClick={() => openCredModal("token")}>
+                <RotateCwIcon aria-hidden />
+                {user.token ? "Rotate token" : "Issue token"}
               </Button>
-            ) : null}
-          </CardFooter>
-        </Card>
-      </CardGrid>
+              {user.token ? (
+                <Button
+                  variant="outline-danger"
+                  onClick={() => setConfirmKind("token")}
+                >
+                  Revoke
+                </Button>
+              ) : null}
+            </CardFooter>
+          </Card>
+
+          {/* 3. SSO Login Card (0..1) */}
+          <Card>
+            <CardHeader>
+              <CardTitle as="h2" className="flex items-center gap-2">
+                <LockIcon className="size-4 shrink-0" aria-hidden />
+                SSO login
+              </CardTitle>
+              <CardDescription>One password for all SSO apps.</CardDescription>
+              <CardAction>
+                <StatusBadge look={user.sso ? CRED.active : CRED.off} />
+              </CardAction>
+            </CardHeader>
+            <CardContent className="flex-1">
+              <DefinitionList columns={2}>
+                <Definition label="Active sessions" span>
+                  {user.sso ? (
+                    <span className="tabular-nums">{sessions.length}</span>
+                  ) : (
+                    "—"
+                  )}
+                </Definition>
+                <Definition label="Password set">
+                  <Time iso={user.sso?.updated_at} mode="ago" />
+                </Definition>
+                <Definition label="Last login">
+                  <Time
+                    iso={user.sso?.last_auth_at}
+                    mode="ago"
+                    empty={user.sso ? "Never" : "—"}
+                  />
+                </Definition>
+              </DefinitionList>
+            </CardContent>
+            <CardFooter className="mt-auto gap-2">
+              <Button variant="outline" onClick={() => openCredModal("sso")}>
+                <RotateCwIcon aria-hidden />
+                {user.sso ? "Change password" : "Set password"}
+              </Button>
+              {user.sso ? (
+                <Button
+                  variant="outline-danger"
+                  onClick={() => setConfirmKind("sso")}
+                >
+                  Disable
+                </Button>
+              ) : null}
+            </CardFooter>
+          </Card>
+        </CardGrid>
+
+        {sessions.length > 0 ? (
+          <Card>
+            <CardHeader>
+              <CardTitle as="h2">Active SSO sessions</CardTitle>
+              <CardDescription>
+                Browsers where {user.username} is signed in now.
+              </CardDescription>
+              <CardAction>
+                <ActionButton
+                  variant="outline"
+                  icon={<LogOutIcon aria-hidden />}
+                  onAction={() =>
+                    attempt(revokeSessions, "Could not sign out sessions.")
+                  }
+                >
+                  Sign out all
+                </ActionButton>
+              </CardAction>
+            </CardHeader>
+            <CardContent>
+              <div className={CARD_BLEED}>
+                <CappedList
+                  items={sessions}
+                  cap={5}
+                  noun="sessions"
+                  variant="plain"
+                  className="divide-y divide-border"
+                  getKey={(s) => s.id}
+                  renderItem={(s) => (
+                    <Item variant="row">
+                      <ItemContent>
+                        <ItemTitle title={s.user_agent || undefined}>
+                          {browserLabel(s.user_agent)}
+                        </ItemTitle>
+                        <ItemDescription>
+                          <span className="font-mono" translate="no">
+                            {s.ip || "—"}
+                          </span>{" "}
+                          · seen <Time iso={s.last_seen_at} mode="ago" /> ·
+                          expires <Time iso={s.expires_at} mode="day" />
+                        </ItemDescription>
+                      </ItemContent>
+                    </Item>
+                  )}
+                />
+              </div>
+            </CardContent>
+          </Card>
+        ) : null}
+      </CardStack>
 
       {/* mTLS Issue / Rotate & Reveal Dialog */}
       <Dialog
@@ -1158,7 +1182,7 @@ export function UserDetailScreen({
                   Cancel
                 </Button>
                 <ActionButton type="submit" busy={credBusy}>
-                  {user.sso ? "Rotate password" : "Enable SSO"}
+                  {user.sso ? "Change password" : "Set password"}
                 </ActionButton>
               </DialogFooter>
             </form>

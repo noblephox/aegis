@@ -1,9 +1,19 @@
+import type { Metadata } from "next";
+
 import { UserDetailScreen } from "@/app/(panel)/_components/user-detail-screen";
 import { serverAegisApi } from "@/lib/aegis-server-api";
 import { getOperatorContext } from "@/lib/operator-context";
 import { orNotFound } from "@/lib/server-api";
 
 export const dynamic = "force-dynamic";
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ username: string }>;
+}): Promise<Metadata> {
+  return { title: decodeURIComponent((await params).username) };
+}
 
 export default async function UserDetailPage({
   params,

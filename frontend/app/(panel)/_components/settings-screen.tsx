@@ -12,6 +12,7 @@ import {
 import { ActionButton } from "@/components/kit/action-button";
 import { ConfirmDialog } from "@/components/kit/confirm-dialog";
 import { CopyButton } from "@/components/kit/copy-button";
+import { FieldRow } from "@/components/kit/form-layout";
 import { PageHeader } from "@/components/kit/page-header";
 import { StatusBadge, defineStatuses } from "@/components/kit/status-badge";
 import { Button } from "@/components/ui/button";
@@ -20,6 +21,7 @@ import {
   Card,
   CardContent,
   CardDescription,
+  CardFooter,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
@@ -35,10 +37,17 @@ import {
 import { describeError, requestRaw } from "@/lib/api";
 import { num } from "@/lib/format";
 
-function parseStrictInt(raw: string, label: string, min: number, max: number): number {
+function parseStrictInt(
+  raw: string,
+  label: string,
+  min: number,
+  max: number,
+): number {
   const trimmed = raw.trim();
   if (!/^\d+$/.test(trimmed)) {
-    throw new Error(`${label} must be a whole number between ${min} and ${max}.`);
+    throw new Error(
+      `${label} must be a whole number between ${min} and ${max}.`,
+    );
   }
   const n = Number.parseInt(trimmed, 10);
   if (!Number.isSafeInteger(n) || n < min || n > max) {
@@ -53,7 +62,8 @@ const SSO_STATE = defineStatuses({
 });
 
 function formatBytes(b: number): string {
-  if (b >= 1024 * 1024 * 1024) return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (b >= 1024 * 1024 * 1024)
+    return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
   if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(2)} MB`;
   if (b >= 1024) return `${(b / 1024).toFixed(1)} KB`;
   return `${b} B`;
@@ -166,7 +176,9 @@ export function SettingsScreen({
     setSSO(updated);
     setSSOHost(updated.host);
     setTtlHours(
-      String(Math.max(1, Math.round((updated.session_ttl_sec || 604800) / 3600))),
+      String(
+        Math.max(1, Math.round((updated.session_ttl_sec || 604800) / 3600)),
+      ),
     );
     setPortalPort(String(updated.portal_port || 3200));
     setPortalEnv(updated.env);
@@ -181,8 +193,18 @@ export function SettingsScreen({
       audit_ttl_days: parseStrictInt(auditTTLDays, "Audit log TTL", 0, 3650),
       audit_max_mb: parseStrictInt(auditMaxMB, "Audit log max size", 1, 10240),
       log_ttl_days: parseStrictInt(logTTLDays, "File & Caddy log TTL", 1, 3650),
-      log_max_size_mb: parseStrictInt(logMaxSizeMB, "Max size per file", 1, 1024),
-      log_max_total_mb: parseStrictInt(logMaxTotalMB, "Max total size", 1, 51200),
+      log_max_size_mb: parseStrictInt(
+        logMaxSizeMB,
+        "Max size per file",
+        1,
+        1024,
+      ),
+      log_max_total_mb: parseStrictInt(
+        logMaxTotalMB,
+        "Max total size",
+        1,
+        51200,
+      ),
       caddy_access_logs: caddyAccessLogs,
     });
     setLogs(res);
@@ -252,7 +274,7 @@ export function SettingsScreen({
         description="SSO login portal, log storage & retention policy, and encrypted off-server backups."
       />
 
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid gap-(--card-gap) lg:grid-cols-2">
         <Card>
           <CardHeader>
             <div className="flex items-center justify-between gap-2">
@@ -270,7 +292,7 @@ export function SettingsScreen({
               {sso.cookie_domain || `.${domain || "domain"}`}.
             </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-4">
+          <CardContent className="flex-1 space-y-4">
             <Field>
               <FieldLabel htmlFor="sso-host">Portal hostname</FieldLabel>
               <Input
@@ -280,51 +302,31 @@ export function SettingsScreen({
                 placeholder={domain ? `auth.${domain}` : "auth.example.com"}
               />
             </Field>
-            <Field>
-              <FieldLabel htmlFor="sso-ttl">
-                Session lifetime (hours)
-              </FieldLabel>
-              <Input
-                id="sso-ttl"
-                value={ttlHours}
-                onChange={(e) => setTtlHours(e.target.value)}
-              />
-              <FieldDescription>Default: 168 hours (7 days).</FieldDescription>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="sso-port">Portal port</FieldLabel>
-              <Input
-                id="sso-port"
-                inputMode="numeric"
-                value={portalPort}
-                onChange={(e) => setPortalPort(e.target.value)}
-              />
-              <FieldDescription>
-                Where the aegis-sso app listens on 127.0.0.1.
-              </FieldDescription>
-            </Field>
-            <div className="flex flex-wrap items-center gap-2">
-              <ActionButton
-                onAction={() =>
-                  saveSSO().catch((err: unknown) =>
-                    toast.add({
-                      type: "error",
-                      title:
-                        err instanceof Error && err.message
-                          ? err.message
-                          : "Could not update SSO.",
-                    }),
-                  )
-                }
-              >
-                {sso.enabled ? "Save & reload Caddy" : "Set up SSO portal"}
-              </ActionButton>
-              {sso.enabled ? (
-                <Button variant="outline" onClick={() => setDisableOpen(true)}>
-                  Turn off
-                </Button>
-              ) : null}
-            </div>
+            <FieldRow>
+              <Field>
+                <FieldLabel htmlFor="sso-ttl">
+                  Session lifetime (hours)
+                </FieldLabel>
+                <Input
+                  id="sso-ttl"
+                  value={ttlHours}
+                  onChange={(e) => setTtlHours(e.target.value)}
+                />
+                <FieldDescription>Default: 168 (7 days).</FieldDescription>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="sso-port">Portal port</FieldLabel>
+                <Input
+                  id="sso-port"
+                  inputMode="numeric"
+                  value={portalPort}
+                  onChange={(e) => setPortalPort(e.target.value)}
+                />
+                <FieldDescription>
+                  On 127.0.0.1. Default: 3200.
+                </FieldDescription>
+              </Field>
+            </FieldRow>
             {portalEnv.length > 0 ? (
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
@@ -342,6 +344,28 @@ export function SettingsScreen({
               </div>
             ) : null}
           </CardContent>
+          <CardFooter className="mt-auto gap-2">
+            <ActionButton
+              onAction={() =>
+                saveSSO().catch((err: unknown) =>
+                  toast.add({
+                    type: "error",
+                    title:
+                      err instanceof Error && err.message
+                        ? err.message
+                        : "Could not update SSO.",
+                  }),
+                )
+              }
+            >
+              {sso.enabled ? "Save & reload Caddy" : "Set up SSO portal"}
+            </ActionButton>
+            {sso.enabled ? (
+              <Button variant="outline" onClick={() => setDisableOpen(true)}>
+                Turn off
+              </Button>
+            ) : null}
+          </CardFooter>
         </Card>
 
         <Card>
@@ -355,7 +379,7 @@ export function SettingsScreen({
               encrypted with Argon2id + XChaCha20-Poly1305.
             </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-4">
+          <CardContent className="flex-1 space-y-4">
             <Field>
               <FieldLabel htmlFor="bkp-pass">Backup passphrase</FieldLabel>
               <Input
@@ -375,13 +399,15 @@ export function SettingsScreen({
                 onChange={(e) => setBackupConfirm(e.target.value)}
               />
             </Field>
+          </CardContent>
+          <CardFooter className="mt-auto gap-2">
             <ActionButton
               icon={<DownloadIcon aria-hidden />}
               onAction={downloadBackup}
             >
               Download encrypted backup
             </ActionButton>
-          </CardContent>
+          </CardFooter>
         </Card>
 
         <Card className="lg:col-span-2">
@@ -422,7 +448,7 @@ export function SettingsScreen({
               Prune now
             </ActionButton>
           </CardHeader>
-          <CardContent className="space-y-4">
+          <CardContent className="flex-1 space-y-4">
             <div className="grid gap-4 md:grid-cols-3">
               <Field>
                 <FieldLabel htmlFor="log-audit-ttl">
@@ -434,7 +460,9 @@ export function SettingsScreen({
                   value={auditTTLDays}
                   onChange={(e) => setAuditTTLDays(e.target.value)}
                 />
-                <FieldDescription>0 = keep forever. Default 90.</FieldDescription>
+                <FieldDescription>
+                  0 = keep forever. Default 90.
+                </FieldDescription>
               </Field>
               <Field>
                 <FieldLabel htmlFor="log-audit-max">
@@ -470,7 +498,9 @@ export function SettingsScreen({
                   value={logMaxSizeMB}
                   onChange={(e) => setLogMaxSizeMB(e.target.value)}
                 />
-                <FieldDescription>Rotates when reached. Default 25 MB.</FieldDescription>
+                <FieldDescription>
+                  Rotates when reached. Default 25 MB.
+                </FieldDescription>
               </Field>
               <Field>
                 <FieldLabel htmlFor="log-total-max">
@@ -510,6 +540,8 @@ export function SettingsScreen({
                 </FieldDescription>
               </Field>
             </div>
+          </CardContent>
+          <CardFooter className="gap-2">
             <ActionButton
               onAction={() =>
                 saveLogPolicy().catch((err: unknown) =>
@@ -525,7 +557,7 @@ export function SettingsScreen({
             >
               Save retention policy
             </ActionButton>
-          </CardContent>
+          </CardFooter>
         </Card>
       </div>
 

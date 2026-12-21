@@ -35,6 +35,11 @@ import {
   type ThemeId,
   type ThemeMeta,
 } from "@/lib/themes"
+import {
+  readThemeCookie,
+  shareThemeCookies,
+  writeThemeCookie,
+} from "@/lib/theme-cookie"
 
 type ColorThemeContextValue = {
   /** Light (with the base's dark night sidebar) or Dark (`data-mode`). */
@@ -74,18 +79,6 @@ const ColorThemeContext = React.createContext<ColorThemeContextValue>({
   setColorContrast: () => {},
   contrasts: CONTRASTS,
 })
-
-function writeCookie(name: string, value: string) {
-  try {
-    const secure =
-      typeof window !== "undefined" && window.location.protocol === "https:"
-        ? "; Secure"
-        : ""
-    document.cookie = `${name}=${value}; path=/; max-age=31536000; SameSite=Lax${secure}`
-  } catch {
-    // Ignore cookie errors in restricted contexts.
-  }
-}
 
 let switchFrame1 = 0
 let switchFrame2 = 0
@@ -184,6 +177,8 @@ export type ThemeProviderProps = {
   initialTheme?: ThemeId
   initialGray?: GrayId
   initialContrast?: ContrastId
+  /** Domain the theme is shared on (`AUTH_SCOPE`); default: the parent domain. */
+  cookieScope?: string
 }
 
 function ThemeProvider({
@@ -192,7 +187,12 @@ function ThemeProvider({
   initialTheme = DEFAULT_THEME,
   initialGray = DEFAULT_GRAY,
   initialContrast = DEFAULT_CONTRAST,
+  cookieScope,
 }: ThemeProviderProps) {
+  const writeCookie = React.useCallback(
+    (name: string, value: string) => writeThemeCookie(name, value, cookieScope),
+    [cookieScope]
+  )
   const mode = React.useSyncExternalStore(
     subscribeMode,
     () => {
@@ -205,7 +205,7 @@ function ThemeProvider({
     applyMode(next)
     writeCookie(MODE_COOKIE, next)
     store(MODE_STORAGE_KEY, next)
-  }, [])
+  }, [writeCookie])
   const toggleDark = React.useCallback(() => {
     setMode(mode === "dark" ? "light" : "dark")
   }, [mode, setMode])
@@ -224,7 +224,7 @@ function ThemeProvider({
     } catch {
       // Ignore storage errors in private browsing.
     }
-  }, [])
+  }, [writeCookie])
 
   const setColorGray = React.useCallback((next: GrayId) => {
     setColorGrayState(next)
@@ -235,7 +235,7 @@ function ThemeProvider({
     } catch {
       // Ignore storage errors in private browsing.
     }
-  }, [])
+  }, [writeCookie])
 
   const setColorContrast = React.useCallback((next: ContrastId) => {
     setColorContrastState(next)
@@ -246,7 +246,7 @@ function ThemeProvider({
     } catch {
       // Ignore storage errors in private browsing.
     }
-  }, [])
+  }, [writeCookie])
 
   React.useEffect(() => {
     if (document.documentElement.dataset.contrast !== colorContrast) {
@@ -293,7 +293,42 @@ function ThemeProvider({
     }
     window.addEventListener("storage", onStorage)
     return () => window.removeEventListener("storage", onStorage)
-  }, [])
+  }, [writeCookie])
+
+  // Panels on sibling subdomains share the cookies but not `storage` events:
+  // take over a theme picked in another one when this tab is looked at again.
+  React.useEffect(() => {
+    function syncFromCookies() {
+      if (document.visibilityState === "hidden") return
+      const root = document.documentElement
+      const nextMode = readThemeCookie(MODE_COOKIE)
+      if (isModeId(nextMode) && nextMode !== root.dataset.mode) {
+        applyMode(nextMode)
+      }
+      const nextTheme = readThemeCookie(THEME_COOKIE)
+      if (isThemeId(nextTheme) && nextTheme !== root.dataset.theme) {
+        setColorThemeState(nextTheme)
+        applyThemeAttribute(nextTheme)
+      }
+      const nextGray = readThemeCookie(GRAY_COOKIE)
+      if (isGrayId(nextGray) && nextGray !== root.dataset.gray) {
+        setColorGrayState(nextGray)
+        applyGrayAttribute(nextGray)
+      }
+      const nextContrast = readThemeCookie(CONTRAST_COOKIE)
+      if (isContrastId(nextContrast) && nextContrast !== root.dataset.contrast) {
+        setColorContrastState(nextContrast)
+        applyContrastAttribute(nextContrast)
+      }
+    }
+    if (shareThemeCookies(cookieScope)) syncFromCookies()
+    window.addEventListener("focus", syncFromCookies)
+    document.addEventListener("visibilitychange", syncFromCookies)
+    return () => {
+      window.removeEventListener("focus", syncFromCookies)
+      document.removeEventListener("visibilitychange", syncFromCookies)
+    }
+  }, [cookieScope])
 
   const contextValue = React.useMemo<ColorThemeContextValue>(
     () => ({

@@ -1,6 +1,9 @@
+import type { Metadata } from "next";
+
 import { SettingsScreen } from "@/app/(panel)/_components/settings-screen";
 import { serverAegisApi } from "@/lib/aegis-server-api";
 
+export const metadata: Metadata = { title: "Settings" };
 export const dynamic = "force-dynamic";
 
 export default async function SettingsPage() {
