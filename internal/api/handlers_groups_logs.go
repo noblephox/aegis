@@ -102,6 +102,8 @@ func (s *Server) handleGroupUpdate(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGroupDelete(w http.ResponseWriter, r *http.Request) {
 	name := strings.ToLower(strings.TrimSpace(r.PathValue("name")))
 	force := r.URL.Query().Get("force") == "1" || strings.EqualFold(r.URL.Query().Get("force"), "true")
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
 	err := s.store.DeleteGroup(r.Context(), name, force)
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, fmt.Sprintf("Group %s not found.", name))
@@ -171,6 +173,9 @@ func (s *Server) handleLogsPolicyPut(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+
 	prev, err := s.store.GetLogPolicy(ctx)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -221,6 +226,11 @@ func (s *Server) handleLogsPolicyPut(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if err := s.syncCaddy(ctx); err != nil {
+		_ = s.store.SetLogPolicy(ctx, prev)
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
 	if s.logger != nil {
 		s.logger.SetPolicy(logging.Policy{
 			MaxSizeMB:  next.LogMaxSizeMB,
@@ -229,11 +239,6 @@ func (s *Server) handleLogsPolicyPut(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	_, _ = s.store.PruneAudit(ctx, time.Now().UTC(), next.AuditTTLDays, next.AuditMaxMB)
-	if err := s.syncCaddy(ctx); err != nil {
-		_ = s.store.SetLogPolicy(ctx, prev)
-		writeErr(w, http.StatusBadGateway, err.Error())
-		return
-	}
 	_ = s.store.RecordAudit(ctx, actorFrom(r), "logs.policy.update", "logs", "policy", next)
 	resp, err := s.buildLogPolicyResponse(r)
 	if err != nil {
@@ -263,7 +268,11 @@ func (s *Server) handleLogsPrune(w http.ResponseWriter, r *http.Request) {
 		"audit_deleted": auditDeleted,
 		"files_removed": filesRemoved,
 	})
-	resp, _ := s.buildLogPolicyResponse(r)
+	resp, err := s.buildLogPolicyResponse(r)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	resp["audit_deleted"] = auditDeleted
 	resp["files_removed"] = filesRemoved
 	writeJSON(w, http.StatusOK, resp)

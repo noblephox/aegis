@@ -60,11 +60,24 @@ func (c *Client) Ping(ctx context.Context) bool {
 
 // LoadCaddyfile sends a complete Caddyfile to Caddy's `/load` endpoint for validation and zero-downtime reload.
 func (c *Client) LoadCaddyfile(ctx context.Context, caddyfile []byte) error {
+	return c.loadCaddyfile(ctx, caddyfile, false)
+}
+
+// ReloadCaddyfile forces Caddy to re-provision the config even when the adapted
+// JSON is unchanged (required after updating external files such as ca.pem).
+func (c *Client) ReloadCaddyfile(ctx context.Context, caddyfile []byte) error {
+	return c.loadCaddyfile(ctx, caddyfile, true)
+}
+
+func (c *Client) loadCaddyfile(ctx context.Context, caddyfile []byte, force bool) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix/load", bytes.NewReader(caddyfile))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "text/caddyfile")
+	if force {
+		req.Header.Set("Cache-Control", "must-revalidate")
+	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("connect to caddy admin socket %q: %w", c.sockPath, err)
@@ -176,7 +189,7 @@ func walkRoutes(routes []caddyRoute, inheritedHosts []string, acc map[string]*Di
 			}
 			entry, ok := acc[d]
 			if !ok {
-				entry = &DiscoveredSite{Domain: d}
+				entry = &DiscoveredSite{Domain: d, Upstreams: []string{}}
 				acc[d] = entry
 			}
 			for _, u := range upstreams {

@@ -75,4 +75,14 @@ func TestBackupAndRestoreRoundTrip(t *testing.T) {
 	if err != nil || !u.IsSudo() {
 		t.Fatalf("restored user mismatch: %v, %+v", err, u)
 	}
+	// Verify ca_keys.key_path was rewritten to dstDir (not pointing to old srcDir).
+	activeCA, err := st2.GetActiveCA(ctx)
+	if err != nil {
+		t.Fatalf("GetActiveCA after restore: %v", err)
+	}
+	absDst, _ := filepath.Abs(dstDir)
+	wantKeyPath := filepath.Join(absDst, "ca.key")
+	if activeCA.KeyPath != wantKeyPath {
+		t.Fatalf("restored activeCA.KeyPath = %q, want %q", activeCA.KeyPath, wantKeyPath)
+	}
 }

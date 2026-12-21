@@ -46,6 +46,7 @@ type Logger struct {
 	path    string
 	file    *os.File
 	curSize int64
+	closed  bool
 	policy  Policy
 	nowFunc func() time.Time
 }
@@ -108,6 +109,7 @@ func (l *Logger) Close() error {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.closed = true
 	if l.file != nil {
 		err := l.file.Close()
 		l.file = nil
@@ -123,6 +125,9 @@ func (l *Logger) SetPolicy(policy Policy) int {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.closed {
+		return 0
+	}
 	l.policy = normalizePolicy(policy)
 	return l.pruneLocked(l.nowFunc())
 }
@@ -146,6 +151,9 @@ func (l *Logger) Write(ev Event) {
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.closed {
+		return
+	}
 	if l.file == nil {
 		if err := l.openActiveLocked(); err != nil {
 			return
@@ -168,8 +176,13 @@ func (l *Logger) rotateLocked(now time.Time) error {
 	stamp := now.UTC().Format("20060102-150405")
 	rotated := filepath.Join(l.dir, fmt.Sprintf("aegis-%s.log", stamp))
 	for i := 1; ; i++ {
-		if _, err := os.Stat(rotated); os.IsNotExist(err) {
+		_, err := os.Stat(rotated)
+		if os.IsNotExist(err) {
 			break
+		}
+		if err != nil {
+			_ = l.openActiveLocked()
+			return err
 		}
 		rotated = filepath.Join(l.dir, fmt.Sprintf("aegis-%s-%d.log", stamp, i))
 	}
@@ -192,6 +205,9 @@ func (l *Logger) Prune() int {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.closed {
+		return 0
+	}
 	return l.pruneLocked(l.nowFunc())
 }
 

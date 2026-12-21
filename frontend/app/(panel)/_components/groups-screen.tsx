@@ -1,6 +1,7 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
   LayersIcon,
   PencilIcon,
@@ -37,6 +38,7 @@ import { toast } from "@/components/ui/toast";
 import { useRowSelection } from "@/hooks/use-row-selection";
 import { LockoutNote } from "@/app/(panel)/_components/lockout-note";
 import { aegisApi, type AegisGroup } from "@/lib/aegis-api";
+import { describeError } from "@/lib/api";
 import { num } from "@/lib/format";
 import { groupsLockout, type OperatorContext } from "@/lib/lockout";
 
@@ -53,7 +55,13 @@ export function GroupsScreen({
   /** The signed-in operator, for the self-lockout check. */
   operator: OperatorContext | null;
 }) {
+  const router = useRouter();
   const [groups, setGroups] = useState(initial);
+  const [prevInitial, setPrevInitial] = useState(initial);
+  if (prevInitial !== initial) {
+    setPrevInitial(initial);
+    setGroups(initial);
+  }
   const [query, setQuery] = useState("");
   const [usageFilter, setUsageFilter] = useState<string | null>(null);
 
@@ -61,17 +69,31 @@ export function GroupsScreen({
   const [newName, setNewName] = useState("");
   const [newDesc, setNewDesc] = useState("");
   const [createErr, setCreateErr] = useState<string | null>(null);
+  const [createBusy, setCreateBusy] = useState(false);
+  const createBusyRef = useRef(false);
 
   const [editTarget, setEditTarget] = useState<AegisGroup | null>(null);
   const [editDesc, setEditDesc] = useState("");
+  const [editBusy, setEditBusy] = useState(false);
+  const editBusyRef = useRef(false);
 
   const [deleteTargets, setDeleteTargets] = useState<AegisGroup[]>([]);
   const [menuOpenName, setMenuOpenName] = useState<string | null>(null);
   const bulk = useBulkRunner();
 
+  function closeCreate() {
+    if (createBusy) return;
+    setCreateOpen(false);
+    setCreateErr(null);
+  }
+
   async function refresh() {
-    const data = await aegisApi.groupsList();
-    setGroups(data.groups);
+    try {
+      const data = await aegisApi.groupsList();
+      setGroups(data.groups);
+    } catch (err) {
+      toast.add({ type: "error", title: describeError(err) });
+    }
   }
 
   const filtered = useMemo(() => {
@@ -214,7 +236,10 @@ export function GroupsScreen({
   );
 
   async function handleCreate() {
+    if (createBusyRef.current) return;
+    createBusyRef.current = true;
     setCreateErr(null);
+    setCreateBusy(true);
     try {
       const res = await aegisApi.groupCreate({
         name: newName.trim(),
@@ -224,19 +249,26 @@ export function GroupsScreen({
         type: "success",
         title: `Created group ${res.group.name}`,
       });
+      await aegisApi
+        .groupsList()
+        .then((d) => setGroups(d.groups))
+        .catch(() => {});
       setCreateOpen(false);
       setNewName("");
       setNewDesc("");
-      await refresh();
+      router.refresh();
     } catch (err) {
-      setCreateErr(
-        err instanceof Error ? err.message : "Could not create group.",
-      );
+      setCreateErr(describeError(err));
+    } finally {
+      createBusyRef.current = false;
+      setCreateBusy(false);
     }
   }
 
   async function handleEdit() {
-    if (!editTarget) return;
+    if (!editTarget || editBusyRef.current) return;
+    editBusyRef.current = true;
+    setEditBusy(true);
     try {
       await aegisApi.groupUpdate(editTarget.name, {
         description: editDesc.trim(),
@@ -245,13 +277,20 @@ export function GroupsScreen({
         type: "success",
         title: `Updated group ${editTarget.name}`,
       });
+      await aegisApi
+        .groupsList()
+        .then((d) => setGroups(d.groups))
+        .catch(() => {});
       setEditTarget(null);
-      await refresh();
+      router.refresh();
     } catch (err) {
       toast.add({
         type: "error",
-        title: err instanceof Error ? err.message : "Could not update group.",
+        title: describeError(err),
       });
+    } finally {
+      editBusyRef.current = false;
+      setEditBusy(false);
     }
   }
 
@@ -259,8 +298,17 @@ export function GroupsScreen({
     (g) => g.user_count > 0 || g.project_count > 0,
   );
   const deleteInUse = assignedTargets.length > 0;
+  const liveOperator = useMemo<OperatorContext | null>(() => {
+    if (!operator) return null;
+    const liveNames = new Set(groups.map((g) => g.name));
+    return {
+      ...operator,
+      groups: operator.groups.filter((g) => liveNames.has(g)),
+      panelGroups: operator.panelGroups.filter((g) => liveNames.has(g)),
+    };
+  }, [operator, groups]);
   const deleteLockout = groupsLockout(
-    operator,
+    liveOperator,
     deleteTargets.map((g) => g.name),
   );
   const singleTarget = deleteTargets.length === 1 ? deleteTargets[0] : null;
@@ -277,35 +325,68 @@ export function GroupsScreen({
     if (deleteTargets.length === 0) return;
     const targets = [...deleteTargets];
     await bulk.run("delete-groups", async () => {
+      if (targets.length === 1) {
+        const g = targets[0];
+        const force = g.user_count > 0 || g.project_count > 0;
+        await aegisApi.groupDelete(g.name, force);
+        setGroups((prev) => prev.filter((item) => item.name !== g.name));
+        if (selection.isSelected(g.name)) {
+          selection.toggle(g.name, false);
+        }
+        toast.add({
+          type: "success",
+          title: `Deleted group ${g.name}`,
+        });
+        await aegisApi
+          .groupsList()
+          .then((d) => setGroups(d.groups))
+          .catch(() => {});
+        router.refresh();
+        return;
+      }
+
       const failed: string[] = [];
+      let firstError: unknown = null;
       let removed = 0;
       for (const g of targets) {
         const force = g.user_count > 0 || g.project_count > 0;
         try {
           await aegisApi.groupDelete(g.name, force);
           removed++;
-        } catch {
+        } catch (err) {
           failed.push(g.name);
+          if (firstError === null) firstError = err;
         }
       }
-      setDeleteTargets([]);
+      if (removed === 0 && firstError !== null) {
+        throw firstError;
+      }
       if (failed.length > 0) {
         selection.set(failed);
         toast.add({
           type: "error",
           title: `Deleted ${removed} group(s); ${failed.length} failed (${failed.join(", ")}).`,
+          description: firstError ? describeError(firstError) : undefined,
         });
       } else {
         selection.clear();
         toast.add({
           type: "success",
-          title:
-            removed === 1
-              ? `Deleted group ${targets[0].name}`
-              : `Deleted ${removed} groups`,
+          title: `Deleted ${removed} groups`,
         });
       }
-      await refresh();
+      if (removed > 0) {
+        const failedSet = new Set(failed);
+        const removedNames = new Set(
+          targets.map((g) => g.name).filter((n) => !failedSet.has(n)),
+        );
+        setGroups((prev) => prev.filter((g) => !removedNames.has(g.name)));
+      }
+      await aegisApi
+        .groupsList()
+        .then((d) => setGroups(d.groups))
+        .catch(() => {});
+      router.refresh();
     });
   }
 
@@ -323,7 +404,12 @@ export function GroupsScreen({
             >
               Refresh
             </ActionButton>
-            <Button onClick={() => setCreateOpen(true)}>
+            <Button
+              onClick={() => {
+                setCreateErr(null);
+                setCreateOpen(true);
+              }}
+            >
               <PlusIcon aria-hidden />
               New group
             </Button>
@@ -335,6 +421,7 @@ export function GroupsScreen({
         data={filtered}
         columns={columns}
         getRowId={(g) => g.name}
+        filterKey={JSON.stringify([query, usageFilter])}
         filters={filterBar}
         rowEvents={(g) =>
           rowMenuOpeners((open) => setMenuOpenName(open ? g.name : null))
@@ -372,83 +459,120 @@ export function GroupsScreen({
         }
       />
 
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+      <Dialog
+        open={createOpen}
+        onOpenChange={(open) => {
+          if (!open) closeCreate();
+          else setCreateOpen(true);
+        }}
+      >
         <DialogContent>
-          <DialogHeader>
-            <DialogTitle>New group</DialogTitle>
-            <DialogDescription>
-              Groups are shared across users and protected projects.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogBody className="space-y-4">
-            {createErr ? (
-              <div
-                role="alert"
-                className="rounded-md border border-danger-edge bg-danger-bg px-3 py-2 text-sm text-danger-fg"
+          <form
+            className="contents"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleCreate();
+            }}
+          >
+            <DialogHeader>
+              <DialogTitle>New group</DialogTitle>
+              <DialogDescription>
+                Groups are shared across users and protected projects.
+              </DialogDescription>
+            </DialogHeader>
+            <DialogBody>
+              {createErr ? (
+                <div
+                  role="alert"
+                  className="rounded-md border border-danger-edge bg-danger-bg px-3 py-2 text-sm text-danger-fg"
+                >
+                  {createErr}
+                </div>
+              ) : null}
+              <Field>
+                <FieldLabel htmlFor="new-group-name">Name</FieldLabel>
+                <Input
+                  id="new-group-name"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="ops"
+                />
+                <FieldDescription>
+                  Lowercase letters, digits, hyphens, underscores, or dots.
+                </FieldDescription>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="new-group-desc">Description</FieldLabel>
+                <Input
+                  id="new-group-desc"
+                  value={newDesc}
+                  onChange={(e) => setNewDesc(e.target.value)}
+                  placeholder="Optional description"
+                />
+              </Field>
+            </DialogBody>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={createBusy}
+                onClick={closeCreate}
               >
-                {createErr}
-              </div>
-            ) : null}
-            <Field>
-              <FieldLabel htmlFor="new-group-name">Name</FieldLabel>
-              <Input
-                id="new-group-name"
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                placeholder="ops"
-              />
-              <FieldDescription>
-                Lowercase letters, digits, hyphens, underscores, or dots.
-              </FieldDescription>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="new-group-desc">Description</FieldLabel>
-              <Input
-                id="new-group-desc"
-                value={newDesc}
-                onChange={(e) => setNewDesc(e.target.value)}
-                placeholder="Optional description"
-              />
-            </Field>
-          </DialogBody>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setCreateOpen(false)}>
-              Cancel
-            </Button>
-            <ActionButton onAction={handleCreate}>Create group</ActionButton>
-          </DialogFooter>
+                Cancel
+              </Button>
+              <ActionButton type="submit" busy={createBusy}>
+                Create group
+              </ActionButton>
+            </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
       <Dialog
         open={editTarget !== null}
         onOpenChange={(open) => {
+          if (!open && editBusy) return;
           if (!open) setEditTarget(null);
         }}
       >
         <DialogContent>
-          <DialogHeader>
-            <DialogTitle>
-              Edit group {editTarget ? editTarget.name : ""}
-            </DialogTitle>
-          </DialogHeader>
-          <DialogBody className="space-y-4">
-            <Field>
-              <FieldLabel htmlFor="edit-group-desc">Description</FieldLabel>
-              <Input
-                id="edit-group-desc"
-                value={editDesc}
-                onChange={(e) => setEditDesc(e.target.value)}
-                placeholder="Optional description"
-              />
-            </Field>
-          </DialogBody>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setEditTarget(null)}>
-              Cancel
-            </Button>
-            <ActionButton onAction={handleEdit}>Save</ActionButton>
-          </DialogFooter>
+          <form
+            className="contents"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleEdit();
+            }}
+          >
+            <DialogHeader>
+              <DialogTitle>
+                Edit group {editTarget ? editTarget.name : ""}
+              </DialogTitle>
+            </DialogHeader>
+            <DialogBody>
+              <Field>
+                <FieldLabel htmlFor="edit-group-desc">Description</FieldLabel>
+                <Input
+                  id="edit-group-desc"
+                  value={editDesc}
+                  onChange={(e) => setEditDesc(e.target.value)}
+                  placeholder="Optional description"
+                />
+              </Field>
+            </DialogBody>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={editBusy}
+                onClick={() => setEditTarget(null)}
+              >
+                Cancel
+              </Button>
+              <ActionButton type="submit" busy={editBusy}>
+                Save
+              </ActionButton>
+            </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 

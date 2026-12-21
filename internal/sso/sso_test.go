@@ -126,4 +126,26 @@ func TestSSOLoginPortalAndLogoutFlow(t *testing.T) {
 	if len(sessions) != 0 {
 		t.Fatalf("expected 0 active sessions after logout, got %d", len(sessions))
 	}
+
+	// 6. Non-JSON Content-Type rejected with 415.
+	req = httptest.NewRequest(http.MethodPost, "/_auth/login", bytes.NewBufferString(`{"username":"alice","password":"super-strong-pass"}`))
+	req.Header.Set("X-Aegis-Internal-Secret", secret)
+	req.Header.Set("Content-Type", "text/plain")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	rec = httptest.NewRecorder()
+	h.HandleLogin(rec, req)
+	if rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 for text/plain Content-Type, got %d", rec.Code)
+	}
+
+	// 7. Origin with non-443 port rejected with 403.
+	req = httptest.NewRequest(http.MethodPost, "/_auth/login", bytes.NewBufferString(`{"username":"alice","password":"super-strong-pass"}`))
+	req.Header.Set("X-Aegis-Internal-Secret", secret)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "https://auth.example.com:8443")
+	rec = httptest.NewRecorder()
+	h.HandleLogin(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-443 Origin port, got %d", rec.Code)
+	}
 }

@@ -74,32 +74,38 @@ func (s *Server) validateProjectPayload(ctx context.Context, body projectPayload
 	}
 
 	mtls, ssoOn, tok := body.MTLSEnabled, body.SSOEnabled, body.TokenEnabled
+	var groups []string
+	var pubPaths []string
+	match := store.MatchAny
 	if authMode == store.AuthModePublic {
 		mtls, ssoOn, tok = false, false, false
+		groups = []string{}
+		pubPaths = []string{}
 	} else {
 		if !mtls && !ssoOn && !tok {
 			return store.ProjectInput{}, errors.New("protected project must enable at least one auth method (mtls, sso, or token)")
 		}
-		if ssoOn && !ssoCfg.Enabled {
-			return store.ProjectInput{}, errors.New("SSO is not set up on this server; run `aegis init sso` first")
+		if ssoOn {
+			if !ssoCfg.Enabled {
+				return store.ProjectInput{}, errors.New("SSO is not set up on this server; run `aegis init sso` first")
+			}
+			serverDomain, _ := s.store.GetDomain(ctx)
+			if serverDomain != "" && domain != serverDomain && !strings.HasSuffix(domain, "."+serverDomain) {
+				return store.ProjectInput{}, fmt.Errorf("SSO project domain %q must be under server domain %q", domain, serverDomain)
+			}
 		}
-	}
-
-	groups, err := caddy.NormalizeGroups(body.Groups)
-	if err != nil {
-		return store.ProjectInput{}, err
-	}
-	match := strings.ToLower(strings.TrimSpace(body.GroupsMatch))
-	if match == "" {
-		match = store.MatchAny
-	}
-	if match != store.MatchAny && match != store.MatchAll {
-		return store.ProjectInput{}, errors.New("groups_match must be 'any' or 'all'")
-	}
-
-	pubPaths, err := caddy.NormalizePublicPaths(body.PublicPaths)
-	if err != nil {
-		return store.ProjectInput{}, err
+		groups, err = caddy.NormalizeGroups(body.Groups)
+		if err != nil {
+			return store.ProjectInput{}, err
+		}
+		rawMatch := strings.ToLower(strings.TrimSpace(body.GroupsMatch))
+		if rawMatch != "" && rawMatch != store.MatchAny {
+			return store.ProjectInput{}, errors.New("groups_match must be 'any'")
+		}
+		pubPaths, err = caddy.NormalizePublicPaths(body.PublicPaths)
+		if err != nil {
+			return store.ProjectInput{}, err
+		}
 	}
 
 	enabled := true
@@ -245,6 +251,9 @@ func (s *Server) handleProjectCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+
 	in, err := s.validateProjectPayload(ctx, body, "")
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -280,6 +289,15 @@ func (s *Server) handleProjectCreate(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleProjectUpdate(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	var body projectPayload
+	if err := decodeJSON(r, &body, 32*1024); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+
 	existing, err := s.store.GetProjectByNameOrDomain(ctx, r.PathValue("id"))
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, fmt.Sprintf("Project %s not found.", r.PathValue("id")))
@@ -290,11 +308,6 @@ func (s *Server) handleProjectUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var body projectPayload
-	if err := decodeJSON(r, &body, 32*1024); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
 	in, err := s.validateProjectPayload(ctx, body, existing.ProxySecret)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -339,6 +352,9 @@ func (s *Server) handleProjectUpdate(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleProjectDelete(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+
 	existing, err := s.store.GetProjectByNameOrDomain(ctx, r.PathValue("id"))
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, fmt.Sprintf("Project %s not found.", r.PathValue("id")))
@@ -348,13 +364,16 @@ func (s *Server) handleProjectDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	panelProj, _ := s.store.GetPanelProject(ctx)
+	wasPanel := panelProj != nil && panelProj.ID == existing.ID
+
 	if err := s.store.DeleteProject(ctx, existing.ID); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if err := s.syncCaddy(ctx); err != nil {
 		// Restore deleted project on reload failure.
-		_, _ = s.store.CreateProject(ctx, store.ProjectInput{
+		restored, rErr := s.store.CreateProject(ctx, store.ProjectInput{
 			Name: existing.Name, Domain: existing.Domain, Upstream: existing.Upstream,
 			Enabled: existing.Enabled, AuthMode: existing.AuthMode,
 			MTLSEnabled: existing.MTLSEnabled, SSOEnabled: existing.SSOEnabled,
@@ -363,6 +382,9 @@ func (s *Server) handleProjectDelete(w http.ResponseWriter, r *http.Request) {
 			PublicPaths: existing.PublicPaths,
 			Note:        existing.Note,
 		})
+		if rErr == nil && restored != nil && wasPanel {
+			_ = s.store.SetPanelProjectID(ctx, restored.ID)
+		}
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -407,6 +429,9 @@ func (s *Server) handleFrontendAdd(w http.ResponseWriter, r *http.Request) {
 	upstream := "127.0.0.1:" + strconv.Itoa(port)
 
 	ctx := r.Context()
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+
 	ssoCfg, _ := s.store.GetSSOConfig(ctx)
 	if ssoCfg.Enabled && host == ssoCfg.Host {
 		writeErr(w, http.StatusConflict, "frontend host cannot match SSO portal host")
@@ -476,6 +501,17 @@ func (s *Server) handleFrontendAdd(w http.ResponseWriter, r *http.Request) {
 	if err := s.syncCaddy(ctx); err != nil {
 		if existing == nil {
 			_ = s.store.DeleteProject(ctx, saved.ID)
+			_ = s.store.SetSetting(ctx, store.SettingPanelProjectID, "")
+		} else {
+			_, _ = s.store.UpdateProject(ctx, existing.ID, store.ProjectInput{
+				Name: existing.Name, Domain: existing.Domain, Upstream: existing.Upstream,
+				Enabled: existing.Enabled, AuthMode: existing.AuthMode,
+				MTLSEnabled: existing.MTLSEnabled, SSOEnabled: existing.SSOEnabled,
+				TokenEnabled: existing.TokenEnabled, Groups: existing.Groups,
+				GroupsMatch: existing.GroupsMatch, ProxySecret: existing.ProxySecret,
+				PublicPaths: existing.PublicPaths, Note: existing.Note,
+			})
+			_ = s.store.SetPanelProjectID(ctx, existing.ID)
 		}
 		_ = s.store.SetSetting(ctx, store.SettingPanelGroup, prevGroup)
 		writeErr(w, http.StatusBadGateway, err.Error())
@@ -496,6 +532,9 @@ func (s *Server) handleFrontendAdd(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleFrontendRemove(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+
 	existing, err := s.store.GetPanelProject(ctx)
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, "No web panel frontend is registered.")
@@ -510,6 +549,17 @@ func (s *Server) handleFrontendRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.syncCaddy(ctx); err != nil {
+		restored, rErr := s.store.CreateProject(ctx, store.ProjectInput{
+			Name: existing.Name, Domain: existing.Domain, Upstream: existing.Upstream,
+			Enabled: existing.Enabled, AuthMode: existing.AuthMode,
+			MTLSEnabled: existing.MTLSEnabled, SSOEnabled: existing.SSOEnabled,
+			TokenEnabled: existing.TokenEnabled, Groups: existing.Groups,
+			GroupsMatch: existing.GroupsMatch, ProxySecret: existing.ProxySecret,
+			PublicPaths: existing.PublicPaths, Note: existing.Note,
+		})
+		if rErr == nil && restored != nil {
+			_ = s.store.SetPanelProjectID(ctx, restored.ID)
+		}
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}

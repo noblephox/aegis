@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -25,6 +26,7 @@ type Handler struct {
 	logger         *logging.Logger
 	ipLimiter      *auth.FailureLimiter
 	userLimiter    *auth.FailureLimiter
+	verifySem      chan struct{}
 	nowFunc        func() time.Time
 }
 
@@ -44,6 +46,7 @@ func NewHandler(st *store.Store, internalSecret string) *Handler {
 		internalSecret: internalSecret,
 		ipLimiter:      auth.NewFailureLimiter(15, 5*time.Minute),
 		userLimiter:    auth.NewFailureLimiter(8, 5*time.Minute),
+		verifySem:      make(chan struct{}, 4),
 		nowFunc:        func() time.Time { return time.Now().UTC() },
 	}
 }
@@ -78,6 +81,16 @@ func (h *Handler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if ct := strings.TrimSpace(r.Header.Get("Content-Type")); ct != "" {
+		if mediaType, _, err := mime.ParseMediaType(ct); err != nil || mediaType != "application/json" {
+			writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"detail": "Content-Type must be application/json."})
+			return
+		}
+	} else {
+		writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"detail": "Content-Type must be application/json."})
+		return
+	}
+
 	var body struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -107,6 +120,37 @@ func (h *Handler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Cap concurrent Argon2id verifications (64 MiB each) so a request flood
+	// cannot OOM-kill the daemon or bypass rate limits with parallel bursts.
+	if h.verifySem != nil {
+		waitTimer := time.NewTimer(2 * time.Second)
+		select {
+		case h.verifySem <- struct{}{}:
+			waitTimer.Stop()
+			defer func() { <-h.verifySem }()
+		case <-ctx.Done():
+			waitTimer.Stop()
+			return
+		case <-waitTimer.C:
+			w.Header().Set("Retry-After", "2")
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "Authentication service is busy. Please try again."})
+			return
+		}
+		// Re-check rate limits after waiting for a slot so concurrent bursts
+		// are rejected once earlier attempts record failures.
+		now = h.now()
+		if limited, wait := h.ipLimiter.RetryAfter(clientIP, now); limited {
+			h.logEvent(logging.Event{Level: "warn", Component: "sso", Event: "sso.login.ratelimited", Actor: username, Host: cfg.Host, IP: clientIP, Detail: "ip rate limit"})
+			writeRateLimited(w, wait)
+			return
+		}
+		if limited, wait := h.userLimiter.RetryAfter(username, now); limited {
+			h.logEvent(logging.Event{Level: "warn", Component: "sso", Event: "sso.login.ratelimited", Actor: username, Host: cfg.Host, IP: clientIP, Detail: "user rate limit"})
+			writeRateLimited(w, wait)
+			return
+		}
+	}
+
 	user, err := h.store.GetUserByUsername(ctx, username)
 	hashToCheck := auth.DummyHash
 	canLogin := false
@@ -124,7 +168,6 @@ func (h *Handler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.ipLimiter.Reset(clientIP)
 	h.userLimiter.Reset(username)
 
 	rawSession, sessionHash, err := auth.GenerateSessionToken()
@@ -182,9 +225,16 @@ func (h *Handler) HandleLogout(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	cfg, _ := h.store.GetSSOConfig(ctx)
+	cfg, err := h.store.GetSSOConfig(ctx)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"detail": "Could not sign out."})
+		return
+	}
 	if c, err := r.Cookie(auth.SessionCookieName); err == nil && strings.TrimSpace(c.Value) != "" {
-		_ = h.store.DeleteSSOSessionByHash(ctx, auth.HashToken(c.Value))
+		if err := h.store.DeleteSSOSessionByHash(ctx, auth.HashToken(c.Value)); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"detail": "Could not revoke session."})
+			return
+		}
 		h.logEvent(logging.Event{Level: "info", Component: "sso", Event: "sso.logout", Host: expectedHost, Method: "sso", IP: extractClientIP(r)})
 	}
 
@@ -257,6 +307,9 @@ func checkSameOriginCSRF(r *http.Request, expectedHost string) bool {
 	}
 	u, err := url.Parse(origin)
 	if err != nil || u.Scheme != "https" {
+		return false
+	}
+	if port := u.Port(); port != "" && port != "443" {
 		return false
 	}
 	return strings.EqualFold(u.Hostname(), expectedHost)

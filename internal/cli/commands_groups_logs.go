@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -17,7 +18,7 @@ import (
 
 func newGroupsCmd(f *appFlags) *cobra.Command {
 	grpCmd := &cobra.Command{
-		Use:     "groups [name]",
+		Use:     "groups <name>",
 		Aliases: []string{"group"},
 		Short:   "Manage access-control groups (assigned to users and projects)",
 		Long: `Groups are a fixed category managed independently from users and projects.
@@ -33,7 +34,14 @@ any protected project; aegis init webpanel creates the sudo group (or your
 			if len(args) == 0 {
 				return cmd.Help()
 			}
-			return showGroup(cmd, f, args[0])
+			name := args[0]
+			err := showGroup(cmd, f, name)
+			if err != nil && strings.Contains(err.Error(), "not found") {
+				if s := cmd.SuggestionsFor(name); len(s) > 0 {
+					return fmt.Errorf("%w (did you mean 'aegis groups %s'?)", err, s[0])
+				}
+			}
+			return err
 		},
 	}
 
@@ -117,6 +125,9 @@ any protected project; aegis init webpanel creates the sudo group (or your
 		Short:   "Update a group's description",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if !cmd.Flags().Changed("description") {
+				return fmt.Errorf("nothing to change: pass --description")
+			}
 			var resp struct {
 				Group store.Group `json:"group"`
 			}

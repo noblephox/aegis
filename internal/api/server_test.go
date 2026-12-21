@@ -236,4 +236,81 @@ func TestUnifiedAPIUnixRootAndPanelSudoParity(t *testing.T) {
 	if !sawRoot || !sawAlice {
 		t.Fatalf("expected both root and alice in audit log, got %+v", auditResp.Entries)
 	}
+
+	// Public panel never trusts X-Forwarded-User (always attributes to "anonymous").
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/status", nil)
+	req.Header.Set("Authorization", "Bearer backend-tok")
+	req.Header.Set("X-Forwarded-User", "spoofed-admin")
+	rec = httptest.NewRecorder()
+	loopHandler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on public panel status, got %d", rec.Code)
+	}
+	var stResp struct {
+		Actor string `json:"actor"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &stResp)
+	if stResp.Actor != "anonymous" {
+		t.Fatalf("expected public panel actor=anonymous, got %q", stResp.Actor)
+	}
+
+	// Loopback cannot call root-only /api/v1/frontend.
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/frontend", bytes.NewBufferString(`{"host":"aegis.example.com","port":3100}`))
+	req.Header.Set("Authorization", "Bearer backend-tok")
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	loopHandler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on loopback POST /api/v1/frontend, got %d", rec.Code)
+	}
+
+	// Negative validity days rejected with 400.
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/users/alice/token", bytes.NewBufferString(`{"expires_days":-1}`))
+	req.Header.Set("Authorization", "Bearer backend-tok")
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	loopHandler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on negative expires_days, got %d", rec.Code)
+	}
+
+	// Public project strips hidden groups.
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/projects", bytes.NewBufferString(`{"name":"Pub","domain":"pub.example.com","upstream":"127.0.0.1:4100","auth_mode":"public","groups":["sudo"]}`))
+	req.Header.Set("Authorization", "Bearer backend-tok")
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	loopHandler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for public project, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var pubResp struct {
+		Project struct {
+			Groups []string `json:"groups"`
+		} `json:"project"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &pubResp)
+	if len(pubResp.Project.Groups) != 0 {
+		t.Fatalf("expected public project to have 0 groups, got %v", pubResp.Project.Groups)
+	}
+
+	// Disabling the panel project blocks loopback panel API with 403.
+	resp = doUnix(http.MethodPut, "/api/v1/projects/aegis.example.com", map[string]any{
+		"name":      "Aegis Panel",
+		"domain":    "aegis.example.com",
+		"upstream":  "127.0.0.1:3100",
+		"enabled":   false,
+		"auth_mode": "public",
+		"groups":    []string{},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 disabling panel project, got %d", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/status", nil)
+	req.Header.Set("Authorization", "Bearer backend-tok")
+	rec = httptest.NewRecorder()
+	loopHandler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when panel project is disabled, got %d", rec.Code)
+	}
 }

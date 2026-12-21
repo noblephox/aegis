@@ -1,8 +1,7 @@
-import { notFound } from "next/navigation";
-
 import { UserDetailScreen } from "@/app/(panel)/_components/user-detail-screen";
 import { serverAegisApi } from "@/lib/aegis-server-api";
 import { getOperatorContext } from "@/lib/operator-context";
+import { orNotFound } from "@/lib/server-api";
 
 export const dynamic = "force-dynamic";
 
@@ -13,11 +12,10 @@ export default async function UserDetailPage({
 }) {
   const { username } = await params;
   const [data, groupsData, operator] = await Promise.all([
-    serverAegisApi.userGet(username).catch(() => null),
+    orNotFound(serverAegisApi.userGet(username)),
     serverAegisApi.groupsList(),
     getOperatorContext(),
   ]);
-  if (!data?.user) notFound();
   return (
     <UserDetailScreen
       initialUser={data.user}

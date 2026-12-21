@@ -94,6 +94,12 @@ function siblingCheckbox(from: HTMLElement, step: 1 | -1): HTMLElement | null {
 
 /** The BulkBar's own 150ms: the column comes and goes with it. */
 const SLIDE_MS = 150
+/**
+ * Small grace window past `SLIDE_MS` so CSS animations that begin on the next
+ * paint frame always reach 100% (`0px` / `1rem`) before React unmounts the
+ * select column.
+ */
+const SLIDE_SETTLE_MS = SLIDE_MS + 32
 
 /**
  * The selection column's comings and goings: it stays mounted for its way
@@ -126,7 +132,7 @@ export function useSelectSlide(
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
     const timer = window.setTimeout(
       () => setEntering(false),
-      still ? 0 : SLIDE_MS
+      still ? 0 : SLIDE_SETTLE_MS
     )
     return () => window.clearTimeout(timer)
   }, [show, entering, animated])
@@ -137,7 +143,7 @@ export function useSelectSlide(
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
     const timer = window.setTimeout(
       () => setMounted(false),
-      still ? 0 : SLIDE_MS
+      still ? 0 : SLIDE_SETTLE_MS
     )
     return () => window.clearTimeout(timer)
   }, [show, mounted, animated])
@@ -163,7 +169,10 @@ export function SelectHead({ className }: { className?: string }) {
   return (
     <TableHead
       data-cell="select"
-      className={cn("w-(--select-col) p-0 first:pl-0 [&+th]:pl-2", className)}
+      className={cn(
+        "w-(--select-col) p-0 first:pl-0 [&+th]:pl-(--select-next-pl)",
+        className
+      )}
     >
       <span className="sr-only">Select</span>
     </TableHead>
@@ -187,7 +196,7 @@ export function SelectCell({
       data-cell="select"
       inert={leaving || undefined}
       aria-hidden={leaving || undefined}
-      className="p-0 first:pl-0 [&+td]:pl-2"
+      className="p-0 first:pl-0 [&+td]:pl-(--select-next-pl)"
     >
       <span data-select-hit="">
         <SelectRowCheckbox {...props} />

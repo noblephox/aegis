@@ -134,7 +134,7 @@ Ashy apps; other apps can ignore it.`,
 	})
 
 	// add
-	var addHost, addUpstream, addAuth, addMatch, addNote string
+	var addHost, addUpstream, addAuth, addNote string
 	var addGroups, addPubPaths []string
 	addCmd := &cobra.Command{
 		Use:   "add <name>",
@@ -159,7 +159,7 @@ Ashy apps; other apps can ignore it.`,
 				"sso_enabled":   ssoOn,
 				"token_enabled": tok,
 				"groups":        splitCSV(addGroups),
-				"groups_match":  addMatch,
+				"groups_match":  store.MatchAny,
 				"public_paths":  splitCSV(addPubPaths),
 				"note":          addNote,
 			}, &resp); err != nil {
@@ -183,8 +183,7 @@ Ashy apps; other apps can ignore it.`,
 	addCmd.Flags().StringVar(&addHost, "host", "", "Project domain (e.g. grafana.example.com)")
 	addCmd.Flags().StringVar(&addUpstream, "upstream", "", "Local address to proxy to (e.g. 127.0.0.1:3000)")
 	addCmd.Flags().StringVar(&addAuth, "auth", "mtls", "public, or any of mtls,sso,token (comma-separated)")
-	addCmd.Flags().StringSliceVarP(&addGroups, "groups", "g", nil, "Comma-separated groups allowed in (empty: any user)")
-	addCmd.Flags().StringVar(&addMatch, "match", "any", "Users need any | all of the groups")
+	addCmd.Flags().StringSliceVarP(&addGroups, "groups", "g", nil, "Comma-separated groups allowed in (empty denies everyone on protected projects)")
 	addCmd.Flags().StringSliceVar(&addPubPaths, "public-path", nil, "Path pattern that skips auth (e.g. /webhook/*); repeatable")
 	addCmd.Flags().StringVar(&addNote, "note", "", "Free-text note")
 	_ = addCmd.MarkFlagRequired("host")
@@ -192,7 +191,7 @@ Ashy apps; other apps can ignore it.`,
 	projCmd.AddCommand(addCmd)
 
 	// edit
-	var edName, edHost, edUpstream, edAuth, edMatch, edNote string
+	var edName, edHost, edUpstream, edAuth, edNote string
 	var edGroups, edPubPaths []string
 	editCmd := &cobra.Command{
 		Use:   "edit <name-or-domain>",
@@ -201,7 +200,7 @@ Ashy apps; other apps can ignore it.`,
   sudo aegis projects edit grafana.example.com --upstream 127.0.0.1:3001`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().NFlag() == countGlobalFlags(cmd) {
-				return fmt.Errorf("nothing to change: pass at least one of --name, --host, --upstream, --auth, --groups, --match, --public-path, --note")
+				return fmt.Errorf("nothing to change: pass at least one of --name, --host, --upstream, --auth, --groups, --public-path, --note")
 			}
 			c := NewClient(f.socket)
 			var cur struct {
@@ -221,7 +220,7 @@ Ashy apps; other apps can ignore it.`,
 				"sso_enabled":   p.SSOEnabled,
 				"token_enabled": p.TokenEnabled,
 				"groups":        p.Groups,
-				"groups_match":  p.GroupsMatch,
+				"groups_match":  store.MatchAny,
 				"public_paths":  p.PublicPaths,
 				"note":          p.Note,
 			}
@@ -246,9 +245,6 @@ Ashy apps; other apps can ignore it.`,
 			}
 			if cmd.Flags().Changed("groups") {
 				payload["groups"] = splitCSV(edGroups)
-			}
-			if cmd.Flags().Changed("match") {
-				payload["groups_match"] = edMatch
 			}
 			if cmd.Flags().Changed("public-path") {
 				payload["public_paths"] = splitCSV(edPubPaths)
@@ -275,7 +271,6 @@ Ashy apps; other apps can ignore it.`,
 	editCmd.Flags().StringVar(&edUpstream, "upstream", "", "Local address to proxy to (e.g. 127.0.0.1:3000)")
 	editCmd.Flags().StringVar(&edAuth, "auth", "", "public, or any of mtls,sso,token (comma-separated)")
 	editCmd.Flags().StringSliceVarP(&edGroups, "groups", "g", nil, "Comma-separated groups allowed in; replaces the list")
-	editCmd.Flags().StringVar(&edMatch, "match", "", "Users need any | all of the groups")
 	editCmd.Flags().StringSliceVar(&edPubPaths, "public-path", nil, "Path pattern that skips auth; replaces the list")
 	editCmd.Flags().StringVar(&edNote, "note", "", "Free-text note; replaces the current one")
 	projCmd.AddCommand(editCmd)
@@ -307,7 +302,7 @@ Ashy apps; other apps can ignore it.`,
 				if err := c.DoJSON(cmd.Context(), http.MethodPut, fmt.Sprintf("/api/v1/projects/%d", p.ID), map[string]any{
 					"name": p.Name, "domain": p.Domain, "upstream": p.Upstream, "enabled": act.enabled,
 					"auth_mode": p.AuthMode, "mtls_enabled": p.MTLSEnabled, "sso_enabled": p.SSOEnabled,
-					"token_enabled": p.TokenEnabled, "groups": p.Groups, "groups_match": p.GroupsMatch,
+					"token_enabled": p.TokenEnabled, "groups": p.Groups, "groups_match": store.MatchAny,
 					"public_paths": p.PublicPaths, "note": p.Note,
 				}, &updated); err != nil {
 					return err

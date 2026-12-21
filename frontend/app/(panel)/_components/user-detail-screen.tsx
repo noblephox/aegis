@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   CheckIcon,
@@ -22,6 +22,7 @@ import {
 
 import { ActionButton } from "@/components/kit/action-button";
 import { ConfirmDialog } from "@/components/kit/confirm-dialog";
+import { SetCrumb } from "@/components/kit/crumbs";
 import { Definition, DefinitionList } from "@/components/kit/definition";
 import { CardGrid } from "@/components/kit/layout";
 import { MultiSelect } from "@/components/kit/multi-select";
@@ -174,6 +175,27 @@ export function UserDetailScreen({
   const [profileLockout, setProfileLockout] = useState<string[] | null>(null);
   const [note, setNote] = useState(initialUser.note);
 
+  const [prevInitial, setPrevInitial] = useState({
+    user: initialUser,
+    sessions: initialSessions,
+  });
+  if (prevInitial.user !== initialUser) {
+    const profileUntouched =
+      note === user.note &&
+      [...groups].sort().join("\0") === [...user.groups].sort().join("\0");
+    setPrevInitial((p) => ({ ...p, user: initialUser }));
+    setUser(initialUser);
+    setEnabled(initialUser.enabled);
+    if (profileUntouched) {
+      setGroups(initialUser.groups);
+      setNote(initialUser.note);
+    }
+  }
+  if (prevInitial.sessions !== initialSessions) {
+    setPrevInitial((p) => ({ ...p, sessions: initialSessions }));
+    setSessions(initialSessions);
+  }
+
   const groupOptions = useMemo(
     () => availableGroups.map((g) => ({ value: g.name, label: g.name })),
     [availableGroups],
@@ -184,6 +206,7 @@ export function UserDetailScreen({
     null,
   );
   const [modalErr, setModalErr] = useState<string | null>(null);
+  const [credBusy, setCredBusy] = useState(false);
 
   // mTLS dialog state
   const [mtlsDays, setMtlsDays] = useState<number | null>(90);
@@ -218,27 +241,16 @@ export function UserDetailScreen({
   }
 
   async function setAccountEnabled(next: boolean) {
-    try {
-      const res = await aegisApi.userUpdate(user.username, { enabled: next });
-      setUser(res.user);
-      setEnabled(res.user.enabled);
-      if (!res.user.enabled) setSessions([]);
-      toast.add({
-        type: "success",
-        title: res.user.enabled
-          ? `Enabled ${res.user.username}`
-          : `Disabled ${res.user.username}`,
-      });
-    } catch (err) {
-      toast.add({
-        type: "error",
-        title:
-          err instanceof Error && err.message
-            ? err.message
-            : "Could not update account status.",
-      });
-      throw err;
-    }
+    const res = await aegisApi.userUpdate(user.username, { enabled: next });
+    setUser(res.user);
+    setEnabled(res.user.enabled);
+    if (!res.user.enabled) setSessions([]);
+    toast.add({
+      type: "success",
+      title: res.user.enabled
+        ? `Enabled ${res.user.username}`
+        : `Disabled ${res.user.username}`,
+    });
   }
 
   async function saveProfile(confirmed = false) {
@@ -281,20 +293,32 @@ export function UserDetailScreen({
     setCredModal(kind);
   }
 
-  function resetCredModalState() {
-    setModalErr(null);
-    setIssuedMTLS(null);
-    setDownloadedFiles({});
-    setIssuedToken(null);
-    setSsoPassword("");
-    setShowSsoPassword(false);
-    setSavedSsoPassword(null);
+  const credSubmitBusy = useRef(false);
+
+  function resetCredModalState(kind: "mtls" | "token" | "sso") {
+    if (kind === "mtls") {
+      setIssuedMTLS(null);
+      setDownloadedFiles({});
+    } else if (kind === "token") {
+      setIssuedToken(null);
+    } else {
+      setSsoPassword("");
+      setShowSsoPassword(false);
+      setSavedSsoPassword(null);
+    }
+    if (credModal === null) {
+      setModalErr(null);
+    }
   }
 
   async function submitMTLS() {
+    if (credSubmitBusy.current) return;
+    credSubmitBusy.current = true;
+    setCredBusy(true);
     setModalErr(null);
     const rotate = Boolean(user.mtls);
-    const days = mtlsDays && mtlsDays >= 1 ? mtlsDays : 90;
+    const rawDays = mtlsDays ?? 90;
+    const days = Number.isFinite(rawDays) && rawDays >= 1 ? Math.round(rawDays) : 90;
     try {
       const res = rotate
         ? await aegisApi.userMTLSRotate(user.username, {
@@ -319,13 +343,20 @@ export function UserDetailScreen({
           ? err.message
           : "Could not issue certificate.",
       );
+    } finally {
+      credSubmitBusy.current = false;
+      setCredBusy(false);
     }
   }
 
   async function submitToken() {
+    if (credSubmitBusy.current) return;
+    credSubmitBusy.current = true;
+    setCredBusy(true);
     setModalErr(null);
     const rotate = Boolean(user.token);
-    const expiresDays = tokenExpDays && tokenExpDays > 0 ? tokenExpDays : 0;
+    const rawExp = tokenExpDays ?? 0;
+    const expiresDays = Number.isFinite(rawExp) && rawExp > 0 ? Math.round(rawExp) : 0;
     const opts = {
       custom_token: customToken.trim() || undefined,
       expires_days: expiresDays > 0 ? expiresDays : undefined,
@@ -349,15 +380,21 @@ export function UserDetailScreen({
           ? err.message
           : "Could not issue token.",
       );
+    } finally {
+      credSubmitBusy.current = false;
+      setCredBusy(false);
     }
   }
 
   async function submitSSO() {
+    if (credSubmitBusy.current) return;
     setModalErr(null);
     if (ssoPassword.length < 8) {
       setModalErr("Password must be at least 8 characters.");
       return;
     }
+    credSubmitBusy.current = true;
+    setCredBusy(true);
     const chosen = ssoPassword;
     try {
       const res = await aegisApi.userSSOSetPassword(user.username, chosen);
@@ -377,16 +414,21 @@ export function UserDetailScreen({
           ? err.message
           : "Could not update password.",
       );
+    } finally {
+      credSubmitBusy.current = false;
+      setCredBusy(false);
     }
   }
 
   async function revokeSessions() {
     const res = await aegisApi.userSessionsRevoke(user.username);
-    await reloadUserOnly();
+    setSessions([]);
+    setUser((prev) => ({ ...prev, active_sessions: 0 }));
     toast.add({
       type: "success",
       title: `Revoked ${res.revoked} active SSO session(s).`,
     });
+    void reloadUserOnly().catch(() => {});
   }
 
   function downloadBundleFile(
@@ -412,6 +454,7 @@ export function UserDetailScreen({
 
   return (
     <>
+      <SetCrumb segment={user.username} label={user.username} />
       <PageHeader
         title={user.username}
         mono
@@ -437,7 +480,12 @@ export function UserDetailScreen({
               <ActionButton
                 variant="outline"
                 icon={<PlayIcon aria-hidden />}
-                onAction={() => setAccountEnabled(true).catch(() => {})}
+                onAction={() =>
+                  attempt(
+                    () => setAccountEnabled(true),
+                    "Could not enable account.",
+                  )
+                }
               >
                 Enable
               </ActionButton>
@@ -688,10 +736,11 @@ export function UserDetailScreen({
       <Dialog
         open={credModal === "mtls"}
         onOpenChange={(open) => {
+          if (!open && credBusy) return;
           if (!open) setCredModal(null);
         }}
         onOpenChangeComplete={(open) => {
-          if (!open) resetCredModalState();
+          if (!open) resetCredModalState("mtls");
         }}
       >
         <DialogContent>
@@ -832,6 +881,7 @@ export function UserDetailScreen({
                     onValueChange={setMtlsDays}
                     min={1}
                     max={3650}
+                    step={1}
                     unit="days"
                   />
                 </Field>
@@ -855,6 +905,7 @@ export function UserDetailScreen({
                 <Button
                   type="button"
                   variant="outline"
+                  disabled={credBusy}
                   onClick={() => setCredModal(null)}
                 >
                   Cancel
@@ -862,7 +913,7 @@ export function UserDetailScreen({
                 <ActionButton
                   type="submit"
                   icon={<RotateCwIcon aria-hidden />}
-                  onAction={submitMTLS}
+                  busy={credBusy}
                 >
                   {user.mtls ? "Rotate cert" : "Issue cert"}
                 </ActionButton>
@@ -876,10 +927,11 @@ export function UserDetailScreen({
       <Dialog
         open={credModal === "token"}
         onOpenChange={(open) => {
+          if (!open && credBusy) return;
           if (!open) setCredModal(null);
         }}
         onOpenChangeComplete={(open) => {
-          if (!open) resetCredModalState();
+          if (!open) resetCredModalState("token");
         }}
       >
         <DialogContent>
@@ -954,6 +1006,7 @@ export function UserDetailScreen({
                     onValueChange={setTokenExpDays}
                     min={0}
                     max={3650}
+                    step={1}
                     unit="days"
                   />
                   <FieldDescription>0 means never expires.</FieldDescription>
@@ -963,6 +1016,7 @@ export function UserDetailScreen({
                 <Button
                   type="button"
                   variant="outline"
+                  disabled={credBusy}
                   onClick={() => setCredModal(null)}
                 >
                   Cancel
@@ -970,7 +1024,7 @@ export function UserDetailScreen({
                 <ActionButton
                   type="submit"
                   icon={<RotateCwIcon aria-hidden />}
-                  onAction={submitToken}
+                  busy={credBusy}
                 >
                   {user.token ? "Rotate token" : "Issue token"}
                 </ActionButton>
@@ -984,10 +1038,11 @@ export function UserDetailScreen({
       <Dialog
         open={credModal === "sso"}
         onOpenChange={(open) => {
+          if (!open && credBusy) return;
           if (!open) setCredModal(null);
         }}
         onOpenChangeComplete={(open) => {
-          if (!open) resetCredModalState();
+          if (!open) resetCredModalState("sso");
         }}
       >
         <DialogContent>
@@ -1097,11 +1152,12 @@ export function UserDetailScreen({
                 <Button
                   type="button"
                   variant="outline"
+                  disabled={credBusy}
                   onClick={() => setCredModal(null)}
                 >
                   Cancel
                 </Button>
-                <ActionButton type="submit" onAction={submitSSO}>
+                <ActionButton type="submit" busy={credBusy}>
                   {user.sso ? "Rotate password" : "Enable SSO"}
                 </ActionButton>
               </DialogFooter>
@@ -1124,8 +1180,7 @@ export function UserDetailScreen({
         typeToConfirm={user.username}
         action="Save anyway"
         onConfirm={async () => {
-          await attempt(() => saveProfile(true), "Could not save profile.");
-          setProfileLockout(null);
+          await saveProfile(true);
         }}
       />
       <ConfirmDialog
@@ -1149,7 +1204,6 @@ export function UserDetailScreen({
         action="Disable account"
         onConfirm={async () => {
           await setAccountEnabled(false);
-          setDisableOpen(false);
         }}
       />
       <ConfirmDialog
@@ -1187,7 +1241,8 @@ export function UserDetailScreen({
               : "Revoke"
         }
         onConfirm={async () => {
-          if (confirmKind === "user") {
+          const kind = confirmKind;
+          if (kind === "user") {
             await aegisApi.userDelete(user.username);
             toast.add({
               type: "success",
@@ -1196,17 +1251,21 @@ export function UserDetailScreen({
             router.push("/users");
             return;
           }
-          if (confirmKind === "mtls") {
+          if (kind === "mtls") {
             await aegisApi.userMTLSRevoke(user.username);
+            setUser((prev) => ({ ...prev, mtls: null }));
             toast.add({ type: "success", title: "Revoked mTLS certificate." });
-          } else if (confirmKind === "token") {
+          } else if (kind === "token") {
             await aegisApi.userTokenRevoke(user.username);
+            setUser((prev) => ({ ...prev, token: null }));
             toast.add({ type: "success", title: "Revoked API token." });
-          } else if (confirmKind === "sso") {
+          } else if (kind === "sso") {
             await aegisApi.userSSODisable(user.username);
+            setUser((prev) => ({ ...prev, sso: null, active_sessions: 0 }));
+            setSessions([]);
             toast.add({ type: "success", title: "Disabled SSO login." });
           }
-          await reloadUserOnly();
+          void reloadUserOnly().catch(() => {});
         }}
       />
     </>

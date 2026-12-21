@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/noblephox/aegis/internal/auth"
 	"github.com/noblephox/aegis/internal/store"
 )
 
@@ -40,6 +41,15 @@ func writeDaemonProxy(b *strings.Builder, indent, listenAddr, internalSecret str
 	fmt.Fprintf(b, "%s}\n", indent)
 }
 
+// writeStripSessionCookie removes the SSO session cookie, and only that one,
+// from the request an app receives. The cookie is valid on every *.<domain>
+// project, so an app that saw it could use it on the user's other apps. It
+// belongs in the app-facing reverse_proxy: forward_auth still needs the cookie.
+func writeStripSessionCookie(b *strings.Builder, indent string) {
+	fmt.Fprintf(b, "%sheader_up Cookie `(^|;\\s*)%s=[^;]*` \"\"\n", indent, auth.SessionCookieName)
+	fmt.Fprintf(b, "%sheader_up Cookie `^;\\s*` \"\"\n", indent)
+}
+
 // writeAccessLog emits Caddy's native rolling JSON access log block when enabled.
 func writeAccessLog(b *strings.Builder, indent string, params RenderParams) {
 	if !params.LogPolicy.CaddyAccessLogs || strings.TrimSpace(params.LogDir) == "" {
@@ -68,7 +78,11 @@ func writeAccessLog(b *strings.Builder, indent string, params RenderParams) {
 	fmt.Fprintf(b, "%s        roll_keep %d\n", indent, rollKeep)
 	fmt.Fprintf(b, "%s        roll_keep_for %dh\n", indent, ttlDays*24)
 	fmt.Fprintf(b, "%s    }\n", indent)
-	fmt.Fprintf(b, "%s    format json\n", indent)
+	// Caddy redacts Authorization and Cookie itself, but not Aegis-Token.
+	fmt.Fprintf(b, "%s    format filter {\n", indent)
+	fmt.Fprintf(b, "%s        request>headers>Aegis-Token delete\n", indent)
+	fmt.Fprintf(b, "%s        wrap json\n", indent)
+	fmt.Fprintf(b, "%s    }\n", indent)
 	fmt.Fprintf(b, "%s}\n", indent)
 }
 
@@ -108,6 +122,7 @@ func RenderSSOCaddy(params RenderParams) string {
 	if params.SSO.PortalSecret != "" {
 		fmt.Fprintf(&b, "            header_up %s %s\n", store.HeaderProxySecret, params.SSO.PortalSecret)
 	}
+	writeStripSessionCookie(&b, "            ")
 	b.WriteString("        }\n")
 	b.WriteString("    }\n")
 	b.WriteString("}\n")
@@ -144,6 +159,7 @@ func RenderProjectPreview(p store.Project, params RenderParams) string {
 //     user out; afterwards any page load is sent to the login portal.
 //   - On token projects the credential is consumed here: Aegis-Token and
 //     Authorization never reach the app.
+//   - The aegis_session cookie never reaches the app; its other cookies do.
 func RenderProjectBlock(p store.Project, params RenderParams, redactSecrets bool) string {
 	internalSecret := params.InternalSecret
 	proxySecret := p.ProxySecret
@@ -159,6 +175,7 @@ func RenderProjectBlock(p store.Project, params RenderParams, redactSecrets bool
 
 	writeUpstream := func(indent string, consumeToken bool) {
 		fmt.Fprintf(&b, "%sreverse_proxy %s {\n", indent, p.Upstream)
+		writeStripSessionCookie(&b, indent+"    ")
 		if consumeToken {
 			fmt.Fprintf(&b, "%s    header_up -Aegis-Token\n", indent)
 			fmt.Fprintf(&b, "%s    header_up -Authorization\n", indent)
@@ -177,11 +194,13 @@ func RenderProjectBlock(p store.Project, params RenderParams, redactSecrets bool
 		return b.String()
 	}
 
-	// TLS client certificates: required when mTLS is the only method,
-	// optional when a session or token may be used instead.
+	// TLS client certificates: required at the handshake only when mTLS is the
+	// sole method and the site has no public paths; otherwise verify_if_given
+	// lets SSO, token, and public-path requests complete the TLS handshake so
+	// Caddy routes them to public handlers or forward_auth.
 	if p.MTLSEnabled {
 		mode := "require_and_verify"
-		if p.SSOEnabled || p.TokenEnabled {
+		if p.SSOEnabled || p.TokenEnabled || len(p.PublicPaths) > 0 {
 			mode = "verify_if_given"
 		}
 		b.WriteString("    tls {\n")

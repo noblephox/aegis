@@ -1,6 +1,6 @@
 module github.com/noblephox/aegis
 
-go 1.26.6
+go 1.26.12
 
 ignore frontend
 

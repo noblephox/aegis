@@ -60,10 +60,27 @@ type Store struct {
 	onMutate func()
 }
 
+// auditTimestampFormat uses fixed-width nanoseconds so SQLite text comparisons
+// (`timestamp < ?`, `MIN(timestamp)`) match chronological order exactly.
+const auditTimestampFormat = "2006-01-02T15:04:05.000000000Z"
+
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
 // Open opens (or creates) the SQLite database at path with WAL mode and foreign keys enforced.
 func Open(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("create db dir: %w", err)
+	}
+	if path != ":memory:" && !strings.HasPrefix(path, "file:") {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			return nil, fmt.Errorf("create db file: %w", err)
+		}
+		_ = f.Close()
+		_ = os.Chmod(path, 0o600)
 	}
 	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&_pragma=synchronous(NORMAL)", path)
 	db, err := sql.Open("sqlite", dsn)
@@ -77,12 +94,17 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("ping sqlite: %w", err)
 	}
-	_ = os.Chmod(path, 0o600)
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		_ = os.Chmod(p, 0o600)
+	}
 
 	s := &Store{db: db, dbPath: path}
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
 		return nil, err
+	}
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		_ = os.Chmod(p, 0o600)
 	}
 	return s, nil
 }
@@ -792,10 +814,16 @@ func (s *Store) DeleteUser(ctx context.Context, username string) error {
 }
 
 func (s *Store) GetUserByUsername(ctx context.Context, username string) (*User, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var u User
 	var en int
 	var ca, ua string
-	err := s.db.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 		SELECT id, username, enabled, note, created_at, updated_at
 		FROM users WHERE username = ?`, username).Scan(&u.ID, &u.Username, &en, &u.Note, &ca, &ua)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -807,17 +835,21 @@ func (s *Store) GetUserByUsername(ctx context.Context, username string) (*User, 
 	u.Enabled = en == 1
 	u.CreatedAt, _ = time.Parse(time.RFC3339, ca)
 	u.UpdatedAt, _ = time.Parse(time.RFC3339, ua)
-	if err := s.hydrateUser(ctx, &u); err != nil {
+	if err := s.hydrateUserQ(ctx, tx, &u); err != nil {
 		return nil, err
 	}
 	return &u, nil
 }
 
 func (s *Store) GetUserByID(ctx context.Context, id int64) (*User, error) {
+	return s.getUserByIDQ(ctx, s.db, id)
+}
+
+func (s *Store) getUserByIDQ(ctx context.Context, q querier, id int64) (*User, error) {
 	var u User
 	var en int
 	var ca, ua string
-	err := s.db.QueryRowContext(ctx, `
+	err := q.QueryRowContext(ctx, `
 		SELECT id, username, enabled, note, created_at, updated_at
 		FROM users WHERE id = ?`, id).Scan(&u.ID, &u.Username, &en, &u.Note, &ca, &ua)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -829,7 +861,7 @@ func (s *Store) GetUserByID(ctx context.Context, id int64) (*User, error) {
 	u.Enabled = en == 1
 	u.CreatedAt, _ = time.Parse(time.RFC3339, ca)
 	u.UpdatedAt, _ = time.Parse(time.RFC3339, ua)
-	if err := s.hydrateUser(ctx, &u); err != nil {
+	if err := s.hydrateUserQ(ctx, q, &u); err != nil {
 		return nil, err
 	}
 	return &u, nil
@@ -874,8 +906,12 @@ func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 }
 
 func (s *Store) hydrateUser(ctx context.Context, u *User) error {
+	return s.hydrateUserQ(ctx, s.db, u)
+}
+
+func (s *Store) hydrateUserQ(ctx context.Context, q querier, u *User) error {
 	// Groups
-	rows, err := s.db.QueryContext(ctx, `SELECT group_name FROM user_groups WHERE user_id = ? ORDER BY group_name ASC`, u.ID)
+	rows, err := q.QueryContext(ctx, `SELECT group_name FROM user_groups WHERE user_id = ? ORDER BY group_name ASC`, u.ID)
 	if err != nil {
 		return err
 	}
@@ -888,13 +924,17 @@ func (s *Store) hydrateUser(ctx context.Context, u *User) error {
 		}
 		u.Groups = append(u.Groups, g)
 	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
 	_ = rows.Close()
 
 	// mTLS (0..1)
 	var m UserMTLS
 	var nb, na, ia string
 	var lu sql.NullString
-	err = s.db.QueryRowContext(ctx, `
+	err = q.QueryRowContext(ctx, `
 		SELECT user_id, ca_id, serial, fingerprint, cert_pem, not_before, not_after, issued_at, last_used_at
 		FROM user_mtls WHERE user_id = ?`, u.ID).Scan(&m.UserID, &m.CAID, &m.Serial, &m.Fingerprint, &m.CertPEM, &nb, &na, &ia, &lu)
 	if err == nil {
@@ -915,7 +955,7 @@ func (s *Store) hydrateUser(ctx context.Context, u *User) error {
 	var tok UserToken
 	var exp, tlu sql.NullString
 	var tia string
-	err = s.db.QueryRowContext(ctx, `
+	err = q.QueryRowContext(ctx, `
 		SELECT user_id, prefix, token_hash, expires_at, issued_at, last_used_at
 		FROM user_tokens WHERE user_id = ?`, u.ID).Scan(&tok.UserID, &tok.Prefix, &tok.TokenHash, &exp, &tia, &tlu)
 	if err == nil {
@@ -939,7 +979,7 @@ func (s *Store) hydrateUser(ctx context.Context, u *User) error {
 	var sso UserSSO
 	var sua string
 	var sla sql.NullString
-	err = s.db.QueryRowContext(ctx, `
+	err = q.QueryRowContext(ctx, `
 		SELECT user_id, password_hash, updated_at, last_auth_at
 		FROM user_sso WHERE user_id = ?`, u.ID).Scan(&sso.UserID, &sso.PasswordHash, &sua, &sla)
 	if err == nil {
@@ -956,7 +996,7 @@ func (s *Store) hydrateUser(ctx context.Context, u *User) error {
 
 	// Active SSO session count
 	now := time.Now().UTC().Format(time.RFC3339)
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sso_sessions WHERE user_id = ? AND expires_at > ?`, u.ID, now).Scan(&u.Sessions)
+	_ = q.QueryRowContext(ctx, `SELECT COUNT(*) FROM sso_sessions WHERE user_id = ? AND expires_at > ?`, u.ID, now).Scan(&u.Sessions)
 	return nil
 }
 
@@ -1017,19 +1057,26 @@ func (s *Store) DeleteUserMTLS(ctx context.Context, userID int64) error {
 }
 
 func (s *Store) FindUserByMTLSFingerprint(ctx context.Context, fingerprint string) (*User, *UserMTLS, error) {
+	fp := strings.ToLower(fingerprint)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var userID int64
-	err := s.db.QueryRowContext(ctx, `SELECT user_id FROM user_mtls WHERE fingerprint = ?`, strings.ToLower(fingerprint)).Scan(&userID)
+	err = tx.QueryRowContext(ctx, `SELECT user_id FROM user_mtls WHERE fingerprint = ?`, fp).Scan(&userID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, nil, err
 	}
-	u, err := s.GetUserByID(ctx, userID)
+	u, err := s.getUserByIDQ(ctx, tx, userID)
 	if err != nil {
 		return nil, nil, err
 	}
-	if u.MTLS == nil {
+	if u.MTLS == nil || strings.ToLower(u.MTLS.Fingerprint) != fp {
 		return nil, nil, ErrNotFound
 	}
 	return u, u.MTLS, nil
@@ -1089,19 +1136,25 @@ func (s *Store) DeleteUserToken(ctx context.Context, userID int64) error {
 }
 
 func (s *Store) FindUserByTokenHash(ctx context.Context, tokenHash string) (*User, *UserToken, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var userID int64
-	err := s.db.QueryRowContext(ctx, `SELECT user_id FROM user_tokens WHERE token_hash = ?`, tokenHash).Scan(&userID)
+	err = tx.QueryRowContext(ctx, `SELECT user_id FROM user_tokens WHERE token_hash = ?`, tokenHash).Scan(&userID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, nil, err
 	}
-	u, err := s.GetUserByID(ctx, userID)
+	u, err := s.getUserByIDQ(ctx, tx, userID)
 	if err != nil {
 		return nil, nil, err
 	}
-	if u.Token == nil {
+	if u.Token == nil || u.Token.TokenHash != tokenHash {
 		return nil, nil, ErrNotFound
 	}
 	return u, u.Token, nil
@@ -1198,27 +1251,36 @@ func (s *Store) CreateSSOSession(ctx context.Context, userID int64, tokenHash, u
 }
 
 func (s *Store) FindUserBySessionHash(ctx context.Context, tokenHash string, now time.Time) (*User, *SSOSession, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, nil, err
+	}
+
 	var sess SSOSession
 	var ca, ea, ls string
-	err := s.db.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 		SELECT id, user_id, token_hash, user_agent, ip, created_at, expires_at, last_seen_at
 		FROM sso_sessions WHERE token_hash = ?`, tokenHash).Scan(
 		&sess.ID, &sess.UserID, &sess.TokenHash, &sess.UserAgent, &sess.IP, &ca, &ea, &ls,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
+		_ = tx.Rollback()
 		return nil, nil, ErrNotFound
 	}
 	if err != nil {
+		_ = tx.Rollback()
 		return nil, nil, err
 	}
 	sess.CreatedAt, _ = time.Parse(time.RFC3339, ca)
 	sess.ExpiresAt, _ = time.Parse(time.RFC3339, ea)
 	sess.LastSeenAt, _ = time.Parse(time.RFC3339, ls)
 	if !sess.ExpiresAt.After(now.UTC()) {
+		_ = tx.Rollback()
 		_, _ = s.db.ExecContext(ctx, `DELETE FROM sso_sessions WHERE id = ?`, sess.ID)
 		return nil, nil, ErrNotFound
 	}
-	u, err := s.GetUserByID(ctx, sess.UserID)
+	u, err := s.getUserByIDQ(ctx, tx, sess.UserID)
+	_ = tx.Rollback()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1449,10 +1511,16 @@ func (s *Store) SetPanelProjectID(ctx context.Context, id int64) error {
 }
 
 func (s *Store) getProjectWhere(ctx context.Context, where string, args ...any) (*Project, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var p Project
 	var en, mtls, sso, tok int
 	var ca, ua string
-	err := s.db.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 		SELECT id, name, domain, upstream, enabled,
 			auth_mode, mtls_enabled, sso_enabled, token_enabled,
 			groups_match, proxy_secret, note, created_at, updated_at
@@ -1473,7 +1541,7 @@ func (s *Store) getProjectWhere(ctx context.Context, where string, args ...any) 
 	p.TokenEnabled = tok == 1
 	p.CreatedAt, _ = time.Parse(time.RFC3339, ca)
 	p.UpdatedAt, _ = time.Parse(time.RFC3339, ua)
-	if err := s.hydrateProject(ctx, &p); err != nil {
+	if err := s.hydrateProjectQ(ctx, tx, &p); err != nil {
 		return nil, err
 	}
 	return &p, nil
@@ -1527,7 +1595,11 @@ func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
 }
 
 func (s *Store) hydrateProject(ctx context.Context, p *Project) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT group_name FROM project_groups WHERE project_id = ? ORDER BY group_name ASC`, p.ID)
+	return s.hydrateProjectQ(ctx, s.db, p)
+}
+
+func (s *Store) hydrateProjectQ(ctx context.Context, q querier, p *Project) error {
+	rows, err := q.QueryContext(ctx, `SELECT group_name FROM project_groups WHERE project_id = ? ORDER BY group_name ASC`, p.ID)
 	if err != nil {
 		return err
 	}
@@ -1540,9 +1612,13 @@ func (s *Store) hydrateProject(ctx context.Context, p *Project) error {
 		}
 		p.Groups = append(p.Groups, g)
 	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
 	_ = rows.Close()
 
-	prows, err := s.db.QueryContext(ctx, `SELECT pattern FROM project_public_paths WHERE project_id = ? ORDER BY pattern ASC`, p.ID)
+	prows, err := q.QueryContext(ctx, `SELECT pattern FROM project_public_paths WHERE project_id = ? ORDER BY pattern ASC`, p.ID)
 	if err != nil {
 		return err
 	}
@@ -1554,6 +1630,10 @@ func (s *Store) hydrateProject(ctx context.Context, p *Project) error {
 			return err
 		}
 		p.PublicPaths = append(p.PublicPaths, pat)
+	}
+	if err := prows.Err(); err != nil {
+		_ = prows.Close()
+		return err
 	}
 	_ = prows.Close()
 	return nil
@@ -1571,7 +1651,7 @@ func (s *Store) RecordAudit(ctx context.Context, actor, action, targetType, targ
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO audit_log(timestamp, actor, action, target_type, target_id, details_json)
 		VALUES(?, ?, ?, ?, ?, ?)`,
-		time.Now().UTC().Format(time.RFC3339Nano), actor, action, targetType, targetID, detailsJSON,
+		time.Now().UTC().Format(auditTimestampFormat), actor, action, targetType, targetID, detailsJSON,
 	)
 	return err
 }

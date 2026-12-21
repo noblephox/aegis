@@ -262,16 +262,23 @@ func TestCLIProjectFlows(t *testing.T) {
 	mustOK(t, aegis(t, sock, "", "project", "list"))
 	mustOK(t, aegis(t, sock, "", "groups", "new", "ops"))
 	mustOK(t, aegis(t, sock, "", "groups", "new", "dev"))
-	r := aegis(t, sock, "", "project", "add", "zz-cli-test", "--host", "zz-cli-test.example.com", "--upstream", "127.0.0.1:59999", "--auth", "mtls,token", "--groups", "ops,dev", "--match", "all")
+	r := aegis(t, sock, "", "project", "add", "zz-cli-test", "--host", "zz-cli-test.example.com", "--upstream", "127.0.0.1:59999", "--auth", "mtls,token", "--groups", "ops,dev")
 	mustOK(t, r)
 	if strings.Contains(r.stdout, "\n  PROXY_SECRET=") || !strings.Contains(r.stdout, "\nPROXY_SECRET=") {
 		t.Fatalf("env lines not paste-ready: %q", r.stdout)
 	}
 	r = aegis(t, sock, "", "project", "list")
 	mustOK(t, r)
-	if strings.Contains(r.stdout, "ashy") || !strings.Contains(r.stdout, "dev,ops (all)") {
+	if strings.Contains(r.stdout, "ashy") || !strings.Contains(r.stdout, "dev,ops") {
 		t.Fatalf("list output: %q", r.stdout)
 	}
+	// Positional `aegis groups <name>` and `aegis groups edit` guard.
+	r = aegis(t, sock, "", "groups", "ops")
+	mustOK(t, r)
+	if !strings.Contains(r.stdout, "Group ops") {
+		t.Fatalf("groups <name>: %q", r.stdout)
+	}
+	mustFail(t, aegis(t, sock, "", "groups", "edit", "ops"), "nothing to change")
 	for _, line := range strings.Split(strings.TrimRight(r.stdout, "\n"), "\n") {
 		if len(line) > 80 {
 			t.Fatalf("list wider than 80 columns: %q", line)
@@ -342,14 +349,23 @@ func TestCLISetupAndUserShortcuts(t *testing.T) {
 	}
 	r = aegis(t, sock, "", "webpanel", "status")
 	mustOK(t, r)
-	if !strings.Contains(r.stdout, "group ops") {
+	if !strings.Contains(r.stdout, "groups: ops") {
 		t.Fatalf("webpanel status: %q", r.stdout)
 	}
 	mustFail(t, aegis(t, sock, "", "init", "webpanel", "--group", "Bad Group!"), "invalid group")
 
 	// users new: no terminal, so the name must be given.
 	mustFail(t, aegis(t, sock, "", "users", "new"), "username is required (pass it as an argument")
+	mustFail(t, aegis(t, sock, "", "users", "--auth", "sso"), "missing <username>")
 	mustOK(t, aegis(t, sock, "", "users", "new", "zz-cli-test", "--groups", "ops"))
+	// Clearing groups via `--groups ""` must empty the user's group list.
+	mustOK(t, aegis(t, sock, "", "users", "edit", "zz-cli-test", "--groups", ""))
+	r = aegis(t, sock, "", "users", "zz-cli-test", "--json")
+	mustOK(t, r)
+	if strings.Contains(r.stdout, `"ops"`) {
+		t.Fatalf("expected --groups \"\" to clear user groups, got: %s", r.stdout)
+	}
+	mustOK(t, aegis(t, sock, "", "users", "edit", "zz-cli-test", "--groups", "ops"))
 	r = aegis(t, sock, "", "users", "zz-cli-test")
 	mustOK(t, r)
 	if !strings.Contains(r.stdout, "User zz-cli-test") {

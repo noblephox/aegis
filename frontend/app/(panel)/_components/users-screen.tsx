@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   KeyRoundIcon,
@@ -40,6 +40,7 @@ import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
 import { aegisApi, type AegisGroup, type AegisUser } from "@/lib/aegis-api";
+import { describeError } from "@/lib/api";
 import {
   CREDENTIAL_WARN_DAYS,
   expiryPhrase,
@@ -128,6 +129,18 @@ export function UsersScreen({
   const now = useNow();
   const [users, setUsers] = useState(initial);
   const [groupsCatalog, setGroupsCatalog] = useState(availableGroups);
+  const [prevInitial, setPrevInitial] = useState({
+    users: initial,
+    groups: availableGroups,
+  });
+  if (
+    prevInitial.users !== initial ||
+    prevInitial.groups !== availableGroups
+  ) {
+    setPrevInitial({ users: initial, groups: availableGroups });
+    setUsers(initial);
+    setGroupsCatalog(availableGroups);
+  }
   const [query, setQuery] = useState("");
   const [groupFilters, setGroupFilters] = useState<string[]>([]);
   const [credFilters, setCredFilters] = useState<string[]>([]);
@@ -138,14 +151,26 @@ export function UsersScreen({
   const [newGroups, setNewGroups] = useState<string[]>([]);
   const [newNote, setNewNote] = useState("");
   const [createErr, setCreateErr] = useState<string | null>(null);
+  const [createBusy, setCreateBusy] = useState(false);
+  const createBusyRef = useRef(false);
+
+  function closeCreate() {
+    if (createBusy) return;
+    setCreateOpen(false);
+    setCreateErr(null);
+  }
 
   async function refresh() {
-    const [uData, gData] = await Promise.all([
-      aegisApi.usersList(),
-      aegisApi.groupsList(),
-    ]);
-    setUsers(uData.users);
-    setGroupsCatalog(gData.groups);
+    try {
+      const [uData, gData] = await Promise.all([
+        aegisApi.usersList(),
+        aegisApi.groupsList(),
+      ]);
+      setUsers(uData.users);
+      setGroupsCatalog(gData.groups);
+    } catch (err) {
+      toast.add({ type: "error", title: describeError(err) });
+    }
   }
 
   const pickGroupOptions = useMemo(
@@ -343,7 +368,10 @@ export function UsersScreen({
   );
 
   async function handleCreate() {
+    if (createBusyRef.current) return;
+    createBusyRef.current = true;
     setCreateErr(null);
+    setCreateBusy(true);
     try {
       const res = await aegisApi.userCreate({
         username: newUsername.trim(),
@@ -360,9 +388,10 @@ export function UsersScreen({
       setNewNote("");
       router.push(`/users/${encodeURIComponent(res.user.username)}`);
     } catch (err) {
-      setCreateErr(
-        err instanceof Error ? err.message : "Could not create user.",
-      );
+      setCreateErr(describeError(err));
+    } finally {
+      createBusyRef.current = false;
+      setCreateBusy(false);
     }
   }
 
@@ -380,7 +409,12 @@ export function UsersScreen({
             >
               Refresh
             </ActionButton>
-            <Button onClick={() => setCreateOpen(true)}>
+            <Button
+              onClick={() => {
+                setCreateErr(null);
+                setCreateOpen(true);
+              }}
+            >
               <PlusIcon aria-hidden />
               New user
             </Button>
@@ -392,6 +426,12 @@ export function UsersScreen({
         data={filtered}
         columns={columns}
         getRowId={(u) => String(u.id)}
+        filterKey={JSON.stringify([
+          query,
+          groupFilters,
+          credFilters,
+          statusFilter,
+        ])}
         rowHref={(u) => `/users/${encodeURIComponent(u.username)}`}
         rowLabel={(u) => `Open ${u.username}`}
         filters={filterBar}
@@ -408,74 +448,98 @@ export function UsersScreen({
         }
       />
 
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+      <Dialog
+        open={createOpen}
+        onOpenChange={(open) => {
+          if (!open) closeCreate();
+          else setCreateOpen(true);
+        }}
+      >
         <DialogContent>
-          <DialogHeader>
-            <DialogTitle>New user</DialogTitle>
-            <DialogDescription>
-              Create an identity first, then issue its mTLS certificate, token,
-              or SSO password on the user profile.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogBody className="space-y-4">
-            {createErr ? (
-              <div
-                role="alert"
-                className="rounded-lg border border-danger-edge bg-danger-bg px-3 py-2 text-sm text-danger-fg"
+          <form
+            className="contents"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleCreate();
+            }}
+          >
+            <DialogHeader>
+              <DialogTitle>New user</DialogTitle>
+              <DialogDescription>
+                Create an identity first, then issue its mTLS certificate,
+                token, or SSO password on the user profile.
+              </DialogDescription>
+            </DialogHeader>
+            <DialogBody>
+              {createErr ? (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-danger-edge bg-danger-bg px-3 py-2 text-sm text-danger-fg"
+                >
+                  {createErr}
+                </div>
+              ) : null}
+              <Field>
+                <FieldLabel htmlFor="new-user-name">Username</FieldLabel>
+                <Input
+                  id="new-user-name"
+                  value={newUsername}
+                  onChange={(e) => setNewUsername(e.target.value)}
+                  placeholder="alice or billing-worker"
+                />
+                <FieldDescription>
+                  Lowercase letters, digits, ., _, -. &quot;root&quot; is
+                  reserved for CLI.
+                </FieldDescription>
+              </Field>
+              <Field>
+                <FieldLabel
+                  id="new-user-groups-label"
+                  htmlFor="new-user-groups"
+                >
+                  Groups
+                </FieldLabel>
+                <MultiSelect
+                  id="new-user-groups"
+                  labelledBy="new-user-groups-label"
+                  icon={<LayersIcon aria-hidden />}
+                  noun="groups"
+                  placeholder="No groups (optional)"
+                  options={pickGroupOptions}
+                  value={newGroups}
+                  onChange={setNewGroups}
+                  disabled={pickGroupOptions.length === 0}
+                />
+                <FieldDescription>
+                  {pickGroupOptions.length === 0
+                    ? "No groups exist yet (create them under Control Plane → Groups). A user without groups cannot access protected projects."
+                    : "Optional. A user without groups cannot access any protected project."}
+                </FieldDescription>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="new-user-note">Note</FieldLabel>
+                <Input
+                  id="new-user-note"
+                  value={newNote}
+                  onChange={(e) => setNewNote(e.target.value)}
+                  placeholder="Optional note"
+                />
+              </Field>
+            </DialogBody>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={createBusy}
+                onClick={closeCreate}
               >
-                {createErr}
-              </div>
-            ) : null}
-            <Field>
-              <FieldLabel htmlFor="new-user-name">Username</FieldLabel>
-              <Input
-                id="new-user-name"
-                value={newUsername}
-                onChange={(e) => setNewUsername(e.target.value)}
-                placeholder="alice or billing-worker"
-              />
-              <FieldDescription>
-                Lowercase letters, digits, ., _, -. &quot;root&quot; is reserved
-                for CLI.
-              </FieldDescription>
-            </Field>
-            <Field>
-              <FieldLabel id="new-user-groups-label" htmlFor="new-user-groups">
-                Groups
-              </FieldLabel>
-              <MultiSelect
-                id="new-user-groups"
-                labelledBy="new-user-groups-label"
-                icon={<LayersIcon aria-hidden />}
-                noun="groups"
-                placeholder="No groups (optional)"
-                options={pickGroupOptions}
-                value={newGroups}
-                onChange={setNewGroups}
-                disabled={pickGroupOptions.length === 0}
-              />
-              <FieldDescription>
-                {pickGroupOptions.length === 0
-                  ? "No groups exist yet (create them under Control Plane → Groups). A user without groups cannot access protected projects."
-                  : "Optional. A user without groups cannot access any protected project."}
-              </FieldDescription>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="new-user-note">Note</FieldLabel>
-              <Input
-                id="new-user-note"
-                value={newNote}
-                onChange={(e) => setNewNote(e.target.value)}
-                placeholder="Optional note"
-              />
-            </Field>
-          </DialogBody>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setCreateOpen(false)}>
-              Cancel
-            </Button>
-            <ActionButton onAction={handleCreate}>Create user</ActionButton>
-          </DialogFooter>
+                Cancel
+              </Button>
+              <ActionButton type="submit" busy={createBusy}>
+                Create user
+              </ActionButton>
+            </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
     </>

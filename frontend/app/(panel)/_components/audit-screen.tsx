@@ -34,7 +34,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Separator } from "@/components/ui/separator";
+import { toast } from "@/components/ui/toast";
 import { aegisApi, type AuditEntry, type LogEvent } from "@/lib/aegis-api";
+import { describeError } from "@/lib/api";
 import {
   parseJsonDetails,
   parseKeyValueDetails,
@@ -101,6 +103,18 @@ export function AuditScreen({
   const [view, setView] = useState<LogView>("audit");
   const [entries, setEntries] = useState(initialAudit);
   const [events, setEvents] = useState(initialEvents);
+  const [prevInitial, setPrevInitial] = useState({
+    audit: initialAudit,
+    events: initialEvents,
+  });
+  if (
+    prevInitial.audit !== initialAudit ||
+    prevInitial.events !== initialEvents
+  ) {
+    setPrevInitial({ audit: initialAudit, events: initialEvents });
+    setEntries(initialAudit);
+    setEvents(initialEvents);
+  }
 
   const [query, setQuery] = useState("");
   const [actors, setActors] = useState<string[]>([]);
@@ -128,12 +142,16 @@ export function AuditScreen({
     detailsOpen && inspected?.kind === "event" ? inspected.event._rowId : null;
 
   async function refresh() {
-    const [aRes, eRes] = await Promise.all([
-      aegisApi.auditList({ limit: 200 }),
-      aegisApi.logsEvents({ limit: 200 }),
-    ]);
-    setEntries(aRes.entries);
-    setEvents(eRes.events);
+    try {
+      const [aRes, eRes] = await Promise.all([
+        aegisApi.auditList({ limit: 200 }),
+        aegisApi.logsEvents({ limit: 200 }),
+      ]);
+      setEntries(aRes.entries);
+      setEvents(eRes.events);
+    } catch (err) {
+      toast.add({ type: "error", title: describeError(err) });
+    }
   }
 
   const facets = useMemo(() => {
@@ -489,9 +507,17 @@ export function AuditScreen({
 
       {view === "audit" ? (
         <DataTable
+          key="audit"
           data={filteredAudit}
           columns={auditColumns}
           getRowId={(e) => String(e.id)}
+          filterKey={JSON.stringify([
+            query,
+            actors,
+            targetTypes,
+            actions,
+            rootOnly,
+          ])}
           onRowOpen={(entry) => inspect({ kind: "audit", entry })}
           activeRowId={activeAuditId}
           rowLabel={(e) => `Show details of ${e.action} by ${e.actor}`}
@@ -510,9 +536,11 @@ export function AuditScreen({
         />
       ) : (
         <DataTable
+          key="events"
           data={filteredEvents}
           columns={eventColumns}
           getRowId={(e) => e._rowId}
+          filterKey={JSON.stringify([eventQuery, levels, components])}
           onRowOpen={(event) => inspect({ kind: "event", event })}
           activeRowId={activeEventId}
           rowLabel={(e) => `Show details of ${e.event}`}
@@ -533,111 +561,127 @@ export function AuditScreen({
 
       <Dialog open={detailsOpen} onOpenChange={setDetailsOpen}>
         <DialogContent size="lg">
-          {inspected ? <LogDetails inspected={inspected} /> : null}
+          {inspected ? (
+            <>
+              <DialogHeader>
+                <DialogTitle translate="no">
+                  {inspected.kind === "audit"
+                    ? inspected.entry.action
+                    : inspected.event.event}
+                </DialogTitle>
+                <DialogDescription>
+                  {inspected.kind === "audit"
+                    ? "Audit entry"
+                    : "Daemon & auth event"}{" "}
+                  ·{" "}
+                  <Time
+                    iso={
+                      inspected.kind === "audit"
+                        ? inspected.entry.timestamp
+                        : inspected.event.ts
+                    }
+                    mode="stamp"
+                  />
+                </DialogDescription>
+              </DialogHeader>
+              <DialogBody>
+                <LogDetailsBody inspected={inspected} />
+              </DialogBody>
+            </>
+          ) : null}
         </DialogContent>
       </Dialog>
     </>
   );
 }
 
-/** The details dialog: header, fixed fields, then the parsed details. */
-function LogDetails({ inspected }: { inspected: Inspected }) {
+/** The details body: fixed fields, then the parsed details. */
+function LogDetailsBody({ inspected }: { inspected: Inspected }) {
   const audit = inspected.kind === "audit" ? inspected.entry : null;
   const event = inspected.kind === "event" ? inspected.event : null;
-  const title = audit ? audit.action : (event?.event ?? "");
-  const iso = audit ? audit.timestamp : (event?.ts ?? "");
   const raw = (audit ? audit.details_json : event?.detail) ?? "";
   const fields = audit ? parseJsonDetails(raw) : parseKeyValueDetails(raw);
 
   return (
     <>
-      <DialogHeader>
-        <DialogTitle translate="no">{title}</DialogTitle>
-        <DialogDescription>
-          {audit ? "Audit entry" : "Daemon & auth event"} ·{" "}
-          <Time iso={iso} mode="stamp" />
-        </DialogDescription>
-      </DialogHeader>
-      <DialogBody>
-        <DefinitionList columns={2}>
-          {audit ? (
-            <>
-              <Definition label="Actor">
-                {audit.actor === "root" ? (
-                  <StatusBadge look={ACTOR.root} />
-                ) : (
-                  <Tag mono>{audit.actor}</Tag>
-                )}
-              </Definition>
-              <Definition label="Target" mono>
-                {audit.target_id
-                  ? `${audit.target_type}:${audit.target_id}`
-                  : audit.target_type}
-              </Definition>
-            </>
-          ) : event ? (
-            <>
-              <Definition label="Level">
-                <StatusBadge look={levelLook(event.level)} />
-              </Definition>
-              {event.component ? (
-                <Definition label="Source" mono>
-                  {event.component}
-                </Definition>
-              ) : null}
-              {event.actor ? (
-                <Definition label="User">
-                  <Tag mono>{event.actor}</Tag>
-                </Definition>
-              ) : null}
-              {event.host ? (
-                <Definition label="Host" mono>
-                  {event.host}
-                </Definition>
-              ) : null}
-              {event.method ? (
-                <Definition label="Method" mono>
-                  {event.method}
-                </Definition>
-              ) : null}
-              {event.ip ? (
-                <Definition label="IP" mono>
-                  {event.ip}
-                </Definition>
-              ) : null}
-            </>
-          ) : null}
-        </DefinitionList>
-
-        <Separator />
-        {fields.length > 0 ? (
-          <DefinitionList columns={2}>
-            {fields.map((field) => (
-              <Definition
-                key={field.key}
-                label={field.key}
-                mono
-                span={field.multiline || field.value.length > 40}
-              >
-                {field.multiline ? (
-                  <ErrorBlock label={field.key}>{field.value}</ErrorBlock>
-                ) : (
-                  field.value
-                )}
-              </Definition>
-            ))}
-          </DefinitionList>
-        ) : !raw.trim() ? (
-          <p className="text-sm text-muted-foreground">No details.</p>
-        ) : null}
-        {raw.trim() ? (
-          <DefinitionList columns={1}>
-            <Definition label="Raw details">
-              <ErrorBlock label="raw details">{raw}</ErrorBlock>
+      <DefinitionList columns={2}>
+        {audit ? (
+          <>
+            <Definition label="Actor">
+              {audit.actor === "root" ? (
+                <StatusBadge look={ACTOR.root} />
+              ) : (
+                <Tag mono>{audit.actor}</Tag>
+              )}
             </Definition>
-          </DefinitionList>
+            <Definition label="Target" mono>
+              {audit.target_id
+                ? `${audit.target_type}:${audit.target_id}`
+                : audit.target_type}
+            </Definition>
+          </>
+        ) : event ? (
+          <>
+            <Definition label="Level">
+              <StatusBadge look={levelLook(event.level)} />
+            </Definition>
+            {event.component ? (
+              <Definition label="Source" mono>
+                {event.component}
+              </Definition>
+            ) : null}
+            {event.actor ? (
+              <Definition label="User">
+                <Tag mono>{event.actor}</Tag>
+              </Definition>
+            ) : null}
+            {event.host ? (
+              <Definition label="Host" mono>
+                {event.host}
+              </Definition>
+            ) : null}
+            {event.method ? (
+              <Definition label="Method" mono>
+                {event.method}
+              </Definition>
+            ) : null}
+            {event.ip ? (
+              <Definition label="IP" mono>
+                {event.ip}
+              </Definition>
+            ) : null}
+          </>
         ) : null}
-      </DialogBody>
+      </DefinitionList>
+
+      <Separator />
+      {fields.length > 0 ? (
+        <DefinitionList columns={2}>
+          {fields.map((field) => (
+            <Definition
+              key={field.key}
+              label={field.key}
+              mono
+              span={field.multiline || field.value.length > 40}
+            >
+              {field.multiline ? (
+                <ErrorBlock label={field.key}>{field.value}</ErrorBlock>
+              ) : (
+                field.value
+              )}
+            </Definition>
+          ))}
+        </DefinitionList>
+      ) : !raw.trim() ? (
+        <p className="text-sm text-muted-foreground">No details.</p>
+      ) : null}
+      {raw.trim() ? (
+        <DefinitionList columns={1}>
+          <Definition label="Raw details">
+            <ErrorBlock label="raw details">{raw}</ErrorBlock>
+          </Definition>
+        </DefinitionList>
+      ) : null}
     </>
   );
 }

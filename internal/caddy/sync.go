@@ -99,7 +99,7 @@ func (s *Syncer) Reload(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("read %s: %w", s.caddyfilePath, err)
 	}
-	return s.client.LoadCaddyfile(ctx, rootCaddyfile)
+	return s.client.ReloadCaddyfile(ctx, rootCaddyfile)
 }
 
 func readFileIfExists(path string) ([]byte, bool) {

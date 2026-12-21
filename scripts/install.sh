@@ -77,7 +77,7 @@ case "$RAW_ARCH" in
     ;;
 esac
 
-for bin in curl tar sha256sum systemctl; do
+for bin in curl tar sha256sum sha512sum systemctl; do
   if ! command -v "$bin" >/dev/null 2>&1; then
     echo "error: required command not found: $bin" >&2
     exit 1
@@ -117,10 +117,10 @@ if [ "$SKIP_CADDY_INSTALL" -eq 0 ] && [ -z "$CADDY_BIN" ]; then
   curl --proto '=https' --tlsv1.2 -fsSL "${CADDY_BASE}/${CADDY_TAR}" -o "${TMPDIR}/${CADDY_TAR}"
   curl --proto '=https' --tlsv1.2 -fsSL "${CADDY_BASE}/${CADDY_SUMS}" -o "${TMPDIR}/${CADDY_SUMS}"
 
-  echo "==> Verifying Caddy SHA-256 checksum..."
+  echo "==> Verifying Caddy SHA-512 checksum..."
   (
     cd "$TMPDIR"
-    grep "  ${CADDY_TAR}\$" "${CADDY_SUMS}" | sha256sum -c -
+    grep "  ${CADDY_TAR}\$" "${CADDY_SUMS}" | sha512sum -c -
   )
 
   tar -C "$TMPDIR" -xzf "${TMPDIR}/${CADDY_TAR}" caddy
@@ -148,17 +148,24 @@ else
   usermod -a -G caddy aegis
 fi
 
-install -d -o aegis -g aegis -m 0700 /var/lib/aegis
+install -d -o aegis -g caddy -m 0710 /var/lib/aegis
 install -d -o aegis -g caddy -m 0750 /var/log/aegis
 install -d -o caddy -g caddy -m 0750 /var/log/aegis/caddy
 install -d -o caddy -g caddy -m 0750 /var/lib/caddy
 install -d -o root  -g caddy -m 0750 /etc/caddy
-install -d -o aegis -g caddy -m 0750 /etc/caddy/aegis
+install -d -o aegis -g caddy -m 2750 /etc/caddy/aegis
 
 if [ ! -f /etc/caddy/Caddyfile ]; then
   cat <<'EOF' > /etc/caddy/Caddyfile
 {
     admin unix//run/caddy/admin.sock|0660
+    # Caddy's error log includes request headers: keep API tokens out of it.
+    log {
+        format filter {
+            request>headers>Aegis-Token delete
+            wrap json
+        }
+    }
 }
 
 import /etc/caddy/aegis/*.caddy
@@ -169,6 +176,13 @@ else
   echo "==> Existing /etc/caddy/Caddyfile preserved; ensure it contains:"
   echo "    admin unix//run/caddy/admin.sock|0660"
   echo "    import /etc/caddy/aegis/*.caddy"
+  echo "  and, to keep API tokens out of Caddy's error log, in the global options:"
+  echo "    log {"
+  echo "        format filter {"
+  echo "            request>headers>Aegis-Token delete"
+  echo "            wrap json"
+  echo "        }"
+  echo "    }"
 fi
 
 echo "==> Installing systemd units..."
@@ -188,6 +202,7 @@ TimeoutStopSec=5s
 LimitNOFILE=1048576
 RuntimeDirectory=caddy
 RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
 PrivateTmp=true
 ProtectSystem=full
 ReadWritePaths=/var/lib/caddy /var/log/aegis/caddy
@@ -221,22 +236,28 @@ ExecStart=/usr/local/bin/aegis serve \
 Restart=on-failure
 RestartSec=2s
 NoNewPrivileges=true
+UMask=0077
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/var/lib/aegis /var/log/aegis /etc/caddy/aegis /run/aegis /run/caddy
+ReadWritePaths=/var/lib/aegis /var/log/aegis /etc/caddy/aegis -/run/caddy
 
 [Install]
 WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl enable --now caddy.service
+systemctl enable caddy.service
+systemctl restart caddy.service
 
 echo ""
 if [ -n "$DOMAIN" ]; then
   # Creates the database and CA, hands them to the aegis user, starts aegis.service.
   /usr/local/bin/aegis init --domain "${DOMAIN}"
 else
+  if systemctl is-active --quiet aegis.service; then
+    echo "==> Restarting running aegis.service with the updated binary..."
+    systemctl restart aegis.service
+  fi
   echo "Aegis is installed. Set it up with:"
   echo ""
   echo "  sudo aegis init               # asks for your base domain"

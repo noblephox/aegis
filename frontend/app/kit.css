@@ -1788,23 +1788,31 @@ body[data-has-form-bar]
 }
 
 /* Select Mode's checkbox column. Every other column's width subtracts
-   `--select-col` (table-columns.ts), so the names slide over and back with
-   this one length, at the bulk bar's pace. It starts at 8px, not 0: the name
-   column loses its edge padding (16px to 8px) as the new column comes in
-   beside it, so the names leave from where they stood. */
+   `--select-col` (table-columns.ts), so all columns glide smoothly to their
+   exact resting positions. `--select-next-pl` simultaneously eases the first
+   data cell's start padding between 1rem (resting `:first-child` pl-4) and
+   0.5rem (beside the checkbox) so unmounting the select column causes a 0px
+   layout delta across every column. */
 @property --select-col {
   syntax: "<length>";
   inherits: true;
   initial-value: 0px;
 }
+@property --select-next-pl {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 1rem;
+}
 [data-slot="table"]:has([data-cell="select"]) {
   --select-col: 2.5rem;
+  --select-next-pl: 0.5rem;
 }
 [data-slot="table"][data-select-slide="in"] {
   animation: select-col-in 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 [data-slot="table"][data-select-slide="out"] {
-  --select-col: 0.5rem;
+  --select-col: 0px;
+  --select-next-pl: 1rem;
   animation: select-col-out 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 [data-select-slide="in"] [data-select-hit] {
@@ -1824,12 +1832,14 @@ body[data-has-form-bar]
 }
 @keyframes select-col-in {
   from {
-    --select-col: 0.5rem;
+    --select-col: 0px;
+    --select-next-pl: 1rem;
   }
 }
 @keyframes select-col-out {
   from {
     --select-col: 2.5rem;
+    --select-next-pl: 0.5rem;
   }
 }
 @keyframes select-box-in {

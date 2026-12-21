@@ -23,12 +23,30 @@ import { EmptyState, NoMatches } from "@/components/kit/states";
 import { StatusBadge, defineStatuses } from "@/components/kit/status-badge";
 import { Tag } from "@/components/kit/tag";
 import { Button } from "@/components/ui/button";
+import { toast } from "@/components/ui/toast";
 import {
   aegisApi,
   type AegisProject,
   type ExternalSite,
 } from "@/lib/aegis-api";
-import { safeHref } from "@/lib/safe-href";
+import { describeError } from "@/lib/api";
+
+const DOMAIN_RE =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
+
+function domainHref(domain: string): string | undefined {
+  const trimmed = domain.trim();
+  if (!DOMAIN_RE.test(trimmed)) return undefined;
+  try {
+    const url = new URL(`https://${trimmed}`);
+    if (url.protocol !== "https:" || url.hostname.toLowerCase() !== trimmed.toLowerCase()) {
+      return undefined;
+    }
+    return url.toString();
+  } catch {
+    return undefined;
+  }
+}
 
 const STATUS = defineStatuses({
   enabled: { tone: "ok", label: "Enabled" },
@@ -67,15 +85,31 @@ export function ProjectsScreen({
 }) {
   const [managed, setManaged] = useState(initialManaged);
   const [external, setExternal] = useState(initialExternal);
+  const [prevInitial, setPrevInitial] = useState({
+    managed: initialManaged,
+    external: initialExternal,
+  });
+  if (
+    prevInitial.managed !== initialManaged ||
+    prevInitial.external !== initialExternal
+  ) {
+    setPrevInitial({ managed: initialManaged, external: initialExternal });
+    setManaged(initialManaged);
+    setExternal(initialExternal);
+  }
   const [query, setQuery] = useState("");
   const [authFilters, setAuthFilters] = useState<string[]>([]);
   const [groupFilters, setGroupFilters] = useState<string[]>([]);
   const [statusFilter, setStatusFilter] = useState<string | null>(null);
 
   async function refresh() {
-    const data = await aegisApi.projectsList();
-    setManaged(data.managed);
-    setExternal(data.external);
+    try {
+      const data = await aegisApi.projectsList();
+      setManaged(data.managed);
+      setExternal(data.external);
+    } catch (err) {
+      toast.add({ type: "error", title: describeError(err) });
+    }
   }
 
   const groupOptions = useMemo(() => {
@@ -226,6 +260,7 @@ export function ProjectsScreen({
       {
         accessorKey: "name",
         header: "Project",
+        meta: { hideable: false, minWidth: 130, grow: 1 },
         cell: ({ row }) => {
           const item = row.original;
           if (item.kind === "managed" && item.project) {
@@ -241,15 +276,17 @@ export function ProjectsScreen({
       {
         accessorKey: "domain",
         header: "Domain",
+        meta: { minWidth: 220, grow: 2 },
         cell: ({ row }) => {
-          const href = safeHref(`https://${row.original.domain}`);
+          const href = domainHref(row.original.domain);
           return (
-            <div className="flex items-center gap-1.5 font-mono text-xs">
-              <span>{row.original.domain}</span>
+            <div className="flex min-w-0 items-center gap-1.5 font-mono text-xs">
+              <span className="truncate">{row.original.domain}</span>
               {href ? (
                 <Button
                   size="icon-xs"
                   variant="ghost"
+                  className="shrink-0"
                   aria-label={`Open ${row.original.domain}`}
                   render={
                     <a href={href} target="_blank" rel="noopener noreferrer" />
@@ -266,13 +303,14 @@ export function ProjectsScreen({
       {
         accessorKey: "upstream",
         header: "Upstream",
+        meta: { width: "fit", priority: 2 },
         cell: ({ row }) => (
           <span className="font-mono text-xs">{row.original.upstream}</span>
         ),
       },
       {
         id: "auth",
-        meta: { priority: 3 },
+        meta: { width: "fit", priority: 3 },
         header: "Access policy",
         cell: ({ row }) => {
           const p = row.original.project;
@@ -289,7 +327,7 @@ export function ProjectsScreen({
       },
       {
         id: "groups",
-        meta: { priority: 3 },
+        meta: { width: "fit", priority: 3 },
         header: "Allowed groups",
         cell: ({ row }) => {
           const p = row.original.project;
@@ -313,6 +351,7 @@ export function ProjectsScreen({
       {
         id: "status",
         header: "Status",
+        meta: { width: "fit" },
         cell: ({ row }) => {
           const p = row.original.project;
           if (!p) return <StatusBadge look={STATUS.external} />;
@@ -351,6 +390,12 @@ export function ProjectsScreen({
         data={rows}
         columns={columns}
         getRowId={(r) => r.id}
+        filterKey={JSON.stringify([
+          query,
+          authFilters,
+          groupFilters,
+          statusFilter,
+        ])}
         rowHref={(r) => (r.project ? `/projects/${r.project.id}` : "")}
         rowLabel={(r) => `Open ${r.name}`}
         filters={filterBar}

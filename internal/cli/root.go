@@ -136,7 +136,25 @@ func newStatusCmd(f *appFlags) *cobra.Command {
 			fmt.Printf("Aegis %v for %v\n", resp["version"], resp["domain"])
 			fmt.Printf("  Caddy reachable: %s\n", yesNo(resp["caddy_reachable"]))
 			if panel, _ := resp["panel_domain"].(string); panel != "" {
-				fmt.Printf("  Web panel:       https://%s (group %v)\n", panel, resp["panel_group"])
+				panelEnabled, _ := resp["panel_enabled"].(bool)
+				panelAuth, _ := resp["panel_auth"].(string)
+				panelGroup, _ := resp["panel_group"].(string)
+				var detail string
+				if !panelEnabled {
+					detail = "disabled"
+				} else if panelAuth == store.AuthModePublic {
+					detail = "public"
+				} else {
+					if panelAuth == "" {
+						panelAuth = "protected"
+					}
+					if panelGroup == "" {
+						detail = fmt.Sprintf("%s, no groups (all users denied)", panelAuth)
+					} else {
+						detail = fmt.Sprintf("%s, groups: %s", panelAuth, panelGroup)
+					}
+				}
+				fmt.Printf("  Web panel:       https://%s (%s)\n", panel, detail)
 			} else {
 				fmt.Printf("  Web panel:       not set up (aegis init webpanel)\n")
 			}
@@ -397,6 +415,9 @@ func newRestoreCmd(f *appFlags) *cobra.Command {
 			}
 			payload, err := backup.Restore(blob, pass, dataDir)
 			if err != nil {
+				return err
+			}
+			if _, err := handToServiceUser(dataDir); err != nil {
 				return err
 			}
 			if f.asJSON {

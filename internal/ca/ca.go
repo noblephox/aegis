@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	pkcs12 "software.sslmate.com/src/go-pkcs12"
@@ -55,7 +56,7 @@ type IssuedClientCert struct {
 
 // GenerateCA creates a new self-signed ECDSA P-256 Root CA for a single Aegis server domain.
 func GenerateCA(domain string, days int, now time.Time) (*GeneratedCA, error) {
-	if days <= 0 {
+	if days == 0 {
 		days = DefaultCADays
 	}
 	if days < MinCertDays || days > MaxCertDays {
@@ -134,7 +135,7 @@ func GenerateCA(domain string, days int, now time.Time) (*GeneratedCA, error) {
 // If p12Password is nil, a high-entropy 100-bit passphrase is generated.
 // If p12Password points to "", a passwordless PKCS#12 is produced.
 func IssueClientCert(caCertPEM, caKeyPEM []byte, domain, username string, days int, p12Password *string, now time.Time) (*IssuedClientCert, error) {
-	if days <= 0 {
+	if days == 0 {
 		days = DefaultClientDays
 	}
 	if days < MinCertDays || days > MaxCertDays {
@@ -317,6 +318,24 @@ func WriteFileAtomic(path string, data []byte, mode os.FileMode) error {
 	cleanup := func() {
 		_ = f.Close()
 		_ = os.Remove(tmpPath)
+	}
+	// Preserve existing target file's group ownership (or the parent directory's
+	// group for group-readable files like ca.pem / *.caddy) so atomic renames do
+	// not clobber e.g. `aegis:caddy` back to `aegis:aegis`.
+	if mode&0o070 != 0 {
+		var wantGID int = -1
+		if fi, statErr := os.Stat(path); statErr == nil {
+			if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+				wantGID = int(st.Gid)
+			}
+		} else if dfi, dErr := os.Stat(dir); dErr == nil {
+			if st, ok := dfi.Sys().(*syscall.Stat_t); ok {
+				wantGID = int(st.Gid)
+			}
+		}
+		if wantGID >= 0 && wantGID != os.Getegid() {
+			_ = f.Chown(-1, wantGID)
+		}
 	}
 	if err := f.Chmod(mode); err != nil {
 		cleanup()

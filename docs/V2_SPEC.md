@@ -42,7 +42,7 @@ Aegis v2 is a **single-server, zero-trust reverse-proxy identity and access cont
 | **Panel isolation** | Optional `aegis-frontend` runs in Docker with `network_mode: host`, binding `127.0.0.1:<port>`, authenticating to `aegis` loopback API via `BACKEND_TOKEN` + verified `X-Forwarded-User`. The daemon **never** binds to `docker0` or `0.0.0.0`, keeping enrolled bridge-networked app containers isolated from Aegis APIs. |
 | **Enrolled apps** | Must bind strictly to `127.0.0.1:<port>` (never `0.0.0.0`). `aegis project add` warns if an upstream is not loopback. |
 | **Header spoofing** | Every Aegis-managed site (including `public` projects, `--public-path` exceptions and the SSO portal) strips incoming `X-Forwarded-User`, `X-Forwarded-Groups`, `X-Auth-Method`, `X-Proxy-Secret` and `X-Aegis-*` in a `request_header` step before any other handler. Headers are only *set* inside `reverse_proxy`/`forward_auth`, never deleted and set in the same block (Caddy applies a block's deletes after its sets). |
-| **Backups** | Live runtime state in `/var/lib/aegis` is protected by OS permissions (`0700 aegis:aegis`). Off-server backups exported via `aegis backup` are **always encrypted** (Argon2id + XChaCha20-Poly1305) before leaving the host. |
+| **Backups** | Live runtime state in `/var/lib/aegis` is protected by OS permissions (`0710 aegis:caddy`, with `aegis.db` and `ca.key` `0600 aegis:aegis`). Off-server backups exported via `aegis backup` are **always encrypted** (Argon2id + XChaCha20-Poly1305) before leaving the host. |
 
 ---
 
@@ -103,9 +103,9 @@ sudo aegis init
 
 `... | sudo bash -s -- --domain example.com` runs `aegis init --domain example.com` itself. What `install.sh` does:
 1. Detects OS/arch (`linux/amd64`, `linux/arm64`).
-2. Downloads `aegis` and official stock `caddy` (if not already installed), verifying both against release `SHA256SUMS`.
+2. Downloads `aegis` (verified via release `SHA256SUMS`) and official stock `caddy` if not already installed (verified via Caddy's release SHA-512 `checksums.txt`).
 3. Creates system users `aegis` (in supplementary group `caddy`) and `caddy` (if absent).
-4. Creates `/var/lib/aegis` (`0700 aegis:aegis`), `/etc/caddy/aegis` (`0750 aegis:caddy`) and `/etc/caddy/Caddyfile` (`admin unix//run/caddy/admin.sock|0660`, `import /etc/caddy/aegis/*.caddy`).
+4. Creates `/var/lib/aegis` (`0710 aegis:caddy`), `/etc/caddy/aegis` (`2750 aegis:caddy`), `/var/log/aegis` (`0750 aegis:caddy`), `/var/log/aegis/caddy` (`0750 caddy:caddy`), and `/etc/caddy/Caddyfile` (`admin unix//run/caddy/admin.sock|0660`, `import /etc/caddy/aegis/*.caddy`).
 5. Installs and starts `caddy.service`; installs `aegis.service` (started by `aegis init`, since the daemon refuses to run before a domain is set).
 
 ### Optional services
@@ -162,7 +162,7 @@ Each project has:
   - **`protected`** — One or more enabled methods from **`mtls`**, **`sso`**, **`token`** (evaluated with **OR** semantics).
     - Trying to enable `sso` on a project before running `aegis init sso` is rejected with a clear error message.
 - **Authorization (Strict Groups Only):**
-  - `groups[]` (selected from registered groups) + `groups_match` (`any` default | `all`).
+  - `groups[]` (selected from registered groups; matched with **any** — belonging to at least one listed group grants access).
   - **Fail-closed:** a user with no groups cannot access any protected project, and a protected project with empty `groups[]` grants access to nobody. There is no implicit supergroup bypass — list every group that should have access on the project.
   - No per-project user lists — groups are the sole authorization abstraction.
 - **Optional modifiers:**
@@ -181,6 +181,7 @@ The contract is the same for every project and every kind of app; Ashy apps need
 | `X-Auth-Method: mtls \| sso \| token` | Authenticated requests | How the request authenticated. `sso` means there is a session the app can offer to sign out of. |
 | `POST /_auth/logout` (same origin) | Projects with `sso` | Routed by Caddy to the daemon: revokes the session and clears the `.<domain>` cookie. The app then reloads; the next page load is anonymous, so Aegis redirects it to the portal. Apps never need the portal's URL. |
 | `Aegis-Token`, `Authorization` removed | Projects with `token` | The token is Aegis's credential; it never reaches the app. |
+| `aegis_session` cookie removed | Every request | The SSO session is valid on every `*.<domain>` project, so no app may see it. The app's own cookies pass through. |
 
 `aegis project env <project>` prints the two lines an app needs: `AUTH_MODE` (`headers`, or `public` for public projects; read only by Ashy apps) and `PROXY_SECRET`.
 
@@ -201,7 +202,7 @@ On every protected request, Caddy calls `forward_auth 127.0.0.1:18081` (`uri /in
      - Return **`401 Unauthorized`** JSON (`{"detail":"Authentication required."}`), `Cache-Control: no-store`, and `WWW-Authenticate: Bearer realm="Aegis"` (if `token` is enabled).
 5. If authenticated as `user`:
    - Check `user.enabled == true`.
-   - Check group policy: fail closed if `project.groups` or `user.groups` is empty; otherwise pass iff `user.groups` satisfies `project.groups` (`any`/`all`).
+   - Check group policy: fail closed if `project.groups` or `user.groups` is empty; otherwise pass iff `user.groups` shares at least one group with `project.groups`.
    - If group check fails → return **`403 Forbidden`** JSON (`{"detail":"Insufficient permissions."}`).
 6. On success → return **`200 OK`** with `Cache-Control: no-store` and identity headers:
    - `X-Forwarded-User: <username>`
@@ -247,6 +248,13 @@ Login API:
 ```caddyfile
 {
     admin unix//run/caddy/admin.sock|0660
+    # Caddy's error log includes request headers: keep API tokens out of it.
+    log {
+        format filter {
+            request>headers>Aegis-Token delete
+            wrap json
+        }
+    }
 }
 
 import /etc/caddy/aegis/*.caddy
@@ -339,12 +347,14 @@ grafana.example.com {
 }
 ```
 
-- When a project has **`mtls` ONLY** (including `aegis.<domain>` panel): `tls { client_auth { mode require_and_verify; trust_pool file /var/lib/aegis/ca.pem } }` (fails bad/missing certs at TLS handshake, then `forward_auth` checks revocation + user enabled + groups).
-- When a project has **`mtls` + (`sso` and/or `token`)**: `mode verify_if_given`.
+- When a project has **`mtls` ONLY** and **no `--public-path`** (including the default `aegis.<domain>` panel): `tls { client_auth { mode require_and_verify; trust_pool file /var/lib/aegis/ca.pem } }` (fails bad/missing certs at TLS handshake, then `forward_auth` checks revocation + user enabled + groups).
+- When a project has **`mtls` + (`sso`, `token`, or `--public-path`)**: `mode verify_if_given`.
 - When a project has **no `mtls`** (`sso` and/or `token` only): no `client_auth` block.
 - When a project has **`sso`**: `handle /_auth/logout` proxies to the daemon.
 - When a project has **`token`**: the app-facing `reverse_proxy` removes `Aegis-Token` and `Authorization`.
 - When a project is **`public`**: the same `request_header` strips, then `reverse_proxy` with `header_up X-Proxy-Secret`.
+- When Caddy access logs are enabled (default): each rendered site also includes a rolling JSON `log` block writing to `/var/log/aegis/caddy/access.log` sized and retained according to the active log policy. `Aegis-Token` is filtered out of it (Caddy redacts `Authorization` and `Cookie` itself); the root Caddyfile's `log` option does the same for Caddy's error log.
+- Every app-facing `reverse_proxy` (projects, public paths and the portal) removes the `aegis_session` cookie with two `header_up Cookie` replacements, omitted from the examples above.
 
 ### 6.3 Atomic Sync & Rollback
 Every project / SSO / CA change:
@@ -352,6 +362,7 @@ Every project / SSO / CA change:
 2. Atomically renames into `/etc/caddy/aegis/`.
 3. Reads `/etc/caddy/Caddyfile` and `POST`s it to `http://unix/load` over `/run/caddy/admin.sock` (`Content-Type: text/caddyfile`).
 4. On any non-200 response: restores previous `.caddy` files, reloads previous config, rolls back the DB transaction, and returns Caddy's exact error message.
+5. Runs to completion once started, even if the CLI or browser disconnects, so a rollback is never cut short.
 
 External sites written manually in `/etc/caddy/Caddyfile` are discovered read-only via `GET http://unix/config/apps/http/servers` and surfaced in both CLI and Panel.
 
@@ -363,16 +374,17 @@ External sites written manually in `/etc/caddy/Caddyfile` are discovered read-on
 
 | Table | Columns |
 |---|---|
-| `settings` | `key` (PK), `value` (`domain`, `sso_enabled`, `sso_host`, `sso_session_ttl_sec`, `internal_secret`, `frontend_project_id`, `ca_state`, ...) |
+| `settings` | `key` (PK), `value` (`domain`, `sso_enabled`, `sso_host`, `sso_session_ttl_sec`, `sso_portal_port`, `sso_portal_secret`, `internal_secret`, `backend_token`, `panel_group`, `panel_project_id`, `audit_ttl_days`, `audit_max_mb`, `log_ttl_days`, `log_max_size_mb`, `log_max_total_mb`, `caddy_access_logs`) |
 | `ca_keys` | `id`, `role` (`active` \| `retiring`), `cert_pem`, `key_path`, `fingerprint`, `serial`, `not_before`, `not_after`, `created_at` |
+| `groups` | `name` (PK), `description`, `created_at` |
 | `users` | `id`, `username` (UNIQUE, `!= 'root'`), `enabled`, `note`, `created_at`, `updated_at` |
-| `user_groups` | `user_id` (FK cascade), `group_name` (composite PK) |
-| `user_mtls` | `user_id` (PK, FK cascade — enforces 0..1), `serial`, `fingerprint` (UNIQUE), `cert_pem`, `not_before`, `not_after`, `issued_at`, `last_used_at` |
+| `user_groups` | `user_id` (FK cascade), `group_name` (FK `groups`, composite PK) |
+| `user_mtls` | `user_id` (PK, FK cascade — enforces 0..1), `ca_id` (FK `ca_keys`), `serial`, `fingerprint` (UNIQUE), `cert_pem`, `not_before`, `not_after`, `issued_at`, `last_used_at` |
 | `user_tokens` | `user_id` (PK, FK cascade — enforces 0..1), `prefix`, `token_hash` (UNIQUE), `expires_at`, `issued_at`, `last_used_at` |
 | `user_sso` | `user_id` (PK, FK cascade — enforces 0..1), `password_hash` (Argon2id), `updated_at`, `last_auth_at` |
 | `sso_sessions` | `id`, `user_id` (FK cascade), `token_hash` (UNIQUE), `user_agent`, `ip`, `created_at`, `expires_at`, `last_seen_at` |
-| `projects` | `id`, `name`, `domain` (UNIQUE), `upstream`, `enabled`, `is_system_panel`, `auth_mode` (`public`\|`protected`), `mtls_enabled`, `sso_enabled`, `token_enabled`, `groups_match` (`any`\|`all`), `proxy_secret`, `note`, `created_at`, `updated_at` |
-| `project_groups` | `project_id` (FK cascade), `group_name` (composite PK) |
+| `projects` | `id`, `name`, `domain` (UNIQUE), `upstream`, `enabled`, `auth_mode` (`public`\|`protected`), `mtls_enabled`, `sso_enabled`, `token_enabled`, `groups_match` (`any`), `proxy_secret`, `note`, `created_at`, `updated_at` |
+| `project_groups` | `project_id` (FK cascade), `group_name` (FK `groups`, composite PK) |
 | `project_public_paths` | `project_id` (FK cascade), `pattern` (composite PK) |
 | `audit_log` | `id`, `timestamp`, `actor` (`root` or `<username>`), `action`, `target_type`, `target_id`, `details_json` |
 
@@ -384,8 +396,8 @@ External sites written manually in `/etc/caddy/Caddyfile` are discovered read-on
   - `aegis ca rotate --immediate` replaces `ca.pem` with only the new CA, deletes the old CA key, revokes **all** `user_mtls` certs and **all** `sso_sessions`, and reloads Caddy immediately.
 
 ### 7.3 Encrypted Backups (`aegis backup` / `aegis restore`)
-- `aegis backup -o aegis-backup.enc` takes a consistent SQLite snapshot + `ca.key` + `ca.pem`, prompts for a passphrase (or `--passphrase-file` / `--passphrase-fd`), and writes an AEAD-encrypted archive (Argon2id `m=64 MiB, t=3, p=1` + XChaCha20-Poly1305).
-- `aegis restore aegis-backup.enc` decrypts, validates, restores `/var/lib/aegis/`, and triggers a Caddy reload.
+- `aegis backup -o aegis-backup.enc` takes a consistent SQLite snapshot + `ca*.key` + `ca.pem`, prompts for a passphrase (or `--passphrase-file`), and writes an AEAD-encrypted archive (Argon2id `m=64 MiB, t=3, p=1` + XChaCha20-Poly1305).
+- `aegis restore aegis-backup.enc` runs offline (stop `aegis.service` first), decrypts, validates, restores `/var/lib/aegis/`, hands ownership back to `aegis:caddy`, and prints instructions to start `aegis.service` and reload Caddy.
 
 ---
 
@@ -399,13 +411,14 @@ Every command below hits the exact same `aegis` HTTP API (`/api/v1/*`) — via `
 | **Setup** | `init [--domain ...]` | *(offline: database + CA on disk)* | — |
 | **SSO Portal** | `init sso [--subdomain ...] [--port ...] [--ttl ...]`, `sso status`, `sso remove` | `GET /sso`, `PUT /sso` *(answers with the portal's .env lines)*, `DELETE /sso` | **Settings → SSO portal** |
 | **Projects** | `projects list` *(incl. external)*, `projects show <name>`, `projects add`, `projects edit`, `projects enable\|disable`, `projects remove`, `projects env <name>` *(app .env lines: AUTH_MODE, PROXY_SECRET)* | `GET /projects`, `POST /projects`, `GET/PUT/DELETE /projects/{id}` | **Projects** (table incl. external Caddyfile sites, create/edit form + live Caddyfile preview + Ashy env copy) |
-| **Users & Groups** | `users list`, `users <u\>` *(= `users show <u\>`)*, `users new [<u\>] [--groups ...]` *(asks when not given)*, `users edit <u\> [--groups ...]`, `users enable\|disable <u\>`, `users remove <u\>`; shortcut `users <u\> --auth sso\|token\|mtls` for the three rows below | `GET/POST /users`, `GET/PUT/DELETE /users/{username}` | **Users** (table with auth-method badges & group chips; User detail screen) |
+| **Groups** | `groups list`, `groups <name>`, `groups new <name> [-d ...]`, `groups edit <name> -d ...`, `groups delete <name> [--force]` | `GET/POST /groups`, `GET/PUT/DELETE /groups/{name}` | **Groups** (searchable table with bulk selection, create/edit/delete dialogs) |
+| **Users** | `users list`, `users <u\>` *(= `users show <u\>`)*, `users new [<u\>] [--groups ...]` *(asks when not given)*, `users edit <u\> [--groups ...]`, `users enable\|disable <u\>`, `users remove <u\>`; shortcut `users <u\> --auth sso\|token\|mtls` for the three rows below | `GET/POST /users`, `GET/PUT/DELETE /users/{username}` | **Users** (table with auth-method badges & group chips; User detail screen) |
 | **User mTLS (0..1)** | `users mtls issue <u\> [-o ...] [--days ...]`, `users mtls rotate <u\>`, `users mtls revoke <u\>` | `POST /users/{u}/mtls`, `POST /users/{u}/mtls/rotate`, `DELETE /users/{u}/mtls` | **User Detail → mTLS Card** (Issue / Rotate + one-time `.p12`/PEM download / Revoke) |
 | **User Token (0..1)** | `users token issue <u\> [--custom ... \| --expires-days ...]`, `users token rotate <u\>`, `users token revoke <u\>` | `POST /users/{u}/token`, `POST /users/{u}/token/rotate`, `DELETE /users/{u}/token` | **User Detail → Token Card** (Issue / Rotate + one-time copy / Revoke) |
 | **User SSO (0..1)** | `users sso set-password <u\>`, `users sso disable <u\>`, `users sessions <u\>`, `users logout <u\>` | `PUT/DELETE /users/{u}/sso`, `GET/DELETE /users/{u}/sessions` | **User Detail → SSO Card** (Set/Rotate password, active sessions list, Sign out / Disable) |
-| **Audit Log** | `audit [--actor ...] [--limit ...]` | `GET /audit` | **Audit Log** (filterable table showing `root` and panel usernames) |
+| **Audit & Logs** | `audit [--actor ...] [--limit ...]`, `logs policy`, `logs policy set ...`, `logs prune`, `logs tail [--limit ...]` | `GET /audit`, `GET/PUT /logs/policy`, `POST /logs/prune`, `GET /logs/events` | **Logs & Audit** (Audit + Daemon events tabs) & **Settings → Log retention** |
 | **Backup** | `backup -o <file>`, `restore <file>` | `POST /backup` *(encrypted download)* | **Settings → Backup** *(encrypted download)* |
-| **Web panel** | `init webpanel [--subdomain ...] [--port ...] [--group ...]`, `webpanel status`, `webpanel remove` | `POST /frontend`, `DELETE /frontend` | *(The panel can't set itself up; it shows as a locked project)* |
+| **Web panel** | `init webpanel [--subdomain ...] [--port ...] [--group ...]`, `webpanel status`, `webpanel remove` | `POST /frontend`, `DELETE /frontend` *(root CLI Unix socket only)* | *(Bootstrapped via CLI; once created, editable like any other project in **Projects** with self-lockout warnings)* |
 
 ---
 
@@ -423,7 +436,9 @@ aegis/
 │   ├── caddy/               # Stock Caddyfile renderer, Admin API Unix-socket sync/rollback, site discovery
 │   ├── api/                 # Management API (/api/v1/*) + SO_PEERCRED uid==0 Unix socket listener
 │   ├── backup/              # Argon2id + XChaCha20-Poly1305 encrypted backup/restore
-│   └── cli/                 # Cobra/flag thin CLI client over /run/aegis/aegis.sock
+│   ├── logging/             # Size/TTL rotating JSONL daemon & auth logger (/var/log/aegis/aegis.log)
+│   ├── daemon/              # Service lifecycle (Unix + loopback servers, periodic log pruner)
+│   └── cli/                 # Cobra thin CLI client over /run/aegis/aegis.sock
 ├── frontend/                # Optional Ashy Next.js 16 web panel + deploy/ (aegis-frontend image)
 ├── portal/                  # Optional Ashy Next.js 16 SSO login app + deploy/ (aegis-sso image)
 ├── scripts/
@@ -437,7 +452,7 @@ aegis/
 | Phase | Scope | Exit Criteria |
 |---|---|---|
 | **Phase 1 — Core Daemon, CA & SQLite** | `internal/ca`, `internal/store`, `internal/backup`, `internal/caddy` (stock Caddy renderer + Admin API sync/rollback). | `go test -race ./...` covering CA init/issue/PKCS#12/planned & immediate rotate, 0..1 credential constraints, encrypted backup/restore, Caddyfile rendering & rollback. |
-| **Phase 2 — Auth Engine & Built-in SSO** | `internal/auth` (`/internal/verify`, mTLS fingerprint cache, Argon2id SSO sessions, token + Basic-token auth, rate limiting) + `internal/sso` (`/_auth/login` & `/_auth/logout`) + `portal/` (Ashy login app). | Full end-to-end Go integration tests across all 4 modes (`public`, `mtls`, `sso`, `token`), combos (`mtls,sso`), `sudo` bypass, `--public-path` header stripping, CSRF & rate limits. |
+| **Phase 2 — Auth Engine & Built-in SSO** | `internal/auth` (`/internal/verify`, mTLS fingerprint cache, Argon2id SSO sessions, token + Basic-token auth, rate limiting) + `internal/sso` (`/_auth/login` & `/_auth/logout`) + `portal/` (Ashy login app). | Full end-to-end Go integration tests across all 4 modes (`public`, `mtls`, `sso`, `token`), combos (`mtls,sso`), strict fail-closed groups, `--public-path` header stripping, CSRF & rate limits. |
 | **Phase 3 — Unified API & Root-Only CLI** | `internal/api` (`/api/v1/*` + `SO_PEERCRED` Unix socket) + `internal/cli` (`cmd/aegis` complete command tree: `init`, `init webpanel`, `init sso`, `users`, `projects`). | Every feature works via `sudo aegis ...` with `--json`; non-root rejected; audit log attributes CLI ops to `root`. |
 | **Phase 4 — Optional Panel (`frontend/`)** | Fresh Ashy v3.1.0 Next.js app: Overview/CA, Projects (incl. app env helper & external sites), Users (3 credential cards + sessions), Audit Log, Settings (SSO + encrypted backup). | Ashy DoD: `tsc`, `eslint`, tests, `next build`, Docker multi-arch image, browser check across themes/viewports. |
 | **Phase 5 — Installer, CI/Release & Live Verification** | `scripts/install.sh` (stock Caddy + `aegis` + systemd), `frontend/deploy/` + `portal/deploy/`, updated `docs/`, GitHub Actions CI + Release workflow; full live verification on a fresh Linux VM (`/vm`). | One-line install works end-to-end on clean Ubuntu/Debian VM; mTLS, SSO, Token, Public, app headers & `/_auth/logout`, `aegis ca rotate`, and optional `/opt/aegis-frontend` all verified live. |

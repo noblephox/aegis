@@ -47,6 +47,7 @@ import {
   type AegisUser,
   type StatusResponse,
 } from "@/lib/aegis-api";
+import { describeError } from "@/lib/api";
 import {
   CA_WARN_DAYS,
   daysLeft,
@@ -220,7 +221,7 @@ function NeedsAttention({ items }: { items: AttentionItem[] }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="flex items-center gap-2">
+        <CardTitle as="h2" className="flex items-center gap-2">
           <ShieldAlertIcon className="size-4" aria-hidden />
           Needs attention
           <Tag>{num(items.length)}</Tag>
@@ -256,13 +257,32 @@ export function OverviewScreen({
   const [status, setStatus] = useState<StatusResponse>(initial);
   const [users, setUsers] = useState<AegisUser[]>(initialUsers);
   const [projects, setProjects] = useState<AegisProject[]>(initialProjects);
+  const [prevInitial, setPrevInitial] = useState({
+    status: initial,
+    users: initialUsers,
+    projects: initialProjects,
+  });
+  if (
+    prevInitial.status !== initial ||
+    prevInitial.users !== initialUsers ||
+    prevInitial.projects !== initialProjects
+  ) {
+    setPrevInitial({
+      status: initial,
+      users: initialUsers,
+      projects: initialProjects,
+    });
+    setStatus(initial);
+    setUsers(initialUsers);
+    setProjects(initialProjects);
+  }
   const [rotateMode, setRotateMode] = useState<
     "grace" | "finish" | "immediate" | null
   >(null);
 
   const hasRetiringCA = status.ca_keys.some((k) => k.role === "retiring");
 
-  async function refresh() {
+  async function reloadData() {
     const [fresh, u, p] = await Promise.all([
       aegisApi.status(),
       aegisApi.usersList(),
@@ -273,20 +293,31 @@ export function OverviewScreen({
     setProjects(p.managed);
   }
 
+  async function refresh() {
+    try {
+      await reloadData();
+    } catch (err) {
+      toast.add({ type: "error", title: describeError(err) });
+    }
+  }
+
   async function confirmRotate() {
     if (!rotateMode) return;
-    await aegisApi.caRotate(rotateMode);
-    await refresh();
+    const mode = rotateMode;
+    const res = await aegisApi.caRotate(mode);
+    setStatus((prev) => ({ ...prev, ca_keys: res.ca_keys }));
     toast.add({
       type: "success",
       title:
-        rotateMode === "grace"
+        mode === "grace"
           ? "Started graceful CA rotation (dual-CA trust pool active)."
-          : rotateMode === "finish"
+          : mode === "finish"
             ? "Finalized CA rotation and removed retiring CA."
             : "Completed immediate CA rotation; previous certs and sessions revoked.",
     });
-    setRotateMode(null);
+    if (mode !== "immediate") {
+      void reloadData().catch(() => {});
+    }
   }
 
   return (
@@ -393,7 +424,7 @@ export function OverviewScreen({
       <Card id="root-ca" className="scroll-mt-6">
         <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
-            <CardTitle className="flex items-center gap-2">
+            <CardTitle as="h2" className="flex items-center gap-2">
               <ShieldCheckIcon className="size-4" aria-hidden />
               Server Root CA
             </CardTitle>

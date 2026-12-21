@@ -193,6 +193,13 @@ func (s *Server) issueOrRotateMTLS(w http.ResponseWriter, r *http.Request, repla
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if body.Days < 0 {
+		writeErr(w, http.StatusBadRequest, "days must be >= 0")
+		return
+	}
+
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
 
 	activeCA, err := s.store.GetActiveCA(ctx)
 	if err != nil {
@@ -319,6 +326,11 @@ func (s *Server) issueOrRotateToken(w http.ResponseWriter, r *http.Request, repl
 	}
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	if body.ExpiresDays < 0 {
+		writeErr(w, http.StatusBadRequest, "expires_days must be >= 0")
 		return
 	}
 

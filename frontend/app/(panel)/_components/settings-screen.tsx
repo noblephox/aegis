@@ -32,7 +32,20 @@ import {
   type LogPolicyResponse,
   type SSOConfig,
 } from "@/lib/aegis-api";
+import { describeError, requestRaw } from "@/lib/api";
 import { num } from "@/lib/format";
+
+function parseStrictInt(raw: string, label: string, min: number, max: number): number {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`${label} must be a whole number between ${min} and ${max}.`);
+  }
+  const n = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(n) || n < min || n > max) {
+    throw new Error(`${label} must be between ${min} and ${max}.`);
+  }
+  return n;
+}
 
 const SSO_STATE = defineStatuses({
   enabled: { tone: "ok", label: "Enabled" },
@@ -89,19 +102,73 @@ export function SettingsScreen({
   const [caddyAccessLogs, setCaddyAccessLogs] = useState(
     initialLogs.policy.caddy_access_logs,
   );
+  const [prevInitial, setPrevInitial] = useState({
+    sso: initialSSO,
+    logs: initialLogs,
+  });
+  if (prevInitial.sso !== initialSSO) {
+    const prevHost = sso.host || (domain ? `auth.${domain}` : "");
+    const prevHours = String(
+      Math.max(1, Math.round((sso.session_ttl_sec || 604800) / 3600)),
+    );
+    const prevPort = String(sso.portal_port || 3200);
+    setPrevInitial((p) => ({ ...p, sso: initialSSO }));
+    setSSO(initialSSO);
+    if (
+      ssoHost === prevHost &&
+      ttlHours === prevHours &&
+      portalPort === prevPort
+    ) {
+      setSSOHost(initialSSO.host || (domain ? `auth.${domain}` : ""));
+      setTtlHours(
+        String(
+          Math.max(
+            1,
+            Math.round((initialSSO.session_ttl_sec || 604800) / 3600),
+          ),
+        ),
+      );
+      setPortalPort(String(initialSSO.portal_port || 3200));
+    }
+  }
+  if (prevInitial.logs !== initialLogs) {
+    const p = logs.policy;
+    const untouched =
+      auditTTLDays === String(p.audit_ttl_days) &&
+      auditMaxMB === String(p.audit_max_mb) &&
+      logTTLDays === String(p.log_ttl_days) &&
+      logMaxSizeMB === String(p.log_max_size_mb) &&
+      logMaxTotalMB === String(p.log_max_total_mb) &&
+      caddyAccessLogs === p.caddy_access_logs;
+    setPrevInitial((prev) => ({ ...prev, logs: initialLogs }));
+    setLogs(initialLogs);
+    if (untouched) {
+      setAuditTTLDays(String(initialLogs.policy.audit_ttl_days));
+      setAuditMaxMB(String(initialLogs.policy.audit_max_mb));
+      setLogTTLDays(String(initialLogs.policy.log_ttl_days));
+      setLogMaxSizeMB(String(initialLogs.policy.log_max_size_mb));
+      setLogMaxTotalMB(String(initialLogs.policy.log_max_total_mb));
+      setCaddyAccessLogs(initialLogs.policy.caddy_access_logs);
+    }
+  }
 
   const [backupPass, setBackupPass] = useState("");
   const [backupConfirm, setBackupConfirm] = useState("");
 
   async function saveSSO() {
-    const hours = Number.parseInt(ttlHours, 10) || 168;
-    const port = Number.parseInt(portalPort, 10) || 3200;
+    const hours = parseStrictInt(ttlHours, "Session lifetime", 1, 2160);
+    const port = parseStrictInt(portalPort, "Portal port", 1, 65535);
     const updated = await aegisApi.ssoEnable(
       ssoHost.trim(),
       hours * 3600,
       port,
     );
     setSSO(updated);
+    setSSOHost(updated.host);
+    setTtlHours(
+      String(Math.max(1, Math.round((updated.session_ttl_sec || 604800) / 3600))),
+    );
+    setPortalPort(String(updated.portal_port || 3200));
     setPortalEnv(updated.env);
     toast.add({
       type: "success",
@@ -111,14 +178,20 @@ export function SettingsScreen({
 
   async function saveLogPolicy() {
     const res = await aegisApi.logsPolicyUpdate({
-      audit_ttl_days: Number.parseInt(auditTTLDays, 10) || 0,
-      audit_max_mb: Number.parseInt(auditMaxMB, 10) || 50,
-      log_ttl_days: Number.parseInt(logTTLDays, 10) || 30,
-      log_max_size_mb: Number.parseInt(logMaxSizeMB, 10) || 25,
-      log_max_total_mb: Number.parseInt(logMaxTotalMB, 10) || 200,
+      audit_ttl_days: parseStrictInt(auditTTLDays, "Audit log TTL", 0, 3650),
+      audit_max_mb: parseStrictInt(auditMaxMB, "Audit log max size", 1, 10240),
+      log_ttl_days: parseStrictInt(logTTLDays, "File & Caddy log TTL", 1, 3650),
+      log_max_size_mb: parseStrictInt(logMaxSizeMB, "Max size per file", 1, 1024),
+      log_max_total_mb: parseStrictInt(logMaxTotalMB, "Max total size", 1, 51200),
       caddy_access_logs: caddyAccessLogs,
     });
     setLogs(res);
+    setAuditTTLDays(String(res.policy.audit_ttl_days));
+    setAuditMaxMB(String(res.policy.audit_max_mb));
+    setLogTTLDays(String(res.policy.log_ttl_days));
+    setLogMaxSizeMB(String(res.policy.log_max_size_mb));
+    setLogMaxTotalMB(String(res.policy.log_max_total_mb));
+    setCaddyAccessLogs(res.policy.caddy_access_logs);
     toast.add({
       type: "success",
       title: "Saved log retention policy and reloaded Caddy.",
@@ -146,35 +219,30 @@ export function SettingsScreen({
       toast.add({ type: "error", title: "Passphrases do not match." });
       return;
     }
-    const res = await fetch("/api/backup", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ passphrase: backupPass }),
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      toast.add({
-        type: "error",
-        title: err.detail || "Backup export failed.",
+    try {
+      const res = await requestRaw("/backup", {
+        method: "POST",
+        body: JSON.stringify({ passphrase: backupPass }),
       });
-      return;
+      const blob = await res.blob();
+      const disp = res.headers.get("content-disposition") ?? "";
+      const match = disp.match(/filename="([^"]+)"/);
+      const filename = match?.[1] ?? "aegis-backup.enc";
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+      setBackupPass("");
+      setBackupConfirm("");
+      toast.add({
+        type: "success",
+        title: `Downloaded encrypted backup ${filename}`,
+      });
+    } catch (err) {
+      toast.add({ type: "error", title: describeError(err) });
     }
-    const blob = await res.blob();
-    const disp = res.headers.get("content-disposition") ?? "";
-    const match = disp.match(/filename="([^"]+)"/);
-    const filename = match?.[1] ?? "aegis-backup.enc";
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
-    setBackupPass("");
-    setBackupConfirm("");
-    toast.add({
-      type: "success",
-      title: `Downloaded encrypted backup ${filename}`,
-    });
   }
 
   return (
@@ -188,7 +256,7 @@ export function SettingsScreen({
         <Card>
           <CardHeader>
             <div className="flex items-center justify-between gap-2">
-              <CardTitle className="flex items-center gap-2">
+              <CardTitle as="h2" className="flex items-center gap-2">
                 <GlobeLockIcon className="size-4" aria-hidden />
                 SSO portal
               </CardTitle>
@@ -278,7 +346,7 @@ export function SettingsScreen({
 
         <Card>
           <CardHeader>
-            <CardTitle className="flex items-center gap-2">
+            <CardTitle as="h2" className="flex items-center gap-2">
               <HardDriveDownloadIcon className="size-4" aria-hidden />
               Encrypted Backup
             </CardTitle>
@@ -319,7 +387,7 @@ export function SettingsScreen({
         <Card className="lg:col-span-2">
           <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-4">
             <div className="space-y-1">
-              <CardTitle className="flex items-center gap-2">
+              <CardTitle as="h2" className="flex items-center gap-2">
                 <FileTextIcon className="size-4" aria-hidden />
                 Log storage & retention
               </CardTitle>
@@ -470,7 +538,7 @@ export function SettingsScreen({
         onConfirm={async () => {
           const updated = await aegisApi.ssoDisable();
           setSSO(updated);
-          setDisableOpen(false);
+          setPortalEnv([]);
           toast.add({
             type: "success",
             title: "Turned off the SSO portal.",

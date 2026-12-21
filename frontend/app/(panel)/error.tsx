@@ -13,7 +13,8 @@ export default function PanelError({
   return (
     <ErrorState
       title="Could not load Aegis data"
-      message={error.message || "Check that the Aegis daemon is reachable."}
+      error={error}
+      reference={error.digest}
       action={
         <Button variant="outline" onClick={reset}>
           Try again

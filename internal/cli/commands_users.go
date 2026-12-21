@@ -48,6 +48,9 @@ with 'aegis groups new <name>'.
   aegis users alice --auth mtls -o .   issue alice a client certificate`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
+				if authKind != "" || cmd.Flags().NFlag() > countGlobalFlags(cmd) {
+					return fmt.Errorf("missing <username>; see '%s --help'", cmd.CommandPath())
+				}
 				return cmd.Help()
 			}
 			username := args[0]
@@ -556,7 +559,7 @@ func newUserSSOCmd(f *appFlags) *cobra.Command {
 }
 
 func splitCSV(items []string) []string {
-	var out []string
+	out := []string{}
 	for _, it := range items {
 		for _, p := range strings.Split(it, ",") {
 			if t := strings.TrimSpace(p); t != "" {

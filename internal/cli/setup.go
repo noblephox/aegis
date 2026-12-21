@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	_ "modernc.org/sqlite"
 
 	"github.com/noblephox/aegis/internal/daemon"
 	"github.com/noblephox/aegis/internal/store"
@@ -113,16 +115,20 @@ The optional parts are set up separately, in any order:
 }
 
 // existingDomain returns the domain of an existing setup, or "".
+// Opened read-only so invoking `aegis init` as root never creates root-owned
+// WAL/SHM files before handToServiceUser runs (e.g. if validation fails).
 func existingDomain(dataDir string) string {
-	if _, err := os.Stat(filepath.Join(dataDir, "aegis.db")); err != nil {
+	dbPath := filepath.Join(dataDir, "aegis.db")
+	if _, err := os.Stat(dbPath); err != nil {
 		return ""
 	}
-	st, err := store.Open(filepath.Join(dataDir, "aegis.db"))
+	db, err := sql.Open("sqlite", fmt.Sprintf("file:%s?mode=ro&_pragma=busy_timeout(2000)", dbPath))
 	if err != nil {
 		return ""
 	}
-	defer st.Close()
-	d, _, _ := st.GetSetting(nilContext(), store.SettingDomain)
+	defer db.Close()
+	var d string
+	_ = db.QueryRow(`SELECT value FROM settings WHERE key = ?`, store.SettingDomain).Scan(&d)
 	return d
 }
 
@@ -150,7 +156,13 @@ func handToServiceUser(dataDir string) (string, error) {
 	}
 	if g, err := user.LookupGroup("caddy"); err == nil {
 		cgid, _ := strconv.Atoi(g.Gid)
-		_ = os.Lchown(filepath.Join(dataDir, "ca.pem"), uid, cgid)
+		_ = os.Lchown(dataDir, uid, cgid)
+		_ = os.Chmod(dataDir, 0o710)
+		caPem := filepath.Join(dataDir, "ca.pem")
+		if _, statErr := os.Stat(caPem); statErr == nil {
+			_ = os.Lchown(caPem, uid, cgid)
+			_ = os.Chmod(caPem, 0o644)
+		}
 	}
 	return "aegis", nil
 }
@@ -392,14 +404,33 @@ func newWebpanelCmd(f *appFlags) *cobra.Command {
 			}
 			panel, _ := resp["panel_domain"].(string)
 			group, _ := resp["panel_group"].(string)
+			panelEnabled, _ := resp["panel_enabled"].(bool)
+			panelAuth, _ := resp["panel_auth"].(string)
 			if f.asJSON {
-				return printJSON(map[string]any{"installed": panel != "", "host": panel, "group": group})
+				return printJSON(map[string]any{
+					"installed": panel != "",
+					"host":      panel,
+					"enabled":   panelEnabled,
+					"auth":      panelAuth,
+					"group":     group,
+				})
 			}
 			if panel == "" {
 				fmt.Println("Web panel: not set up (sudo aegis init webpanel)")
 				return nil
 			}
-			fmt.Printf("Web panel: https://%s\n  Access:  client certificate + group %s\n", panel, group)
+			statusStr := "enabled"
+			if !panelEnabled {
+				statusStr = "disabled"
+			}
+			fmt.Printf("Web panel: https://%s (%s)\n", panel, statusStr)
+			if panelAuth == store.AuthModePublic {
+				fmt.Println("  Access:  public (no authentication)")
+			} else if group == "" {
+				fmt.Printf("  Access:  %s (no groups — all users denied)\n", orDash(panelAuth))
+			} else {
+				fmt.Printf("  Access:  %s (groups: %s)\n", orDash(panelAuth), group)
+			}
 			return nil
 		},
 	})

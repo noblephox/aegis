@@ -657,6 +657,7 @@ export function TableCore<T, R>({
     Boolean(selection && (selectionMode === "always" || selectModeActive)),
     selectionMode === "toggle"
   )
+  const alwaysSelectColumn = Boolean(selection && selectionMode === "always")
   const showSelectColumn = Boolean(selection && select.mounted)
   const inSelectMode = Boolean(
     selection && selectionMode === "toggle" && selectModeActive
@@ -905,13 +906,13 @@ export function TableCore<T, R>({
             width = Math.max(width, cell)
           }
           widest[c.id] = columnCellPx(width, {
-            left: at === 0 && !showSelectColumn,
+            left: at === 0 && !alwaysSelectColumn,
             right: at === shown.length - 1,
           })
         })
       )
       return widest
-    }, [measureRows, shown, useFixedLayout, panelNow, showSelectColumn]),
+    }, [measureRows, shown, useFixedLayout, panelNow, alwaysSelectColumn]),
     lockedWidthIds
   )
   const budgetItems = useMemo<ColumnBudgetItem[]>(
@@ -933,13 +934,13 @@ export function TableCore<T, R>({
               ? undefined
               : columnHeadPx(headWidth, {
                   sortable: c.sortable,
-                  leftEdge: at === 0 && !showSelectColumn,
+                  leftEdge: at === 0 && !alwaysSelectColumn,
                   rightEdge: at === shown.length - 1,
                 }),
           cellPx: cellPx[c.id],
         }
       }),
-    [shown, cellPx, showSelectColumn]
+    [shown, cellPx, alwaysSelectColumn]
   )
   const budgetScopeId = useId()
   const budget = useTableColumnBudget(surfaceRef, budgetItems, {

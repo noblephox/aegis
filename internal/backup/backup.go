@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/chacha20poly1305"
+	_ "modernc.org/sqlite"
 
 	"github.com/noblephox/aegis/internal/ca"
 	"github.com/noblephox/aegis/internal/store"
@@ -68,6 +70,37 @@ func Create(ctx context.Context, st *store.Store, dataDir string, passphrase str
 	if err := st.VacuumInto(ctx, snapPath); err != nil {
 		return nil, fmt.Errorf("snapshot sqlite: %w", err)
 	}
+	// Read ca_keys from the snapshot itself so archived key files match the
+	// exact SQLite state in DBBytes even under concurrent CA rotations.
+	snapDB, err := sql.Open("sqlite", fmt.Sprintf("file:%s?mode=ro", snapPath))
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite snapshot: %w", err)
+	}
+	rows, err := snapDB.QueryContext(ctx, `SELECT key_path FROM ca_keys`)
+	if err != nil {
+		_ = snapDB.Close()
+		return nil, fmt.Errorf("read ca_keys from snapshot: %w", err)
+	}
+	var keyPaths []string
+	for rows.Next() {
+		var kp string
+		if err := rows.Scan(&kp); err != nil {
+			_ = rows.Close()
+			_ = snapDB.Close()
+			return nil, fmt.Errorf("scan ca_keys from snapshot: %w", err)
+		}
+		if kp != "" {
+			keyPaths = append(keyPaths, kp)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		_ = snapDB.Close()
+		return nil, fmt.Errorf("iterate ca_keys from snapshot: %w", err)
+	}
+	_ = rows.Close()
+	_ = snapDB.Close()
+
 	dbBytes, err := os.ReadFile(snapPath)
 	if err != nil {
 		return nil, fmt.Errorf("read sqlite snapshot: %w", err)
@@ -79,20 +112,13 @@ func Create(ctx context.Context, st *store.Store, dataDir string, passphrase str
 		return nil, fmt.Errorf("read ca.pem: %w", err)
 	}
 
-	keys, err := st.ListCAKeys(ctx)
-	if err != nil {
-		return nil, err
-	}
-	caKeys := make(map[string][]byte, len(keys))
-	for _, k := range keys {
-		if k.KeyPath == "" {
-			continue
-		}
-		raw, err := os.ReadFile(k.KeyPath)
+	caKeys := make(map[string][]byte, len(keyPaths))
+	for _, kp := range keyPaths {
+		raw, err := os.ReadFile(kp)
 		if err != nil {
-			return nil, fmt.Errorf("read CA key %s: %w", filepath.Base(k.KeyPath), err)
+			return nil, fmt.Errorf("read CA key %s: %w", filepath.Base(kp), err)
 		}
-		caKeys[filepath.Base(k.KeyPath)] = raw
+		caKeys[filepath.Base(kp)] = raw
 	}
 
 	domain, _ := st.GetDomain(ctx)
@@ -215,7 +241,8 @@ func Decrypt(blob []byte, passphrase string) (*Payload, error) {
 }
 
 // Restore writes a decrypted Payload into dataDir (aegis.db, ca.pem, and CA key files).
-// The caller should ensure the daemon is stopped before calling Restore (or restart after).
+// All filenames and the SQLite snapshot are validated and staged before any file in dataDir
+// is touched, and ca_keys.key_path entries are rewritten to match the target dataDir.
 func Restore(blob []byte, passphrase string, dataDir string) (*Payload, error) {
 	payload, err := Decrypt(blob, passphrase)
 	if err != nil {
@@ -224,28 +251,110 @@ func Restore(blob []byte, passphrase string, dataDir string) (*Payload, error) {
 	if len(payload.DBBytes) == 0 {
 		return nil, errors.New("backup contains empty database")
 	}
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+
+	// Validate every CA key filename strictly before touching dataDir.
+	for name := range payload.CAKeys {
+		clean := filepath.Base(name)
+		if name == "" || name != clean || clean == "." || clean == ".." ||
+			strings.ContainsAny(name, `/\`) || !strings.HasSuffix(clean, ".key") {
+			return nil, fmt.Errorf("unsafe CA key filename %q in backup", name)
+		}
+	}
+
+	absDataDir, err := filepath.Abs(dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve data dir: %w", err)
+	}
+
+	// Stage and validate the SQLite snapshot in a temp dir, rewriting ca_keys.key_path
+	// to point at absDataDir so mTLS issuance, backups, and rotation work after moving dirs.
+	stageDir, err := os.MkdirTemp("", "aegis-restore-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(stageDir)
+
+	stagedDB := filepath.Join(stageDir, "aegis.db")
+	if err := os.WriteFile(stagedDB, payload.DBBytes, 0o600); err != nil {
+		return nil, fmt.Errorf("stage restored db: %w", err)
+	}
+
+	db, err := sql.Open("sqlite", fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)", stagedDB))
+	if err != nil {
+		return nil, fmt.Errorf("open staged db: %w", err)
+	}
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("invalid sqlite database in backup: %w", err)
+	}
+	rows, err := db.Query(`SELECT id, key_path FROM ca_keys`)
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("inspect staged ca_keys: %w", err)
+	}
+	type caRow struct {
+		id      int64
+		keyPath string
+	}
+	var caRows []caRow
+	for rows.Next() {
+		var r caRow
+		if err := rows.Scan(&r.id, &r.keyPath); err != nil {
+			_ = rows.Close()
+			_ = db.Close()
+			return nil, fmt.Errorf("scan staged ca_keys: %w", err)
+		}
+		caRows = append(caRows, r)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		_ = db.Close()
+		return nil, fmt.Errorf("iterate staged ca_keys: %w", err)
+	}
+	_ = rows.Close()
+
+	for _, r := range caRows {
+		base := filepath.Base(r.keyPath)
+		if _, ok := payload.CAKeys[base]; !ok {
+			_ = db.Close()
+			return nil, fmt.Errorf("backup missing CA key file %q referenced by ca_keys", base)
+		}
+		newPath := filepath.Join(absDataDir, base)
+		if _, err := db.Exec(`UPDATE ca_keys SET key_path = ? WHERE id = ?`, newPath, r.id); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("rewrite ca_keys.key_path: %w", err)
+		}
+	}
+	// Ensure no WAL sidecars remain on the staged file.
+	_, _ = db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	_, _ = db.Exec(`PRAGMA journal_mode=DELETE`)
+	if err := db.Close(); err != nil {
+		return nil, fmt.Errorf("close staged db: %w", err)
+	}
+
+	finalDBBytes, err := os.ReadFile(stagedDB)
+	if err != nil {
+		return nil, fmt.Errorf("read staged db: %w", err)
+	}
+
+	if err := os.MkdirAll(absDataDir, 0o710); err != nil {
 		return nil, err
 	}
 	// Remove stale SQLite WAL/SHM files before replacing aegis.db.
-	dbPath := filepath.Join(dataDir, "aegis.db")
+	dbPath := filepath.Join(absDataDir, "aegis.db")
 	_ = os.Remove(dbPath + "-wal")
 	_ = os.Remove(dbPath + "-shm")
-	if err := ca.WriteFileAtomic(dbPath, payload.DBBytes, 0o600); err != nil {
+	if err := ca.WriteFileAtomic(dbPath, finalDBBytes, 0o600); err != nil {
 		return nil, fmt.Errorf("restore aegis.db: %w", err)
 	}
 	if len(payload.CAPem) > 0 {
-		if err := ca.WriteFileAtomic(filepath.Join(dataDir, "ca.pem"), payload.CAPem, 0o644); err != nil {
+		if err := ca.WriteFileAtomic(filepath.Join(absDataDir, "ca.pem"), payload.CAPem, 0o644); err != nil {
 			return nil, fmt.Errorf("restore ca.pem: %w", err)
 		}
 	}
 	for name, raw := range payload.CAKeys {
-		clean := filepath.Base(name)
-		if clean == "." || clean == ".." || clean == "" || strings.ContainsAny(clean, `/\`) {
-			return nil, fmt.Errorf("unsafe CA key filename %q in backup", name)
-		}
-		if err := ca.WriteFileAtomic(filepath.Join(dataDir, clean), raw, 0o600); err != nil {
-			return nil, fmt.Errorf("restore CA key %s: %w", clean, err)
+		if err := ca.WriteFileAtomic(filepath.Join(absDataDir, name), raw, 0o600); err != nil {
+			return nil, fmt.Errorf("restore CA key %s: %w", name, err)
 		}
 	}
 	return payload, nil

@@ -43,7 +43,7 @@ export const ashyMeta: AshyMeta = {
   numbers: { locale: "en-US", groupSeparator: null },
   operatorHeader: CANONICAL_OPERATOR_HEADER,
   auth: {
-    mode: "headers",
+    mode: "proxy",
   },
   defaultMode: "light",
   defaultTheme: "cornflower",

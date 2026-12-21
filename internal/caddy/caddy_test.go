@@ -1,6 +1,11 @@
 package caddy
 
 import (
+	"context"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -119,6 +124,7 @@ func TestRenderStockCaddySnippets(t *testing.T) {
 		"header_up X-Proxy-Secret projsecret",
 		"output file /var/log/aegis/caddy/access.log",
 		"roll_size 25MiB",
+		"request>headers>Aegis-Token delete",
 	} {
 		if !strings.Contains(rendered, want) {
 			t.Fatalf("missing %q in rendered caddyfile:\n%s", want, rendered)
@@ -147,6 +153,17 @@ func TestRenderStockCaddySnippets(t *testing.T) {
 	}
 	assertNoSetDeleteCollision(t, panelBlock)
 
+	// mTLS-only with public paths must use verify_if_given so public routes can complete TLS handshake.
+	mtlsPub := store.Project{
+		Name: "Hook App", Domain: "hooks.example.com", Upstream: "127.0.0.1:3101",
+		Enabled: true, AuthMode: store.AuthModeProtected,
+		MTLSEnabled: true, PublicPaths: []string{"/webhook/*"}, ProxySecret: "hooksecret",
+	}
+	mtlsPubBlock := RenderProjectBlock(mtlsPub, params, false)
+	if !strings.Contains(mtlsPubBlock, "mode verify_if_given") {
+		t.Fatalf("expected verify_if_given for mTLS + public paths:\n%s", mtlsPubBlock)
+	}
+
 	// Public project: stripped, but still gets the proxy secret.
 	public := store.Project{Name: "Status", Domain: "status.example.com", Upstream: "127.0.0.1:5000", Enabled: true, AuthMode: store.AuthModePublic, ProxySecret: "pubsecret"}
 	pubBlock := RenderProjectBlock(public, params, false)
@@ -154,6 +171,16 @@ func TestRenderStockCaddySnippets(t *testing.T) {
 		t.Fatalf("unexpected public block:\n%s", pubBlock)
 	}
 	assertNoSetDeleteCollision(t, pubBlock)
+
+	// No app-facing proxy passes the domain-wide SSO session cookie on.
+	for name, r := range map[string]struct {
+		cfg     string
+		proxies int
+	}{"portal": {ssoCfg, 1}, "protected + public path": {rendered, 2}, "mtls": {panelBlock, 1}, "public": {pubBlock, 1}} {
+		if n := strings.Count(r.cfg, "header_up Cookie `(^|;\\s*)aegis_session=[^;]*` \"\""); n != r.proxies {
+			t.Fatalf("%s: session cookie stripped in %d proxies, want %d:\n%s", name, n, r.proxies, r.cfg)
+		}
+	}
 
 	// Previews never show secrets.
 	if prev := RenderProjectPreview(p, params); strings.Contains(prev, "projsecret") || strings.Contains(prev, "topsecret") {
@@ -173,8 +200,10 @@ func TestValidationGuards(t *testing.T) {
 	if _, err := ValidateUsername("root"); err == nil {
 		t.Fatal("expected reserved root username to fail validation")
 	}
-	if _, err := ValidatePublicPath("/*"); err == nil {
-		t.Fatal("expected wildcard /* public path to be rejected")
+	for _, bad := range []string{"/", "/*", "/**", "/***", "/*/"} {
+		if _, err := ValidatePublicPath(bad); err == nil {
+			t.Fatalf("expected wildcard %q public path to be rejected", bad)
+		}
 	}
 	if _, err := ValidateUpstreamSafe("169.254.169.254:80"); err == nil {
 		t.Fatal("expected link-local metadata IP to be rejected")
@@ -184,5 +213,47 @@ func TestValidationGuards(t *testing.T) {
 	}
 	if !IsLoopbackUpstream("127.0.0.1:3000") || IsLoopbackUpstream("10.0.0.5:3000") {
 		t.Fatal("IsLoopbackUpstream returned unexpected result")
+	}
+}
+
+func TestSyncerReloadSendsMustRevalidate(t *testing.T) {
+	dir := t.TempDir()
+	sockDir, err := os.MkdirTemp("/tmp", "aegis-caddy-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sock := filepath.Join(sockDir, "admin.sock")
+	caddyfile := filepath.Join(dir, "Caddyfile")
+	if err := os.WriteFile(caddyfile, []byte(":80 {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	var gotCacheControl string
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/load" {
+				gotCacheControl = r.Header.Get("Cache-Control")
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+
+	syncer := NewSyncer(caddyfile, filepath.Join(dir, "aegis"), NewClient(sock), false)
+	if err := syncer.Reload(context.Background()); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if gotCacheControl != "must-revalidate" {
+		t.Fatalf("expected Cache-Control=must-revalidate on Syncer.Reload, got %q", gotCacheControl)
 	}
 }

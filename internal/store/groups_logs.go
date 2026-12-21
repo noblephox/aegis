@@ -326,7 +326,7 @@ func (s *Store) PruneAudit(ctx context.Context, now time.Time, ttlDays, maxMB in
 	var totalDeleted int64
 
 	if ttlDays > 0 {
-		cutoff := now.UTC().Add(-time.Duration(ttlDays) * 24 * time.Hour).Format(time.RFC3339Nano)
+		cutoff := now.UTC().Add(-time.Duration(ttlDays) * 24 * time.Hour).Format(auditTimestampFormat)
 		res, err := s.db.ExecContext(ctx, `DELETE FROM audit_log WHERE timestamp < ?`, cutoff)
 		if err != nil {
 			return 0, err
@@ -362,6 +362,10 @@ func (s *Store) PruneAudit(ctx context.Context, now time.Time, ttlDays, maxMB in
 				}
 				running += sz
 				keepMinID = id
+			}
+			if err := rows.Err(); err != nil {
+				_ = rows.Close()
+				return totalDeleted, err
 			}
 			_ = rows.Close()
 			if keepMinID > 0 {

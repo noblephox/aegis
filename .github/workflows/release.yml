@@ -66,11 +66,10 @@ jobs:
           go test -race -count=1 -v ./...
           go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           govulncheck ./...
-      - name: Run web panel & SSO portal typecheck, lint & build
+      - name: Run web panel & SSO portal tests, typecheck, lint & build
         run: |
-          for app in frontend portal; do
-            (cd "$app" && npm ci --ignore-scripts && npm run typecheck && npm run lint && npm run build)
-          done
+          (cd frontend && npm ci --ignore-scripts && npm test && npm run typecheck && npm run lint && npm run build)
+          (cd portal && npm ci --ignore-scripts && npm run typecheck && npm run lint && npm run build)
 
   build-aegis:
     name: Build aegis (${{ matrix.goos }}-${{ matrix.goarch }})
@@ -191,11 +190,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.resolve-tag.outputs.tag }}
+          IS_STABLE: ${{ needs.resolve-tag.outputs.is_stable }}
         run: |
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" release-assets/* --clobber
           else
+            EXTRA_FLAGS=()
+            if [ "${IS_STABLE}" != "true" ]; then
+              EXTRA_FLAGS+=(--prerelease)
+            fi
             gh release create "${TAG}" release-assets/* \
               --title "Aegis ${TAG}" \
-              --generate-notes
+              --generate-notes \
+              "${EXTRA_FLAGS[@]}"
           fi

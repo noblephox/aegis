@@ -19,6 +19,7 @@ import { LockoutNote } from "@/app/(panel)/_components/lockout-note";
 import { ActionButton } from "@/components/kit/action-button";
 import { ConfirmDialog } from "@/components/kit/confirm-dialog";
 import { CopyButton } from "@/components/kit/copy-button";
+import { SetCrumb } from "@/components/kit/crumbs";
 import { FormBar } from "@/components/kit/form-bar";
 import { FormGrid } from "@/components/kit/form-layout";
 import { LeaveGuardDialog, useLeaveGuard } from "@/components/kit/leave-guard";
@@ -53,6 +54,7 @@ import {
   type AegisProject,
   type ProjectPayload,
 } from "@/lib/aegis-api";
+import { describeError } from "@/lib/api";
 import { diffLines, diffStats } from "@/lib/line-diff";
 import {
   deletePanelLockout,
@@ -160,7 +162,11 @@ function sameValue(a: Draft[keyof Draft], b: Draft[keyof Draft]) {
  * Every project's groups are matched with ANY: one shared group lets a user
  * in. Older projects saved with "match ALL" switch to ANY on their next save.
  */
-function payloadFrom(d: Draft, enabled: boolean): ProjectPayload {
+function payloadFrom(
+  d: Draft,
+  enabled: boolean,
+  ssoEnabled: boolean,
+): ProjectPayload {
   const protectedMode = d.authMode === "protected";
   return {
     name: d.name.trim(),
@@ -169,9 +175,9 @@ function payloadFrom(d: Draft, enabled: boolean): ProjectPayload {
     enabled,
     auth_mode: d.authMode,
     mtls_enabled: protectedMode && d.mtls,
-    sso_enabled: protectedMode && d.sso,
+    sso_enabled: protectedMode && ssoEnabled && d.sso,
     token_enabled: protectedMode && d.token,
-    groups: d.groups,
+    groups: protectedMode ? d.groups : [],
     groups_match: "any",
     public_paths: protectedMode ? parseList(d.publicPaths) : [],
     note: d.note.trim(),
@@ -199,6 +205,20 @@ export function ProjectFormScreen({
   // of the status actions (they never save unsaved form edits).
   const [saved, setSaved] = useState(initial);
   const [draft, setDraft] = useState<Draft>(() => draftFrom(initial));
+  const [env, setEnv] = useState<string[]>(initial?.env ?? []);
+  const [prevInitial, setPrevInitial] = useState(initial);
+  if (prevInitial !== initial) {
+    const prevBase = draftFrom(saved);
+    const hasEdits = (Object.keys(FIELD_LABELS) as (keyof Draft)[])
+      .filter((key) => !(isEdit && key === "enabled"))
+      .some((key) => !sameValue(draft[key], prevBase[key]));
+    setPrevInitial(initial);
+    setSaved(initial);
+    setEnv(initial?.env ?? []);
+    if (!hasEdits) {
+      setDraft(draftFrom(initial));
+    }
+  }
   const baseline = useMemo(() => draftFrom(saved), [saved]);
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) =>
     setDraft((d) => ({ ...d, [key]: value }));
@@ -207,24 +227,52 @@ export function ProjectFormScreen({
   const isPanel = isPanelProject(operator, saved?.domain);
   const legacyAllMatch = saved?.groups_match === "all";
 
-  // What differs from the saved project ("Domain", "Allowed groups"). A new
-  // project counts what's been filled in.
+  // Fields explicitly changed by the operator in the form (drives leave guard
+  // and Discard so opening a legacy/migrated project doesn't block navigation).
+  const userChanges = useMemo(
+    () =>
+      (Object.keys(FIELD_LABELS) as (keyof Draft)[])
+        .filter((key) => !(isEdit && key === "enabled"))
+        .filter((key) => !sameValue(draft[key], baseline[key]))
+        .map((key) => FIELD_LABELS[key]),
+    [draft, baseline, isEdit],
+  );
+  // All changes that saving will apply, including implicit migrations.
   const changes = useMemo(() => {
-    const labels = (Object.keys(FIELD_LABELS) as (keyof Draft)[])
-      .filter((key) => !(isEdit && key === "enabled"))
-      .filter((key) => !sameValue(draft[key], baseline[key]))
-      .map((key) => FIELD_LABELS[key]);
+    const labels = [...userChanges];
+    if (
+      saved?.sso_enabled &&
+      !ssoEnabled &&
+      draft.authMode === "protected" &&
+      !labels.includes(FIELD_LABELS.sso)
+    ) {
+      labels.push(FIELD_LABELS.sso);
+    }
     if (legacyAllMatch) labels.push("Group match");
     return labels;
-  }, [draft, baseline, isEdit, legacyAllMatch]);
-  const dirty = changes.length > 0;
+  }, [
+    userChanges,
+    draft.authMode,
+    legacyAllMatch,
+    saved?.sso_enabled,
+    ssoEnabled,
+  ]);
+  const userEdited = userChanges.length > 0;
+  const canSave = changes.length > 0;
 
-  const payload = payloadFrom(draft, isEdit ? enabled : draft.enabled);
+  const payload = payloadFrom(
+    draft,
+    isEdit ? enabled : draft.enabled,
+    ssoEnabled,
+  );
   const payloadKey = JSON.stringify(payload);
 
   // Nobody gets in: protected with no method or no group.
   const noMethod =
-    draft.authMode === "protected" && !draft.mtls && !draft.sso && !draft.token;
+    draft.authMode === "protected" &&
+    !draft.mtls &&
+    !(ssoEnabled && draft.sso) &&
+    !draft.token;
   const noGroups = draft.authMode === "protected" && draft.groups.length === 0;
 
   // Saving this form as the panel's own project would lock the operator out.
@@ -249,6 +297,7 @@ export function ProjectFormScreen({
   const deleteLockout = isPanel ? deletePanelLockout(operator) : [];
 
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const [saveConfirmOpen, setSaveConfirmOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [disableOpen, setDisableOpen] = useState(false);
@@ -261,7 +310,6 @@ export function ProjectFormScreen({
   const [preview, setPreview] = useState<{ text: string; key: string } | null>(
     null,
   );
-  const [env, setEnv] = useState<string[]>(initial?.env ?? []);
   const previewRef = useRef<HTMLDivElement>(null);
   const previewStale = preview !== null && preview.key !== payloadKey;
   const diff = useMemo(
@@ -271,7 +319,7 @@ export function ProjectFormScreen({
   );
   const stats = diffStats(diff);
 
-  const guard = useLeaveGuard(dirty && !saving);
+  const guard = useLeaveGuard(userEdited);
 
   function fail(err: unknown, fallback: string) {
     const message =
@@ -289,7 +337,7 @@ export function ProjectFormScreen({
     try {
       const res = await aegisApi.projectPreview(payload);
       setPreview({ text: res.caddyfile_preview, key });
-      if (res.env) setEnv(res.env);
+      if (!isEdit && res.env) setEnv(res.env);
       requestAnimationFrame(() => {
         const reduce = window.matchMedia(
           "(prefers-reduced-motion: reduce)",
@@ -304,7 +352,9 @@ export function ProjectFormScreen({
     }
   }
 
-  async function save() {
+  async function performSave() {
+    if (savingRef.current) return;
+    savingRef.current = true;
     setError(null);
     setSaving(true);
     try {
@@ -312,6 +362,7 @@ export function ProjectFormScreen({
         const res = await aegisApi.projectUpdate(saved.id, payload);
         setSaved(res.project);
         setDraft(draftFrom(res.project));
+        setEnv(res.project.env ?? []);
         setPreview(null);
         toast.add({
           type: "success",
@@ -326,15 +377,22 @@ export function ProjectFormScreen({
         });
         guard.done(`/projects/${res.project.id}`);
       }
-    } catch (err) {
-      fail(err, "Could not save project.");
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
 
+  async function save() {
+    try {
+      await performSave();
+    } catch (err) {
+      fail(err, "Could not save project.");
+    }
+  }
+
   function requestSave() {
-    if (saving || (isEdit && !dirty)) return;
+    if (savingRef.current || saving || (isEdit && !canSave)) return;
     if (saveLockout.length > 0) setSaveConfirmOpen(true);
     else void save();
   }
@@ -343,35 +401,29 @@ export function ProjectFormScreen({
   // the last saved project, never the unsaved edits in the form.
   async function setProjectEnabled(next: boolean) {
     if (!saved) return;
-    try {
-      const res = await aegisApi.projectUpdate(saved.id, {
-        ...payloadFrom(draftFrom(saved), next),
-        groups_match: saved.groups_match,
-      });
-      setSaved(res.project);
-      toast.add({
-        type: "success",
-        title: res.project.enabled
-          ? `Enabled ${res.project.domain}`
-          : `Disabled ${res.project.domain}`,
-      });
-      router.refresh();
-    } catch (err) {
-      toast.add({
-        type: "error",
-        title:
-          err instanceof Error && err.message
-            ? err.message
-            : "Could not update project status.",
-      });
-      throw err;
-    }
+    const res = await aegisApi.projectUpdate(saved.id, {
+      ...payloadFrom(draftFrom(saved), next, ssoEnabled),
+      groups_match: "any",
+    });
+    setSaved(res.project);
+    setEnv(res.project.env ?? []);
+    toast.add({
+      type: "success",
+      title: res.project.enabled
+        ? `Enabled ${res.project.domain}`
+        : `Disabled ${res.project.domain}`,
+    });
+    router.refresh();
   }
 
   async function revealEnv() {
     if (!saved) return;
-    const res = await aegisApi.projectGet(saved.id, true);
-    setEnv(res.project.env ?? []);
+    try {
+      const res = await aegisApi.projectGet(saved.id, true);
+      setEnv(res.project.env ?? []);
+    } catch (err) {
+      toast.add({ type: "error", title: describeError(err) });
+    }
   }
 
   const routingCard = (
@@ -622,8 +674,11 @@ export function ProjectFormScreen({
 
   return (
     <>
+      {isEdit && saved ? (
+        <SetCrumb segment={String(saved.id)} label={saved.name} />
+      ) : null}
       <PageHeader
-        title={isEdit ? initial!.name : "New project"}
+        title={isEdit && saved ? saved.name : "New project"}
         back={{ href: "/projects", label: "Projects" }}
         meta={
           isEdit ? (
@@ -649,7 +704,11 @@ export function ProjectFormScreen({
                 <ActionButton
                   variant="outline"
                   icon={<PlayIcon aria-hidden />}
-                  onAction={() => setProjectEnabled(true).catch(() => {})}
+                  onAction={() =>
+                    setProjectEnabled(true).catch((err: unknown) =>
+                      toast.add({ type: "error", title: describeError(err) }),
+                    )
+                  }
                 >
                   Enable
                 </ActionButton>
@@ -798,9 +857,10 @@ export function ProjectFormScreen({
             <Button
               type="button"
               variant="outline"
-              disabled={!dirty || saving}
+              disabled={!userEdited || saving}
               onClick={() => {
                 setDraft(draftFrom(saved));
+                setEnv(saved?.env ?? []);
                 setError(null);
               }}
             >
@@ -820,14 +880,22 @@ export function ProjectFormScreen({
             type="submit"
             icon={<SaveIcon aria-hidden />}
             busy={saving}
-            disabled={isEdit && !dirty}
+            disabled={isEdit && !canSave}
           >
             {isEdit ? "Save & reload Caddy" : "Create & reload Caddy"}
           </ActionButton>
         </FormBar>
       </form>
 
-      <LeaveGuardDialog guard={guard} changes={changes} />
+      <LeaveGuardDialog
+        guard={guard}
+        changes={userChanges}
+        description={
+          saving
+            ? "A save is in progress; leaving now will not cancel it."
+            : undefined
+        }
+      />
 
       <ConfirmDialog
         open={saveConfirmOpen}
@@ -841,8 +909,7 @@ export function ProjectFormScreen({
         typeToConfirm={saved?.name}
         action="Save anyway"
         onConfirm={async () => {
-          await save();
-          setSaveConfirmOpen(false);
+          await performSave();
         }}
       />
 
@@ -862,7 +929,6 @@ export function ProjectFormScreen({
             action="Disable project"
             onConfirm={async () => {
               await setProjectEnabled(false);
-              setDisableOpen(false);
             }}
           />
           <ConfirmDialog
@@ -883,7 +949,6 @@ export function ProjectFormScreen({
                 type: "success",
                 title: `Removed ${saved.domain}`,
               });
-              setDeleteOpen(false);
               guard.done("/projects");
             }}
           />

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -54,7 +55,7 @@ func Bootstrap(ctx context.Context, opts Options) (*store.Store, string, string,
 	if opts.DataDir == "" {
 		opts.DataDir = DefaultDataDir
 	}
-	if err := os.MkdirAll(opts.DataDir, 0o700); err != nil {
+	if err := os.MkdirAll(opts.DataDir, 0o710); err != nil {
 		return nil, "", "", fmt.Errorf("create data dir: %w", err)
 	}
 	st, err := store.Open(filepath.Join(opts.DataDir, "aegis.db"))
@@ -319,8 +320,10 @@ func Run(ctx context.Context, opts Options) error {
 	runMaintenance(ctx)
 
 	pruneCtx, cancelPrune := context.WithCancel(ctx)
-	defer cancelPrune()
+	var pruneWG sync.WaitGroup
+	pruneWG.Add(1)
 	go func() {
+		defer pruneWG.Done()
 		ticker := time.NewTicker(15 * time.Minute)
 		defer ticker.Stop()
 		for {
@@ -337,19 +340,23 @@ func Run(ctx context.Context, opts Options) error {
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(sigCh)
 
+	var runErr error
 	select {
 	case <-ctx.Done():
 	case sig := <-sigCh:
 		log.Printf("aegis: received %s, shutting down...", sig)
 	case err := <-errCh:
-		return err
+		runErr = err
 	}
+
+	cancelPrune()
+	pruneWG.Wait()
 
 	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = unixHTTP.Shutdown(shutCtx)
 	_ = loopHTTP.Shutdown(shutCtx)
-	return nil
+	return runErr
 }
 
 func parsePort(addr string) int {

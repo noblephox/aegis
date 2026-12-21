@@ -97,7 +97,7 @@ func ValidatePublicPath(raw string) (string, error) {
 	if p == "" || !pathPatRe.MatchString(p) {
 		return "", fmt.Errorf("invalid public path %q (must start with / and contain no whitespace or Caddyfile metacharacters)", raw)
 	}
-	if p == "/" || p == "/*" {
+	if p == "/" || strings.Trim(p, "/*") == "" {
 		return "", fmt.Errorf("public path %q would bypass auth for the entire site; use --auth public instead", p)
 	}
 	if strings.Contains(p, "..") {

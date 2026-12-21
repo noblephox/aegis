@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 
 import { AuthFrame } from "@/components/kit/auth-frame";
 import { SignedInCard } from "@/app/_components/signed-in-card";
+import { getAuthConfig } from "@/lib/auth";
 import { getAuthMethod, getOperator } from "@/lib/operator";
 
 export const metadata: Metadata = {
@@ -17,9 +18,14 @@ export const metadata: Metadata = {
 export default async function HomePage() {
   const [user, method] = await Promise.all([getOperator(), getAuthMethod()]);
   if (!user || method !== "sso") redirect("/login");
+  const auth = getAuthConfig();
   return (
     <AuthFrame>
-      <SignedInCard username={user} />
+      <SignedInCard
+        username={user}
+        logoutEndpoint={auth.logoutEndpoint}
+        allowCrossOrigin={auth.allowCrossOrigin}
+      />
     </AuthFrame>
   );
 }
