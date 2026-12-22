@@ -343,8 +343,6 @@ export function OverviewScreen({
       />
 
       <CardStack>
-        <NeedsAttention items={attentionItems(status, users, projects, now)} />
-
         <KpiCardGrid>
           <KpiCard
             label="Projects"
@@ -419,9 +417,7 @@ export function OverviewScreen({
             },
           ]}
         />
-      </CardStack>
-
-      <Card id="root-ca" className="scroll-mt-6">
+        <Card id="root-ca" className="scroll-mt-6">
         <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
             <CardTitle as="h2" className="flex items-center gap-2">
@@ -491,6 +487,9 @@ export function OverviewScreen({
           ))}
         </CardContent>
       </Card>
+
+        <NeedsAttention items={attentionItems(status, users, projects, now)} />
+      </CardStack>
 
       <ConfirmDialog
         open={rotateMode !== null}

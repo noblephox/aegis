@@ -85,7 +85,7 @@ function TableHeader({ className, ...props }: React.ComponentProps<"thead">) {
   return (
     <thead
       data-slot="table-header"
-      className={cn("bg-table-head [&>tr>th]:border-b", className)}
+      className={cn("bg-table-head [&>tr>th]:bg-table-head [&>tr>th]:border-b", className)}
       {...props}
     />
   )
@@ -140,7 +140,7 @@ function TableHead({ className, ...props }: React.ComponentProps<"th">) {
     <th
       data-slot="table-head"
       className={cn(
-        "h-9 px-3 text-left align-middle text-xs font-medium whitespace-nowrap text-foreground first:pl-4 last:pr-4 data-[cell=select]:pr-0 pointer-coarse:h-10",
+        "h-9 px-3 text-left align-middle text-xs font-medium whitespace-nowrap text-foreground first:pl-(--surface-pad) last:pr-(--surface-pad) data-[cell=select]:pr-0 pointer-coarse:h-10",
         className
       )}
       {...props}
@@ -173,7 +173,7 @@ function TableCell({
       data-slot="table-cell"
       data-cell={autoCell}
       className={cn(
-        "h-(--row-h) px-3 pt-(--row-pad-top) pb-(--row-pad-bottom) align-middle whitespace-nowrap first:pl-4 last:pr-4 data-[cell=menu]:pl-0.5 data-[cell=menu]:align-middle! data-[cell=select]:pr-0",
+        "h-(--row-h) px-3 pt-(--row-pad-top) pb-(--row-pad-bottom) align-middle whitespace-nowrap first:pl-(--surface-pad) last:pr-(--surface-pad) data-[cell=menu]:pl-0.5 data-[cell=menu]:align-middle! data-[cell=select]:pr-0",
         className
       )}
       {...props}

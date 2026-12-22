@@ -213,9 +213,6 @@ export function CardGrid({
       data-density={density}
       className={cn(
         "grid min-w-0 items-stretch gap-(--card-gap) *:min-w-0",
-        density === "entries"
-          ? "[--card-gap:0.5rem]"
-          : "[&:has(>[data-slot=link-card])]:[--card-gap:0.5rem]",
         MIN_WIDTH[min],
         // auto-fill with a cap: max(min, (100% - gaps) / cols) per column so
         // 1–2 filtered cards keep card proportions instead of stretching 100%.

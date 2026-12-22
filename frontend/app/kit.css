@@ -7,6 +7,7 @@
 
 @theme inline {
   --shadow-popup: var(--popup-shadow);
+  --shadow-tooltip: var(--tooltip-shadow);
   --shadow-toast: var(--toast-shadow);
   --shadow-toast-behind: var(--toast-shadow-behind);
   --shadow-surface: var(--surface-shadow);
@@ -214,7 +215,7 @@
   --shell-foot-h: 3.5rem;
   --shell-bar: var(--background);
   --card-edge: var(--border);
-  --table-head: transparent;
+  --table-head: var(--table-hover);
   /* --table-hover is generated (app/themes.css), opaque so rows never show
      compositing seams. Selected rows wear no fill in any mode: the checkbox
      alone says "selected". */
@@ -240,6 +241,7 @@
   --popup-shadow:
     0 1px 4px 0 oklch(from var(--shadow-ink) l c h / 0.1),
     0 6px 20px -2px oklch(from var(--shadow-ink) l c h / 0.12);
+  --tooltip-shadow: 0 2px 6px -1px oklch(from var(--shadow-ink) l c h / 0.1);
   --toast-shadow:
     0 1px 4px 0 oklch(from var(--shadow-ink) l c h / 0.1),
     0 8px 24px -2px oklch(from var(--shadow-ink) l c h / 0.14);
@@ -273,7 +275,7 @@
 .dark .light :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(.dark .light .dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])) {
   --shell-bar: var(--background);
   --card-edge: transparent;
-  --table-head: transparent;
+  --table-head: var(--table-hover);
   --chart-cursor: color-mix(in oklab, var(--foreground) 22%, transparent);
   /* Distinct code syntax hues separated from Dark status tones. */
   --syntax-fn: oklch(0.84 0.1 312);
@@ -303,6 +305,7 @@
   --popup-shadow:
     0 2px 8px 0 oklch(0 0 0 / 0.4),
     0 12px 28px -2px oklch(0 0 0 / 0.48);
+  --tooltip-shadow: 0 2px 8px -1px oklch(0 0 0 / 0.24);
   --toast-shadow:
     0 2px 8px 0 oklch(0 0 0 / 0.42),
     0 12px 28px -2px oklch(0 0 0 / 0.52);
@@ -322,6 +325,7 @@
   --popup-shadow:
     0 2px 8px 0 oklch(0 0 0 / 0.4),
     0 12px 28px -2px oklch(0 0 0 / 0.48);
+  --tooltip-shadow: 0 2px 8px -1px oklch(0 0 0 / 0.24);
 }
 
 .dark[data-contrast="crisp"] {
@@ -1235,12 +1239,12 @@ ul.surface > :is(.row-host:first-child, li:first-child > .row-host) [data-row-li
 :root,
 [data-slot="table"],
 [data-badge-size="compact"] {
-  --pill-h: 1.25rem;
+  --pill-h: 1.3125rem;
   --pill-px: 0.5rem;
   --pill-text: 0.75rem;
   --pill-leading: 1rem;
   --pill-icon: 0.75rem;
-  --tag-h: 1.25rem;
+  --tag-h: 1.3125rem;
   --tag-text: 0.75rem;
   --tag-icon: 0.75rem;
 }
@@ -1587,33 +1591,34 @@ ul[data-table-home]
    (CardStack, CardGrid, KpiCardGrid, MainAside, FormGrid). */
 :root {
   --page-area-h: calc(100dvh - var(--shell-bar-h));
-  --card-gap: 0.75rem;
-  /* 5-tier internal padding scale (docs/DESIGN_GUIDELINES.md). */
+  /* Unified-16 spacing system: 24 / 16 / 12 desktop, 16 / 12 / 8 phone. */
   --page-px: 1rem;
-  --strip-px: 0.75rem;
-  --strip-py: 0.625rem;
-  --overlay-px: 1rem;
+  --surface-pad: 0.75rem;
+  --card-gap: 0.5rem;
+  --strip-px: var(--surface-pad);
+  --strip-py: 0.75rem;
+  --overlay-px: var(--surface-pad);
   --popover-pad: 0.75rem;
 }
 @media (min-width: 40rem) {
   :root {
     --page-px: 1.5rem;
-    --strip-px: 1rem;
-    --strip-py: 0.75rem;
-  }
-}
-@media (width < 40rem) {
-  :root {
-    --card-gap: 0.5rem;
+    --surface-pad: 1rem;
+    --card-gap: 0.75rem;
   }
 }
 @layer base {
   [data-slot="card"] {
-    --card-spacing: 1rem;
+    --card-spacing: var(--surface-pad);
   }
   [data-slot="card"][data-size="sm"] {
     --card-spacing: 0.75rem;
   }
+}
+/* PageHeader -> first content block uses --surface-pad (16px desktop / 12px phone). */
+[data-slot="page-body"] > header:first-child,
+[data-slot="page-ghost"] > header:first-child {
+  margin-bottom: calc(var(--surface-pad) - var(--page-px));
 }
 body[data-has-form-bar] {
   --page-area-h: calc(
@@ -2172,7 +2177,7 @@ html[data-sidebar-auto-fold="1"]
     > :where(div) > :where(ul).surface
   )
   > [data-slot="section-header"] {
-  padding-inline-start: 1rem;
+  padding-inline-start: var(--surface-pad);
 }
 [data-slot="section"][data-inset="true"]
   > [data-slot="section-header"][data-has-note]:not([data-has-actions]),
@@ -2203,7 +2208,7 @@ html[data-sidebar-auto-fold="1"]
     > :where(div) > :where(ul).surface
   )
   > [data-slot="section-header"][data-has-note]:not([data-has-actions]) {
-  padding-inline-end: 1rem;
+  padding-inline-end: var(--surface-pad);
 }
 /* Compact Card (size="sm") uses 12px (--card-spacing: 0.75rem) interior inset. */
 [data-slot="section"]:is([data-inset="auto"], [data-inset="true"]):has(
@@ -2221,33 +2226,6 @@ html[data-sidebar-auto-fold="1"]
   )
   > [data-slot="section-header"][data-has-note]:not([data-has-actions]) {
   padding-inline-end: 0.75rem;
-}
-/* On phones (< 40rem), strips and KPI/entry card grids tighten to --strip-px (12px). */
-@media (max-width: 39.999rem) {
-  [data-slot="section"]:is([data-inset="auto"], [data-inset="true"]):has(
-      > [data-slot="facts"],
-      > [data-slot="stat-grid"],
-      > [data-slot="kpi-strip"],
-      > [data-slot="kpi-card-grid"],
-      > [data-slot="card-grid"] > [data-slot="link-card"],
-      > [data-slot="card-grid"] > [data-widget="kpi-card"],
-      > [data-slot="link-card"]
-    )
-    > [data-slot="section-header"] {
-    padding-inline-start: var(--strip-px, 0.75rem);
-  }
-  [data-slot="section"]:is([data-inset="auto"], [data-inset="true"]):has(
-      > [data-slot="facts"],
-      > [data-slot="stat-grid"],
-      > [data-slot="kpi-strip"],
-      > [data-slot="kpi-card-grid"],
-      > [data-slot="card-grid"] > [data-slot="link-card"],
-      > [data-slot="card-grid"] > [data-widget="kpi-card"],
-      > [data-slot="link-card"]
-    )
-    > [data-slot="section-header"][data-has-note]:not([data-has-actions]) {
-    padding-inline-end: var(--strip-px, 0.75rem);
-  }
 }
 
 /* Phones clamp page-level block gaps (gap-6 -> 16px, matching PAGE_CONTAINER's
@@ -2309,3 +2287,477 @@ html[data-sidebar-auto-fold="1"]
   unicode-bidi: plaintext;
 }
 
+
+/* Resolve --table-head against the table's local surface --table-hover */
+[data-slot="table-header"] {
+  --table-head: var(--table-hover);
+}
+
+/* ── Color calibration (flat #3 surfaces/seam/controls/ink/dividers + #8 badges, -3 tables) ──
+ * Rule changes vs stock Ashy (to converge into ashy/scripts/palette/spec.mjs + kit.css):
+ *   - Surfaces (#3): Dark canvas -0.008L (clamped >= 0.11), cards +0.009L (0.235L),
+ *     tables -0.006L (0.220L, 3 steps calmer than cards), popover +0.015L,
+ *     sidebar 60% between canvas & card, top bar matched to canvas; Light canvas -0.004L.
+ *   - Unified borders (#6): single 66% opaque hairline across cards/Facts/nested boxes,
+ *     table body/footer rows, and shell seam (top bar + sidebar edge); table header
+ *     bottom rule stays at full 100% --border for clean header/body separation.
+ *   - Calm Ink (#3): Dark --muted-foreground -0.048L, idle --sidebar-foreground -0.085L.
+ *   - Badges/tags (#8): +6.5% upward wash on local --surface (always brighter than bg behind them),
+ *     90% border, 80% foreground/muted ink mix.
+ *   - Controls (#3): 9.5% Dark resting wash & 92% resting outline (hover/focus stay full strength).
+ */
+:root:not(.dark),
+.light {
+  --v8-bg: oklch(from var(--background) calc(l - 0.004) c h);
+  --v8-bar: var(--v8-bg);
+  --v8-card: var(--card);
+  --v8-divider: color-mix(in srgb, var(--line-ink) calc(var(--line-a) * 0.66), var(--card));
+  --v8-shell-line: color-mix(in srgb, var(--line-ink) var(--line-a), var(--v8-bg));
+  --shell-bar: var(--v8-bar);
+}
+:is(:root:not(.dark), .light) :is(body, .bg-background, [data-slot="sidebar-inset"]):not([data-slot="sidebar-inner"] *, [data-sidebar-surface] *) {
+  background-color: var(--v8-bg);
+}
+:is(:root:not(.dark), .light) .bg-shell-bar:not([data-slot="sidebar-inner"] *, [data-sidebar-surface] *) {
+  background-color: var(--v8-bar);
+}
+:where(:root:not(.dark), .light) {
+  --surface: var(--v8-bg);
+}
+:where(:is(:root:not(.dark), .light) :is(.bg-background, [data-slot="sidebar-inset"]) > *) {
+  --surface: var(--v8-bg);
+}
+:where(:is(:root:not(.dark), .light) .bg-shell-bar > *) {
+  --surface: var(--v8-bar);
+}
+
+.dark {
+  --v8-bg: oklch(from var(--background) max(0.11, calc(l - 0.008)) c h);
+  --v8-card: oklch(from var(--card) calc(l + 0.009) c h);
+  --v8-table: oklch(from var(--card) max(0.18, calc(l - 0.006)) c h);
+  --v8-popover: oklch(from var(--popover) calc(l + 0.015) c h);
+  --v8-sb: color-mix(in oklab, var(--v8-card) 60%, var(--v8-bg));
+  --v8-bar: var(--v8-bg);
+  --v8-divider: color-mix(in srgb, var(--line-ink) calc(var(--line-a) * 0.66), var(--v8-card));
+  --v8-shell-line: color-mix(in srgb, var(--line-ink) var(--line-a), var(--v8-bar));
+  --v8-muted: oklch(from var(--muted-foreground) calc(l - 0.048) c h);
+  --shell-bar: var(--v8-bar);
+  --floating-bar: color-mix(in oklab, var(--v8-popover) 95%, transparent);
+}
+:root,
+.light,
+.dark {
+  --v8-nav-ink: oklch(from var(--sidebar-accent-foreground) calc(l - 0.085) c h);
+}
+body {
+  --sidebar-foreground: var(--v8-nav-ink);
+}
+.dark,
+.dark[data-gray][data-contrast] {
+  --overlay-band-ink: var(--v8-bg);
+}
+.dark body {
+  --muted-foreground: var(--v8-muted);
+  --sidebar-muted: var(--v8-muted);
+}
+.dark :is(body, .bg-background, [data-slot="sidebar-inset"]) {
+  background-color: var(--v8-bg);
+}
+.dark .bg-shell-bar {
+  background-color: var(--v8-bar);
+}
+.dark :is(.bg-sidebar, [data-slot="sidebar-inner"]) {
+  background-color: var(--v8-sb);
+}
+.dark :is([data-slot="card"], .bg-card, .surface, .surface-divided > *):not([class*="bg-transparent"]) {
+  background-color: var(--v8-card);
+}
+.dark .surface:has([data-slot="table-container"], [data-table-home]):not([class*="bg-transparent"]),
+.dark [data-slot="table-container"]:not([data-slot="card"] *) {
+  background-color: var(--v8-table);
+}
+.dark .surface-divided {
+  --surface-line: color-mix(in srgb, var(--line-ink) var(--line-a), var(--v8-card));
+}
+.dark :is(.bg-popover, .cm-tooltip) {
+  background-color: var(--v8-popover);
+}
+
+:where(.dark) {
+  --surface: var(--v8-bg);
+}
+:where(.dark :is(.bg-background, [data-slot="sidebar-inset"]) > *) {
+  --surface: var(--v8-bg);
+  --pill-bg: color-mix(in srgb, var(--on-card-wash) var(--on-card-row-a), var(--v8-bg));
+}
+:where(.dark .bg-shell-bar > *) {
+  --surface: var(--v8-bar);
+}
+:where(.dark :is([data-slot="sidebar-inner"], [data-sidebar-surface]), .dark .bg-sidebar > *) {
+  --surface: var(--v8-sb);
+  --sidebar-accent: color-mix(in srgb, var(--on-card-wash) var(--on-card-selected-a), var(--v8-sb));
+  --sidebar-action-hover: color-mix(in srgb, var(--on-card-wash) var(--on-card-again-a), var(--sidebar-accent));
+}
+:where(.dark :is([data-slot="card"], .bg-card, .surface, .surface-divided > *) > *, .dark .surface-divided > *) {
+  --surface: var(--v8-card);
+  --table-hover: color-mix(in srgb, var(--on-card-wash) var(--on-card-row-a), var(--v8-card));
+  --table-head: var(--table-hover);
+  --pill-bg: var(--table-hover);
+}
+:where(.dark .surface:has([data-slot="table-container"], [data-table-home]) > *) {
+  --surface: var(--v8-table);
+  --table-hover: color-mix(in srgb, var(--on-card-wash) var(--on-card-row-a), var(--v8-table));
+  --table-head: var(--table-hover);
+  --pill-bg: var(--table-hover);
+}
+:where(.dark :is(.bg-popover, .bg-floating-bar, .cm-tooltip) > *) {
+  --surface: var(--v8-popover);
+  --overlay-band-ink: var(--v8-bg);
+  --table-hover: color-mix(in srgb, var(--on-card-wash) var(--on-card-row-a), var(--v8-popover));
+  --table-head: var(--table-hover);
+  --pill-bg: var(--table-hover);
+}
+[data-slot="table-header"] {
+  --table-head: var(--table-hover);
+}
+
+/* Unified 66% opaque borders across shell seam, cards/Facts, nested boxes, and tables */
+header.bg-shell-bar,
+[data-slot="sidebar-container"] {
+  border-color: var(--v8-shell-line);
+}
+.surface-divided {
+  background-color: var(--v8-divider);
+}
+[data-slot="card"] [data-slot="separator"] {
+  background-color: var(--v8-divider);
+}
+[data-slot="card"] [data-slot="item-list"] {
+  border-top-color: var(--v8-divider);
+}
+[data-slot="card"] .divide-y > :not(:last-child),
+[data-slot="card"] > [data-slot="card-header"].border-b,
+[data-slot="card"] > [data-slot="card-footer"],
+[data-slot="card-content"] .rounded-lg.border:not(.bg-danger-bg, .bg-warn-bg, .bg-ok-bg, .bg-info-bg),
+[data-slot="table-body"] > tr > td,
+[data-slot="table-footer"] > tr > td,
+[data-table-home].divide-y > :not(:last-child) {
+  border-color: var(--v8-divider);
+}
+
+/* Badges & neutral tags: always brighter than local surface behind them */
+[data-slot="badge"] > span:not(.sr-only),
+[data-slot="tag"] > span {
+  text-box-trim: trim-both;
+  text-box-edge: cap alphabetic;
+}
+[data-slot="tag"] > span {
+  padding-block: 0.1875rem;
+  margin-block: -0.1875rem;
+}
+.dark [data-slot="tag"]:not(.border-transparent),
+.dark [data-slot="badge"].bg-pill {
+  background-color: color-mix(in srgb, var(--on-card-wash) 6.5%, var(--surface));
+  border-color: color-mix(in srgb, var(--line-ink) calc(var(--line-a) * 0.9), transparent);
+  color: color-mix(in oklab, var(--foreground) 80%, var(--muted-foreground));
+}
+:is(:root:not(.dark), .light) :is([data-slot="tag"]:not(.border-transparent), [data-slot="badge"].bg-pill):not([data-slot="sidebar-inner"] *, [data-sidebar-surface] *) {
+  background-color: var(--card);
+  border-color: color-mix(in srgb, var(--line-ink) calc(var(--line-a) * 0.9), transparent);
+  color: color-mix(in oklab, var(--foreground) 80%, var(--muted-foreground));
+}
+
+/* Balanced crisp controls (preserve clickable contrast) */
+.dark :is(.bg-control, .bg-control-set):not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]), [data-slot="code-editor"], [data-slot="item"]) {
+  --control: color-mix(in srgb, var(--wash) 9.5%, transparent);
+}
+.dark :is([data-slot="button"][data-variant="outline"]:not([data-slot="filter-field"] *), [data-slot="select-trigger"]:not([data-slot="filter-field"] *), [data-slot="filter-field"]:not([data-active="true"]), [data-slot="filter-toggle"]:not([data-active="true"]), [data-slot="input"].bg-control, [data-slot="textarea"].bg-control):not(:hover, :focus-visible, [aria-expanded="true"], [aria-pressed="true"], [aria-invalid="true"], :disabled, [aria-disabled="true"], [readonly]) {
+  border-color: color-mix(in oklab, var(--input) 92%, var(--surface));
+}
+:is(:root:not(.dark), .light) :is([data-slot="button"][data-variant="outline"]:not([data-slot="filter-field"] *), [data-slot="select-trigger"]:not([data-slot="filter-field"] *), [data-slot="filter-field"]:not([data-active="true"]), [data-slot="filter-toggle"]:not([data-active="true"]), [data-slot="input"].bg-control, [data-slot="textarea"].bg-control):not([data-slot="sidebar-inner"] *, [data-sidebar-surface] *, :hover, :focus-visible, [aria-expanded="true"], [aria-pressed="true"], [aria-invalid="true"], :disabled, [aria-disabled="true"], [readonly]) {
+  border-color: color-mix(in oklab, var(--input) 92%, var(--surface));
+}
+
+/* ── Card internals (#4 Instrument Cluster + Action Cards 15px/13px + #11 Borderless Split-Tick Plate + #8 Kickers) ── */
+[data-slot="card"]:not([data-widget="kpi-card"]):has(> [data-slot="card-header"]):has(> [data-slot="card-content"]) {
+  gap: var(--surface-pad);
+}
+[data-slot="card"]:not([data-widget="kpi-card"]):has(> [data-slot="card-header"]):has(> [data-slot="card-content"] > [data-slot="item-list"]:first-child) {
+  gap: var(--card-gap);
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) [data-slot="card-header"]:not(.flex) {
+  row-gap: 0.3125rem;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) [data-slot="card-header"] > div:has(> [data-slot="card-title"]):has(> [data-slot="card-description"]) {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3125rem;
+  min-width: 0;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) [data-slot="card-header"] > div:has(> [data-slot="card-title"]):has(> [data-slot="card-description"]) > * {
+  margin-block: 0;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) [data-slot="card-title"] {
+  column-gap: 0.5625rem;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) [data-slot="card-title"] > svg {
+  width: 1.25rem;
+  height: 1.25rem;
+  stroke-width: 1.75;
+  flex-shrink: 0;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) [data-slot="card-title"] > svg:not([class*="text-"]) {
+  color: color-mix(in oklab, var(--foreground) 84%, var(--muted-foreground));
+}
+[data-slot="card"][data-size="sm"]:not([data-widget="kpi-card"]) [data-slot="card-title"] > svg {
+  width: 1rem;
+  height: 1rem;
+  stroke-width: 1.85;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) [data-slot="card-header"].flex {
+  align-items: flex-start;
+  column-gap: 1.25rem;
+  row-gap: 0.75rem;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) [data-slot="card-header"].flex > div:has(> [data-slot="card-title"]) {
+  flex: 1 1 22rem;
+  min-width: 0;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) [data-slot="card-header"].flex [data-slot="card-description"] {
+  max-width: 68ch;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) [data-slot="card-header"].flex > div:last-child:not(:has(> [data-slot="card-title"])) {
+  flex-shrink: 0;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]):has(> [data-slot="card-header"]) > [data-slot="card-content"] > [data-slot="item-list"]:first-child {
+  margin-top: 0;
+}
+
+/* Split-Tick Record Frame inside CardContent (plain 66% outline, 12px equal padding, unified split copy bar, full-height divider) */
+[data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border:not(.bg-danger-bg, .bg-warn-bg, .bg-ok-bg, .bg-info-bg, .border-dashed, .bg-control-readonly, .bg-muted) {
+  background-color: transparent;
+  border-color: var(--v8-divider, var(--border));
+  border-radius: var(--radius-xl);
+  padding: 0.75rem;
+  column-gap: 1.5rem;
+  row-gap: 0.625rem;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border:not(.bg-danger-bg, .bg-warn-bg, .bg-ok-bg, .bg-info-bg, .border-dashed, .bg-control-readonly, .bg-muted) > .min-w-0 {
+  flex: 1 1 18rem;
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border:not(.bg-danger-bg, .bg-warn-bg, .bg-ok-bg, .bg-info-bg, .border-dashed, .bg-control-readonly, .bg-muted) > .min-w-0 > * {
+  margin-block: 0;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border:not(.bg-danger-bg, .bg-warn-bg, .bg-ok-bg, .bg-info-bg, .border-dashed, .bg-control-readonly, .bg-muted) > .min-w-0 > :first-child {
+  gap: 0.375rem;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border:not(.bg-danger-bg, .bg-warn-bg, .bg-ok-bg, .bg-info-bg, .border-dashed, .bg-control-readonly, .bg-muted) > .min-w-0 > div:has(> .font-mono):has(> button[data-size="icon-sm"]) {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  width: fit-content;
+  max-width: 100%;
+  min-width: 0;
+  gap: 0;
+  min-height: 1.75rem;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  background-color: color-mix(in srgb, var(--on-card-wash) calc(var(--readonly-a) * 1.4), var(--v8-card, var(--card)));
+  transition:
+    background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+:is(:root:not(.dark), .light) [data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border:not(.bg-danger-bg, .bg-warn-bg, .bg-ok-bg, .bg-info-bg, .border-dashed, .bg-control-readonly, .bg-muted) > .min-w-0 > div:has(> .font-mono):has(> button[data-size="icon-sm"]) {
+  background-color: color-mix(in srgb, var(--wash) calc(var(--readonly-a) * 1.2), var(--card));
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border:not(.bg-danger-bg, .bg-warn-bg, .bg-ok-bg, .bg-info-bg, .border-dashed, .bg-control-readonly, .bg-muted) > .min-w-0 > div:has(> .font-mono):has(> button[data-size="icon-sm"]) > .font-mono {
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 0.1875rem 0.625rem;
+  font-size: 0.8125rem;
+  line-height: 1.25rem;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "zero" 1;
+  user-select: all;
+  color: color-mix(in oklab, var(--foreground) 88%, var(--muted-foreground));
+  transition: color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border:not(.bg-danger-bg, .bg-warn-bg, .bg-ok-bg, .bg-info-bg, .border-dashed, .bg-control-readonly, .bg-muted) > .min-w-0 > div:has(> .font-mono):has(> button[data-size="icon-sm"]) > button[data-size="icon-sm"] {
+  flex-shrink: 0;
+  width: 1.75rem;
+  height: 1.625rem;
+  margin: 0;
+  border: 0;
+  border-inline-start: 1px solid color-mix(in srgb, var(--line-ink) calc(var(--line-a) * 0.72), transparent);
+  border-radius: 0 max(0px, calc(var(--radius-md) - 1px)) max(0px, calc(var(--radius-md) - 1px)) 0;
+  background-color: transparent;
+  color: var(--muted-foreground);
+  box-shadow: none;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border:not(.bg-danger-bg, .bg-warn-bg, .bg-ok-bg, .bg-info-bg, .border-dashed, .bg-control-readonly, .bg-muted) > .min-w-0 > div:has(> .font-mono):has(> button[data-size="icon-sm"]:is(:hover, :focus-visible)) {
+  border-color: var(--input);
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border:not(.bg-danger-bg, .bg-warn-bg, .bg-ok-bg, .bg-info-bg, .border-dashed, .bg-control-readonly, .bg-muted) > .min-w-0 > div:has(> .font-mono):has(> button[data-size="icon-sm"]:is(:hover, :focus-visible)) > .font-mono {
+  color: var(--foreground);
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border:not(.bg-danger-bg, .bg-warn-bg, .bg-ok-bg, .bg-info-bg, .border-dashed, .bg-control-readonly, .bg-muted) > .min-w-0 > div:has(> .font-mono):has(> button[data-size="icon-sm"]) > button[data-size="icon-sm"]:is(:hover, :focus-visible) {
+  border-inline-start-color: var(--input);
+  background-color: var(--state-hover);
+  color: var(--foreground);
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border:not(.bg-danger-bg, .bg-warn-bg, .bg-ok-bg, .bg-info-bg, .border-dashed, .bg-control-readonly, .bg-muted) > .text-right {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.3125rem;
+  text-align: left;
+  line-height: 1.125rem;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+  min-width: 12.25rem;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border:not(.bg-danger-bg, .bg-warn-bg, .bg-ok-bg, .bg-info-bg, .border-dashed, .bg-control-readonly, .bg-muted) > .text-right > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.875rem;
+  font-size: 0.6875rem;
+  font-weight: var(--font-weight-medium, 500);
+  text-transform: uppercase;
+  letter-spacing: 0.055em;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border:not(.bg-danger-bg, .bg-warn-bg, .bg-ok-bg, .bg-info-bg, .border-dashed, .bg-control-readonly, .bg-muted) > .text-right time {
+  font-size: 0.75rem;
+  font-weight: var(--font-weight-medium, 500);
+  text-transform: none;
+  letter-spacing: normal;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+@media (min-width: 40rem) {
+  [data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border:not(.bg-danger-bg, .bg-warn-bg, .bg-ok-bg, .bg-info-bg, .border-dashed, .bg-control-readonly, .bg-muted) > .text-right {
+    align-self: stretch;
+    padding-inline-start: 1.125rem;
+  }
+  [data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border:not(.bg-danger-bg, .bg-warn-bg, .bg-ok-bg, .bg-info-bg, .border-dashed, .bg-control-readonly, .bg-muted) > .text-right::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: 0;
+    inset-block: 0;
+    width: 1px;
+    background-color: var(--v8-divider, var(--border));
+  }
+}
+
+/* StatGrid kicker labels & 13px optical mono parity inside cards/Facts/Definitions */
+[data-slot="stat-grid-list"] > div > [data-slot="cut-text"]:first-child {
+  font-size: 0.6875rem;
+  line-height: 1rem;
+  height: auto;
+  font-weight: var(--font-weight-medium, 500);
+  text-transform: uppercase;
+  letter-spacing: 0.055em;
+  color: var(--muted-foreground);
+}
+[data-slot="facts-list"] [data-slot="figure-line"] > span:first-child .font-mono,
+[data-slot="definition-list"] .font-mono,
+[data-slot="card-content"] .font-mono:not(pre):not(pre *):not([data-slot="tag"]) {
+  font-size: 0.8125rem;
+  line-height: 1.375rem;
+  letter-spacing: -0.01em;
+  font-feature-settings: "zero" 1;
+}
+[data-slot="facts-list"] [data-slot="figure-line"] > span:first-child .font-mono {
+  font-weight: var(--font-weight-medium, 500);
+}
+[data-slot="facts-list"] [data-slot="figure-note"] .font-mono {
+  font-size: 0.75rem;
+  font-feature-settings: "zero" 1;
+}
+
+/* ── Facts row tightness (exact 69px height parity) + single-row inset vertical ticks ── */
+[data-slot="facts-list"] > div {
+  row-gap: 0.0625rem;
+  padding-top: calc(var(--strip-py) + 0.1875rem);
+  padding-bottom: calc(var(--strip-py) + 0.0625rem);
+}
+@container facts (min-width: 48rem) {
+  [data-slot="facts-list"]:not(:has(> :nth-child(7))) {
+    gap: 0;
+    background-color: var(--v8-card, var(--card));
+  }
+  [data-slot="facts-list"]:not(:has(> :nth-child(7))) > div {
+    position: relative;
+  }
+  [data-slot="facts-list"]:not(:has(> :nth-child(7))) > div:not(:first-child)::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: calc(var(--strip-py) + 0.125rem);
+    bottom: calc(var(--strip-py) + 0.125rem);
+    width: 1px;
+    background-color: var(--v8-divider, var(--border));
+  }
+  [data-slot="facts-list"]:has(> :nth-child(3):last-child) {
+    grid-auto-flow: row;
+    grid-auto-columns: unset;
+    grid-template-columns:
+      calc((100% - 2 * var(--card-gap)) / 3 + var(--card-gap) / 2)
+      calc((100% - 2 * var(--card-gap)) / 3 + var(--card-gap))
+      calc((100% - 2 * var(--card-gap)) / 3 + var(--card-gap) / 2);
+  }
+  [data-slot="facts-list"]:has(> :nth-child(4):last-child) {
+    grid-auto-flow: row;
+    grid-auto-columns: unset;
+    grid-template-columns:
+      calc((100% - 3 * var(--card-gap)) / 4 + var(--card-gap) / 2)
+      calc((100% - 3 * var(--card-gap)) / 4 + var(--card-gap))
+      calc((100% - 3 * var(--card-gap)) / 4 + var(--card-gap))
+      calc((100% - 3 * var(--card-gap)) / 4 + var(--card-gap) / 2);
+  }
+}
+
+/* ── ItemList 2-Up Hairline Directory on wide cards (odd last item stays 1-col with empty right space) ── */
+[data-slot="card"] > [data-slot="card-content"]:has(> [data-slot="item-list"]) {
+  container: item-list-host / inline-size;
+}
+@container item-list-host (min-width: 50rem) {
+  [data-slot="card"] [data-slot="item-list"]:has(> li:nth-child(2)) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  [data-slot="card"] [data-slot="item-list"]:has(> li:nth-child(2)) > li {
+    padding-block: 0.75rem;
+    border-bottom: 1px solid var(--v8-divider, var(--border));
+    border-inline-end: 0;
+    border-radius: 0;
+  }
+  [data-slot="card"] [data-slot="item-list"]:has(> li:nth-child(2)) > li > svg {
+    align-self: center;
+    margin-top: 0;
+  }
+  [data-slot="card"] [data-slot="item-list"]:has(> li:nth-child(2)) > li:nth-child(odd) {
+    border-inline-end: 1px solid var(--v8-divider, var(--border));
+  }
+  [data-slot="card"] [data-slot="item-list"]:has(> li:nth-child(2)) > li:last-child,
+  [data-slot="card"] [data-slot="item-list"]:has(> li:nth-child(2)) > li:nth-last-child(2):nth-child(odd) {
+    border-bottom-width: 0;
+  }
+  [data-slot="card"]:not(:has(> [data-slot="card-footer"])) > [data-slot="card-content"] > [data-slot="item-list"]:has(> li:nth-child(2)):last-child > li:nth-last-child(2):nth-child(odd),
+  [data-slot="card"]:not(:has(> [data-slot="card-footer"])) > [data-slot="card-content"] > [data-slot="item-list"]:has(> li:nth-child(2)):last-child > li:last-child:nth-child(odd) {
+    border-bottom-left-radius: var(--radius-xl);
+    border-bottom-right-radius: 0;
+  }
+  [data-slot="card"]:not(:has(> [data-slot="card-footer"])) > [data-slot="card-content"] > [data-slot="item-list"]:has(> li:nth-child(2)):last-child > li:last-child:nth-child(even) {
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: var(--radius-xl);
+  }
+}

@@ -23,7 +23,7 @@ function Card({
       data-slot="card"
       data-size={size}
       className={cn(
-        "group/card flex flex-col gap-(--card-spacing) overflow-clip rounded-xl bg-card py-(--card-spacing) text-sm text-card-foreground shadow-surface ring-1 ring-card-edge has-data-[slot=card-footer]:pb-0 has-[>img:first-child]:pt-0 has-[>img:last-child]:pb-0 *:[img:first-child]:rounded-t-xl *:[img:last-child]:rounded-b-xl",
+        "group/card flex flex-col gap-(--card-gap) overflow-clip rounded-xl bg-card py-(--card-spacing) text-sm text-card-foreground shadow-surface ring-1 ring-card-edge has-data-[slot=card-footer]:pb-0 has-[>img:first-child]:pt-0 has-[>img:last-child]:pb-0 *:[img:first-child]:rounded-t-xl *:[img:last-child]:rounded-b-xl",
         className
       )}
       {...props}
@@ -59,7 +59,7 @@ function CardTitle({
     <Tag
       data-slot="card-title"
       className={cn(
-        "font-heading text-base leading-6 font-medium text-balance [overflow-wrap:anywhere] group-data-[size=sm]/card:text-sm group-data-[size=sm]/card:leading-5",
+        "font-heading text-[0.9375rem] leading-[1.375rem] font-semibold tracking-[-0.01em] text-balance [overflow-wrap:anywhere] group-data-[size=sm]/card:text-sm group-data-[size=sm]/card:leading-5 group-data-[size=sm]/card:tracking-normal",
         className
       )}
       {...props}
@@ -72,7 +72,7 @@ function CardDescription({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="card-description"
       className={cn(
-        "text-sm leading-5 text-pretty text-muted-foreground",
+        "max-w-[68ch] text-[0.8125rem] leading-[1.125rem] text-pretty text-muted-foreground",
         className
       )}
       {...props}
@@ -85,7 +85,7 @@ function CardAction({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="card-action"
       className={cn(
-        "col-start-2 row-span-2 row-start-1 -my-1 flex min-h-8 items-center self-start justify-self-end group-data-[size=sm]/card:-my-1.5 pointer-coarse:-my-2 pointer-coarse:min-h-10 group-data-[size=sm]/card:pointer-coarse:-my-2.5 group-not-has-data-[slot=card-description]/card-header:row-span-1",
+        "col-start-2 row-span-2 row-start-1 flex min-h-8 items-center self-start justify-self-end pointer-coarse:min-h-10 group-not-has-data-[slot=card-description]/card-header:row-span-1",
         className
       )}
       {...props}
@@ -108,7 +108,7 @@ function CardFooter({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="card-footer"
       className={cn(
-        "flex items-center rounded-b-xl border-t bg-subtle p-(--card-spacing)",
+        "flex items-center rounded-b-xl border-t bg-subtle px-(--card-spacing) py-3",
         className
       )}
       {...props}

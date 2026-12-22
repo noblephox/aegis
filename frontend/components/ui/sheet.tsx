@@ -127,7 +127,7 @@ function SheetHeader({ className, ...props }: React.ComponentProps<"div">) {
       // Local edit: pr-12 applies only when a top-right close button is rendered directly inside SheetContent.
       className={cn(
         !srOnly &&
-          "flex shrink-0 flex-col gap-1 border-b border-border px-(--overlay-px) py-3.5 group-has-[>[data-slot=sheet-close]]/sheet-content:pr-12",
+          "flex shrink-0 flex-col gap-1 border-b border-border px-(--overlay-px) py-3 group-has-[>[data-slot=sheet-close]]/sheet-content:pr-12",
         className
       )}
       {...props}

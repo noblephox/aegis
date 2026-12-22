@@ -208,7 +208,7 @@ export function StatusBadge({
           <span className="sr-only">{title}</span>
         </>
       ) : (
-        (children ?? look.label)
+        <span>{children ?? look.label}</span>
       )}
     </span>
   )

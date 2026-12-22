@@ -56,7 +56,7 @@ export function PageHeader({
     <header
       data-badge-size="regular"
       className={cn(
-        "grid grid-cols-[minmax(0,1fr)] gap-3 pointer-coarse:gap-4 [&>a]:touch-hit [&>a]:relative",
+        "grid grid-cols-[minmax(0,1fr)] gap-2 pointer-coarse:gap-3 [&>a]:touch-hit [&>a]:relative",
         className
       )}
     >
@@ -86,7 +86,7 @@ export function PageHeader({
             : "grid-cols-[minmax(0,1fr)]"
         )}
       >
-        <div className="col-start-1 row-start-1 flex min-h-8 min-w-0 flex-wrap items-start gap-x-3 gap-y-1">
+        <div className="col-start-1 row-start-1 flex min-h-8 min-w-0 flex-wrap items-start gap-x-2 gap-y-1">
           {/* tabIndex -1 is rendered, not set later: route changes and the
               skip link focus the h1, and an attribute added by script
               before hydration is a mismatch. */}
@@ -106,7 +106,7 @@ export function PageHeader({
             {typeof title === "string" ? withBreaks(title) : title}
           </h1>
           {meta ? (
-            <div className="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1 self-start">
+            <div className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 self-start">
               {meta}
             </div>
           ) : null}

@@ -53,70 +53,100 @@ export function KpiCard({
   className?: string
 }) {
   const toneClass = FIGURE_TONE[tone]
+  const hasTrend = Boolean(trend && trend.length >= 2)
+  const hasSub = Boolean(delta || caption)
+  const figureClass = cn(
+    "text-[1.75rem] leading-none font-semibold tracking-[-0.03em]",
+    toneClass
+  )
+  const figureNode =
+    typeof value === "number" ? (
+      <div className={cn(FIGURE, figureClass, "min-w-0 truncate")}>
+        <BigNumber value={value} />
+      </div>
+    ) : typeof value === "string" ? (
+      <CutText
+        as="div"
+        text={value}
+        className={cn(
+          FIGURE_BASE,
+          isNumericValue(value) && "tabular-nums",
+          figureClass
+        )}
+      >
+        {value}
+      </CutText>
+    ) : (
+      <div
+        className={cn(
+          FIGURE_BASE,
+          figureClass,
+          "min-w-0 not-has-[a,button,[data-slot=overflow-wrap],[data-slot=entity-chip]]:truncate"
+        )}
+      >
+        {value}
+      </div>
+    )
+
   return (
     <Card
       data-widget="kpi-card"
-      className={cn("@container/kpi min-w-0 py-3 sm:py-(--card-spacing)", className)}
+      className={cn("@container/kpi min-w-0", className)}
     >
-      <CardContent className="grid min-w-0 grid-cols-1 gap-2 px-3 sm:px-(--card-spacing)">
-        <CutText
-          as="div"
-          text={label}
-          className="h-4 min-w-0 text-xs leading-4 text-muted-foreground"
-        >
-          {label}
-        </CutText>
-        <div className="flex min-h-6 min-w-0 items-center justify-between gap-x-2 @[12.5rem]/kpi:gap-x-3">
-          {typeof value === "number" ? (
-            <div
-              className={cn(
-                FIGURE,
-                toneClass,
-                "-my-1 min-w-0 truncate py-1 leading-none"
-              )}
-            >
-              <BigNumber value={value} />
-            </div>
-          ) : typeof value === "string" ? (
-            <CutText
-              as="div"
-              text={value}
-              className={cn(
-                FIGURE_BASE,
-                isNumericValue(value) && "tabular-nums",
-                toneClass,
-                "-my-1 py-1 leading-none"
-              )}
-            >
-              {value}
-            </CutText>
-          ) : (
-            <div
-              className={cn(
-                FIGURE_BASE,
-                toneClass,
-                "-my-1 min-w-0 py-1 leading-none not-has-[a,button,[data-slot=overflow-wrap],[data-slot=entity-chip]]:truncate"
-              )}
-            >
-              {value}
-            </div>
-          )}
-          {trend && trend.length >= 2 ? (
+      {hasTrend ? (
+        <CardContent className="grid min-w-0 grid-cols-1 gap-2">
+          <CutText
+            as="div"
+            text={label}
+            className="min-w-0 text-[0.6875rem] leading-4 font-medium tracking-[0.055em] text-muted-foreground uppercase"
+          >
+            {label}
+          </CutText>
+          <div className="flex min-h-7 min-w-0 items-center justify-between gap-x-2 @[12.5rem]/kpi:gap-x-3">
+            {figureNode}
             <Sparkline
-              data={trend}
+              data={trend!}
               height={24}
-              className="w-auto min-w-0 max-w-28 flex-1"
+              className="w-auto max-w-28 min-w-0 flex-1"
             />
+          </div>
+          {hasSub ? (
+            <p className="text-xs leading-[1.125rem] text-pretty text-muted-foreground tabular-nums">
+              {delta ? <Delta {...delta} look="text" /> : null}
+              {delta && caption ? " " : null}
+              {caption}
+            </p>
           ) : null}
-        </div>
-        {delta || caption ? (
-          <p className="text-xs text-muted-foreground tabular-nums">
-            {delta ? <Delta {...delta} look="text" /> : null}
-            {delta && caption ? " " : null}
-            {caption}
-          </p>
-        ) : null}
-      </CardContent>
+        </CardContent>
+      ) : (
+        <CardContent className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3.5 gap-y-[0.1875rem]">
+          <div
+            className={cn(
+              "col-start-1 row-start-1 flex items-center self-stretch border-r border-(--v8-divider,var(--border)) pr-3.5",
+              hasSub && "row-span-2"
+            )}
+          >
+            {figureNode}
+          </div>
+          <CutText
+            as="div"
+            text={label}
+            className={cn(
+              "col-start-2 row-start-1 min-w-0 text-[0.6875rem] leading-4 font-medium tracking-[0.055em] text-muted-foreground uppercase",
+              hasSub ? "self-end" : "self-center"
+            )}
+          >
+            {label}
+          </CutText>
+          {hasSub ? (
+            <p className="col-start-2 row-start-2 min-w-0 self-start text-xs leading-[1.125rem] text-pretty text-muted-foreground tabular-nums">
+              {delta ? <Delta {...delta} look="text" /> : null}
+              {delta && caption ? " " : null}
+              {caption}
+            </p>
+          ) : null}
+        </CardContent>
+      )}
     </Card>
   )
 }
