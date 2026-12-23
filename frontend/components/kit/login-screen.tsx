@@ -88,8 +88,6 @@ export function LoginScreen({
   submitLabel?: string
 }) {
   const id = React.useId()
-  const [username, setUsername] = React.useState(defaultUsername)
-  const [password, setPassword] = React.useState("")
   const [showPassword, setShowPassword] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState<{
@@ -130,10 +128,15 @@ export function LoginScreen({
     [destination]
   )
 
-  async function handleSubmit(event: React.FormEvent) {
+  async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (busy) return
-    const credentials = { username: username.trim(), password }
+    // Read from the fields, not from state: they may be filled before hydration.
+    const data = new FormData(event.currentTarget)
+    const credentials = {
+      username: String(data.get("username") ?? "").trim(),
+      password: String(data.get("password") ?? ""),
+    }
     if (!onSubmit && (!credentials.username || !credentials.password)) {
       setError({
         title: "Enter your credentials",
@@ -216,7 +219,12 @@ export function LoginScreen({
 
         <Card>
           <CardContent>
-            <form onSubmit={handleSubmit} className="grid gap-4">
+            {/* "dialog" sends nothing: before hydration, Enter would put the password in the URL. */}
+            <form
+              method="dialog"
+              onSubmit={handleSubmit}
+              className="grid gap-4"
+            >
               {error ? (
                 <Alert variant={error.variant}>
                   <AlertCircleIcon aria-hidden />
@@ -241,8 +249,7 @@ export function LoginScreen({
                   id={`${id}-username`}
                   name="username"
                   type="text"
-                  value={username}
-                  onChange={(event) => setUsername(event.target.value)}
+                  defaultValue={defaultUsername}
                   disabled={busy}
                   aria-invalid={error?.variant === "destructive" || undefined}
                   autoComplete="username"
@@ -258,8 +265,6 @@ export function LoginScreen({
                     id={`${id}-password`}
                     name="password"
                     type={showPassword ? "text" : "password"}
-                    value={password}
-                    onChange={(event) => setPassword(event.target.value)}
                     disabled={busy}
                     aria-invalid={error?.variant === "destructive" || undefined}
                     autoComplete="current-password"
