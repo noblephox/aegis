@@ -6,6 +6,7 @@ import { SearchIcon, XIcon } from "lucide-react"
 import { FilterResetContext } from "@/components/kit/filter-context"
 import { Input } from "@/components/ui/input"
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
+import { handOver, readEarlyText } from "@/lib/early-text"
 import { isTypingTarget } from "@/lib/shortcuts"
 import { TOUCH_CLEAR, TOUCH_CLEAR_PADDING } from "@/lib/touch-field"
 import { cn } from "@/lib/utils"
@@ -30,7 +31,7 @@ export function ClearButton({
       type="button"
       data-slot="clear-button"
       className={cn(
-        "on-control touch-hit relative inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-[color,background-color,border-color,box-shadow,opacity,scale] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] outline-none hover:text-foreground focus-visible:text-foreground focus-visible:ring-3 focus-visible:ring-halo disabled:pointer-events-none disabled:opacity-(--disabled-opacity) aria-disabled:pointer-events-none aria-disabled:opacity-(--disabled-opacity)",
+        "on-control touch-hit relative inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-[color,background-color,border-color,box-shadow,opacity,scale] duration-150 ease-out outline-none hover:text-foreground focus-visible:text-foreground focus-visible:ring-3 focus-visible:ring-halo disabled:pointer-events-none disabled:opacity-(--disabled-opacity) aria-disabled:pointer-events-none aria-disabled:opacity-(--disabled-opacity)",
         surface === "pill"
           ? "hover:bg-press focus-visible:bg-press"
           : "hover:bg-hover focus-visible:bg-hover",
@@ -85,6 +86,12 @@ export function SearchInput({
   useEffect(() => {
     latest.current = onChange
   })
+
+  // Text typed before the page had loaded searches too.
+  useEffect(() => {
+    const typed = ref.current && readEarlyText(ref.current)
+    if (typed) handOver([typed])
+  }, [])
 
   // The URL changed under us (Clear filters, Back) or FilterBar Reset fired: take its value.
   if (seenReset !== resetSeq) {
@@ -207,7 +214,7 @@ export function SearchInput({
           ref.current?.focus()
         }}
         className={cn(
-          "absolute top-1/2 right-[3px] -translate-y-1/2 pointer-coarse:right-[5px] pointer-coarse:size-7",
+          "absolute top-1/2 right-1 -translate-y-1/2 pointer-coarse:right-1.5 pointer-coarse:size-7",
           hasQuery
             ? "scale-100 opacity-100"
             : "pointer-events-none scale-75 opacity-0",

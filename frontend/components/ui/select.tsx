@@ -1,7 +1,6 @@
 "use client"
 
 import * as React from "react"
-import { ViewTransition } from "react"
 import { Select as SelectPrimitive } from "@base-ui/react/select"
 import { cn } from "cn"
 import { ChevronDownIcon, CheckIcon, ChevronUpIcon } from "lucide-react"
@@ -191,7 +190,7 @@ function SelectTrigger({
         }
       }}
       className={cn(
-        "group/select-trigger touch-hit relative flex w-fit cursor-pointer items-center justify-between gap-1.5 rounded-lg border border-input bg-control bg-clip-padding py-0 pr-2 pl-2.5 text-sm whitespace-nowrap shadow-control transition-[color,background-color,border-color,box-shadow] duration-150 outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-halo disabled:cursor-not-allowed disabled:opacity-(--disabled-opacity) data-disabled:cursor-not-allowed data-disabled:opacity-(--disabled-opacity) aria-disabled:cursor-not-allowed aria-disabled:opacity-(--disabled-opacity) aria-expanded:text-foreground aria-invalid:border-danger-line data-placeholder:text-placeholder data-popup-open:text-foreground data-[size=default]:h-8 data-[size=sm]:h-7 data-[size=sm]:rounded-[min(var(--radius-md),10px)] *:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-1.5 not-disabled:not-data-disabled:not-aria-disabled:hover:bg-control-hover not-disabled:not-data-disabled:not-aria-disabled:aria-expanded:bg-control-hover not-disabled:not-data-disabled:not-aria-disabled:data-popup-open:bg-control-hover [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-[size=sm]:[&_svg:not([class*='size-'])]:size-3.5",
+        "group/select-trigger touch-hit relative flex w-fit cursor-pointer items-center justify-between gap-1.5 rounded-lg border border-input bg-control bg-clip-border py-0 pr-2 pl-2.5 text-sm whitespace-nowrap shadow-control transition-[color,background-color,border-color,box-shadow] duration-150 outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-halo disabled:cursor-not-allowed disabled:opacity-(--disabled-opacity) data-disabled:cursor-not-allowed data-disabled:opacity-(--disabled-opacity) aria-disabled:cursor-not-allowed aria-disabled:opacity-(--disabled-opacity) aria-expanded:text-foreground aria-invalid:border-danger-line data-placeholder:text-placeholder data-popup-open:text-foreground data-[size=default]:h-8 data-[size=sm]:h-7 data-[size=sm]:rounded-md *:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-1.5 not-disabled:not-data-disabled:not-aria-disabled:hover:bg-control-hover not-disabled:not-data-disabled:not-aria-disabled:aria-expanded:bg-control-hover not-disabled:not-data-disabled:not-aria-disabled:data-popup-open:bg-control-hover [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-[size=sm]:[&_svg:not([class*='size-'])]:size-3.5",
         TOUCH_SELECT, // Local edit: 40px / 16px in a Field on touch.
         className
       )}
@@ -200,7 +199,7 @@ function SelectTrigger({
       {children}
       <SelectPrimitive.Icon
         render={
-          <ChevronDownIcon className="pointer-events-none size-4 text-muted-foreground transition-[color,rotate] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] group-data-[size=sm]/select-trigger:size-3.5 group-not-disabled/select-trigger:group-not-data-disabled/select-trigger:group-not-aria-disabled/select-trigger:group-hover/select-trigger:text-foreground group-not-disabled/select-trigger:group-not-data-disabled/select-trigger:group-not-aria-disabled/select-trigger:group-aria-expanded/select-trigger:text-foreground group-not-disabled/select-trigger:group-not-data-disabled/select-trigger:group-not-aria-disabled/select-trigger:group-data-popup-open/select-trigger:text-foreground group-aria-expanded/select-trigger:rotate-180 group-data-popup-open/select-trigger:rotate-180" />
+          <ChevronDownIcon className="pointer-events-none size-4 text-muted-foreground transition-[color,rotate] duration-150 ease-out group-data-[size=sm]/select-trigger:size-3.5 group-not-disabled/select-trigger:group-not-data-disabled/select-trigger:group-not-aria-disabled/select-trigger:group-hover/select-trigger:text-foreground group-not-disabled/select-trigger:group-not-data-disabled/select-trigger:group-not-aria-disabled/select-trigger:group-aria-expanded/select-trigger:text-foreground group-not-disabled/select-trigger:group-not-data-disabled/select-trigger:group-not-aria-disabled/select-trigger:group-data-popup-open/select-trigger:text-foreground group-aria-expanded/select-trigger:rotate-180 group-data-popup-open/select-trigger:rotate-180" />
         }
       />
     </SelectPrimitive.Trigger>
@@ -261,38 +260,36 @@ function SelectContent({
   }, [openCtx])
   const inSidebar = useInSidebarSurface()
   return (
-    <ViewTransition default="none">
-      <SelectPrimitive.Portal>
-        <SelectPrimitive.Positioner
-          side={side}
-          sideOffset={sideOffset}
-          align={align}
-          alignOffset={alignOffset}
-          alignItemWithTrigger={alignItemWithTrigger}
-          collisionPadding={collisionPadding}
-          data-sidebar-surface={inSidebar ? "" : undefined}
-          className="isolate z-60"
+    <SelectPrimitive.Portal>
+      <SelectPrimitive.Positioner
+        side={side}
+        sideOffset={sideOffset}
+        align={align}
+        alignOffset={alignOffset}
+        alignItemWithTrigger={alignItemWithTrigger}
+        collisionPadding={collisionPadding}
+        data-sidebar-surface={inSidebar ? "" : undefined}
+        className="isolate z-60"
+      >
+        <SelectPrimitive.Popup
+          ref={setPopupRef}
+          data-slot="select-content"
+          data-align-trigger={alignItemWithTrigger}
+          finalFocus={resolvedFinalFocus}
+          className={cn(
+            "relative isolate z-60 flex max-h-[min(var(--available-height),20rem)] w-(--anchor-width) min-w-36 origin-(--transform-origin) flex-col overflow-clip rounded-xl border border-popup-line bg-popover bg-clip-border p-0 text-popover-foreground shadow-popup outline-hidden transition-[opacity,translate,scale] duration-100 ease-out data-[align-trigger=true]:transition-none data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:pointer-events-none data-ending-style:scale-95 data-ending-style:opacity-0 data-[side=bottom]:data-starting-style:-translate-y-1.5 data-[side=bottom]:data-ending-style:-translate-y-1.5 data-[side=top]:data-starting-style:translate-y-1.5 data-[side=top]:data-ending-style:translate-y-1.5 data-[side=left]:data-starting-style:translate-x-1.5 data-[side=left]:data-ending-style:translate-x-1.5 data-[side=right]:data-starting-style:-translate-x-1.5 data-[side=right]:data-ending-style:-translate-x-1.5",
+            className
+          )}
+          {...props}
         >
-          <SelectPrimitive.Popup
-            ref={setPopupRef}
-            data-slot="select-content"
-            data-align-trigger={alignItemWithTrigger}
-            finalFocus={resolvedFinalFocus}
-            className={cn(
-              "relative isolate z-60 flex max-h-[min(var(--available-height),20rem)] w-(--anchor-width) min-w-36 origin-(--transform-origin) flex-col overflow-clip rounded-lg border border-popup-line bg-popover bg-clip-border p-0 text-popover-foreground shadow-popup outline-hidden transition-[opacity,translate,scale] duration-100 ease-[cubic-bezier(0.22,1,0.36,1)] data-[align-trigger=true]:transition-none data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:pointer-events-none data-ending-style:scale-95 data-ending-style:opacity-0 data-[side=bottom]:data-starting-style:-translate-y-1.5 data-[side=bottom]:data-ending-style:-translate-y-1.5 data-[side=top]:data-starting-style:translate-y-1.5 data-[side=top]:data-ending-style:translate-y-1.5 data-[side=left]:data-starting-style:translate-x-1.5 data-[side=left]:data-ending-style:translate-x-1.5 data-[side=right]:data-starting-style:-translate-x-1.5 data-[side=right]:data-ending-style:-translate-x-1.5",
-              className
-            )}
-            {...props}
-          >
-            <SelectScrollUpButton />
-            <SelectPrimitive.List className="grid min-h-0 flex-1 gap-0.5 overflow-x-hidden overflow-y-auto overscroll-contain p-1">
-              {children}
-            </SelectPrimitive.List>
-            <SelectScrollDownButton />
-          </SelectPrimitive.Popup>
-        </SelectPrimitive.Positioner>
-      </SelectPrimitive.Portal>
-    </ViewTransition>
+          <SelectScrollUpButton />
+          <SelectPrimitive.List className="grid min-h-0 flex-1 gap-0.5 overflow-x-hidden overflow-y-auto overscroll-contain p-1">
+            {children}
+          </SelectPrimitive.List>
+          <SelectScrollDownButton />
+        </SelectPrimitive.Popup>
+      </SelectPrimitive.Positioner>
+    </SelectPrimitive.Portal>
   )
 }
 
@@ -321,7 +318,7 @@ function SelectItem({
     <SelectPrimitive.Item
       data-slot="select-item"
       className={cn(
-        "group/select-item relative flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm leading-5 outline-hidden select-none focus:bg-accent focus:text-accent-foreground focus:[&_svg:not([class*='text-'])]:text-accent-foreground data-highlighted:bg-accent data-highlighted:text-accent-foreground data-highlighted:[&_svg:not([class*='text-'])]:text-accent-foreground data-[selected]:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-(--disabled-opacity) [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
+        "group/select-item relative flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm leading-5 outline-hidden select-none focus:bg-accent focus:text-accent-foreground focus:[&_svg:not([class*='text-'])]:text-accent-foreground data-highlighted:bg-accent data-highlighted:text-accent-foreground data-highlighted:[&_svg:not([class*='text-'])]:text-accent-foreground data-[selected]:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-(--disabled-opacity) [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
         className
       )}
       {...props}
@@ -345,7 +342,7 @@ function SelectSeparator({
   return (
     <SelectPrimitive.Separator
       data-slot="select-separator"
-      className={cn("pointer-events-none -mx-1 my-1 h-px bg-border", className)}
+      className={cn("pointer-events-none -mx-1 my-0.5 h-px bg-border", className)}
       {...props}
     />
   )

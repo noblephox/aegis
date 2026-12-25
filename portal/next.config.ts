@@ -40,6 +40,8 @@ const nextConfig: NextConfig = {
       }
     : {}),
   reactStrictMode: true,
+  // Tells the shell that a page is being opened, however it is opened (PageOpening).
+  instrumentationClientInject: ["./lib/page-opening.ts"],
   // A panel whose proxy.ts matches /api makes Next buffer each /api body and quietly end
   // it at this size. Above the /api route's own 10 MiB cap (MAX_BODY_BYTES), the route
   // always sees past its limit and answers 413, never forwarding a truncated body.

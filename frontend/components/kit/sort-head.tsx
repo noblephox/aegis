@@ -10,14 +10,20 @@ import { cn } from "@/lib/utils"
  * the cell. One for ListTable and DataTable, so their heads
  * look and read the same.
  *
- * The arrow sits mostly in the cell's own side padding, so it costs the
- * column next to nothing (`columnHeadPx` in table-columns.ts counts on it).
+ * The word is level with the cells under it, the arrow sits in the cell's own
+ * side padding, and the button has the same 6px before the word and behind the
+ * arrow. In a column as narrow as its head the last 6px lie in the next cell's
+ * padding, up to where that one's button begins, so the arrow costs the column
+ * next to nothing (`columnHeadPx` in table-columns.ts counts on it).
  * In a table too narrow for all it holds, the arrows of the columns that are
  * not the sort give way first: they show when the head is pointed at or
  * focused (`--idle-arrow`, set by the column widths). Nothing moves either way.
+ * The order the list opens with (`isDefault`) has its arrow too, as quiet as
+ * those: it tells the order, not that someone set it.
  */
 export function SortHead({
   sorted,
+  isDefault = false,
   align,
   colId,
   colSpan,
@@ -28,6 +34,8 @@ export function SortHead({
 }: {
   /** The column's current direction; falsy when it isn't the sort. */
   sorted?: "asc" | "desc" | false | null
+  /** `sorted` is the order the list opens with. */
+  isDefault?: boolean
   align?: "start" | "end"
   /** Optional column identifier emitted as `data-col-id` on the `<th>`. */
   colId?: string
@@ -51,9 +59,10 @@ export function SortHead({
             : undefined
       }
       className={cn(
-        // Touch: the head row is 40px, the sort button's hit area (it
-        // clips what reaches past it).
-        "overflow-hidden text-ellipsis pointer-coarse:h-10",
+        // Touch: the head row is 40px, the sort button's hit area.
+        "pointer-coarse:h-10",
+        // A sort button cuts its own word, and its room may pass the cell's edge.
+        !onSort && "overflow-hidden text-ellipsis",
         align === "end" && "text-right",
         className
       )}
@@ -69,11 +78,11 @@ export function SortHead({
             type="button"
             onClick={onSort}
             className={cn(
-              "group/sort touch-hit relative flex h-6 max-w-[calc(100%+1rem)] min-w-0 cursor-pointer items-center gap-0.5 rounded-md transition-[color,background-color,box-shadow] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] outline-none hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+              "group/sort touch-hit relative flex h-6 max-w-[calc(100%+1.5rem)] min-w-0 cursor-pointer items-center gap-0.5 rounded-md px-1.5 transition-[color,background-color,box-shadow] duration-150 ease-out outline-none hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
               align === "end"
-                ? "-mr-1.5 -ml-2.5 flex-row-reverse pr-1.5 pl-1"
-                : "-mr-2.5 -ml-1.5 pr-1 pl-1.5",
-              sorted && "text-foreground"
+                ? "-mr-1.5 -ml-4.5 flex-row-reverse"
+                : "-mr-4.5 -ml-1.5",
+              sorted && !isDefault && "text-foreground"
             )}
           >
             {typeof children === "string" && children.length > 0 ? (
@@ -87,10 +96,13 @@ export function SortHead({
             >
               <ArrowUpIcon
                 className={cn(
-                  "col-start-1 row-start-1 size-3 transition-[scale,rotate,opacity] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
+                  "col-start-1 row-start-1 size-3 transition-[scale,rotate,opacity] duration-150 ease-out",
                   sorted
                     ? cn(
-                        "scale-100 opacity-100",
+                        "scale-100",
+                        isDefault
+                          ? "opacity-60 group-hover/sort:opacity-100 group-focus-visible/sort:opacity-100"
+                          : "opacity-100",
                         sorted === "desc" && "rotate-180"
                       )
                     : "scale-75 opacity-0"
@@ -98,7 +110,7 @@ export function SortHead({
               />
               <ArrowUpDownIcon
                 className={cn(
-                  "col-start-1 row-start-1 size-3 transition-[scale,opacity] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
+                  "col-start-1 row-start-1 size-3 transition-[scale,opacity] duration-150 ease-out",
                   sorted
                     ? "scale-75 opacity-0"
                     : "scale-100 opacity-(--idle-arrow,0.5) group-hover/sort:opacity-100 group-focus-visible/sort:opacity-100"

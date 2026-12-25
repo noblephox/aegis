@@ -109,3 +109,50 @@ export function usePageSizePref(
 
   return [value, setValue]
 }
+
+/**
+ * The page size of a list that pages in the browser (`DataTable`,
+ * `CardList`): the caller's (`onChange`), or the list's own, remembered under
+ * `prefKey`. Always within what the footer's select offers.
+ */
+export function useRowsPerPage({
+  pageSize,
+  options,
+  prefKey,
+  onChange,
+}: {
+  pageSize: number
+  options: readonly number[]
+  prefKey: string | null
+  onChange?: (pageSize: number) => void
+}): [number, (next: number) => void] {
+  const finite = options.filter((n) => Number.isFinite(n)).map(Math.trunc)
+  const upper = Math.max(MAX_PAGE_SIZE, ...finite)
+  const lower = Math.min(MIN_PAGE_SIZE, ...finite.filter((n) => n > 0))
+  const given =
+    Number.isFinite(pageSize) && pageSize >= 1
+      ? Math.min(upper, Math.max(1, Math.trunc(pageSize)))
+      : DEFAULT_PAGE_SIZE
+  const min = Math.min(lower, given)
+  const max = Math.max(upper, given)
+  const allowed = useMemo(() => {
+    if (options.length === 0) return undefined
+    return options.includes(given) ? options : [...options, given]
+  }, [options, given])
+  const [own, setOwn] = usePageSizePref(onChange ? null : prefKey, given, {
+    min,
+    max,
+    allowed,
+  })
+  const set = useCallback(
+    (next: number) => {
+      const clamped = Number.isFinite(next)
+        ? Math.min(max, Math.max(min, Math.trunc(next)))
+        : given
+      if (onChange) onChange(clamped)
+      else setOwn(clamped)
+    },
+    [given, max, min, onChange, setOwn]
+  )
+  return [onChange ? given : own, set]
+}

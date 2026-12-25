@@ -15,7 +15,7 @@ import { CheckIcon, CopyIcon } from "lucide-react"
 
 const codeBlockVariants = cva(
   // Local edit: overflow-clip + WCAG AA text-danger-fg + isolated action ink.
-  "group/code-block relative flex w-full min-w-0 flex-col overflow-clip rounded-lg text-sm transition-[color,background-color,border-color,box-shadow] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] has-[>[data-slot=code-block-content]:focus-visible]:ring-3 data-[size=sm]:text-xs",
+  "group/code-block relative flex w-full min-w-0 flex-col overflow-clip rounded-lg text-sm transition-[color,background-color,border-color,box-shadow] duration-150 ease-out has-[>[data-slot=code-block-content]:focus-visible]:ring-3 data-[size=sm]:text-xs",
   {
     variants: {
       variant: {
@@ -166,7 +166,7 @@ function CodeBlockCopyButton({
       await navigator.clipboard.writeText(value)
     } catch {
       // No permission or an insecure context: say so rather than doing nothing.
-      toast.add({ title: `Couldn’t copy ${label}`, type: "error" })
+      toast.add({ title: `Could not copy ${label}`, type: "error" })
       return
     }
     setCopied(true)
@@ -197,14 +197,14 @@ function CodeBlockCopyButton({
       <span aria-hidden className="inline-grid place-items-center">
         <CopyIcon
           className={cn(
-            "col-start-1 row-start-1 transition-[scale,opacity] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
+            "col-start-1 row-start-1 transition-[scale,opacity] duration-150 ease-out",
             copied ? "scale-50 opacity-0" : "scale-100 opacity-100"
           )}
         />
         <CheckIcon
           data-copy-tick=""
           className={cn(
-            "col-start-1 row-start-1 transition-[scale,opacity] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
+            "col-start-1 row-start-1 transition-[scale,opacity] duration-150 ease-out",
             isColoredVariant ? "text-current" : "text-ok-icon",
             copied ? "scale-100 opacity-100" : "scale-50 opacity-0"
           )}
@@ -253,7 +253,7 @@ function CodeBlockContent({
       tabIndex={0}
       style={{ counterReset: `line ${startLine - 1}`, ...style }}
       className={cn(
-        "min-h-0 min-w-0 overflow-auto px-3 py-3 text-start font-mono text-xs leading-5 outline-none supports-[animation-timeline:scroll()]:scroll-fade-xy [--scroll-fade-reveal:--spacing(3)] [--scroll-fade-size:--spacing(4)] group-has-data-[slot=code-block-footer]/code-block:pb-2 group-has-[>[data-slot=code-block-actions]]/code-block:pe-10 group-data-[size=lg]/code-block:text-sm group-data-[size=lg]/code-block:leading-relaxed group-data-[size=sm]/code-block:px-2.5 group-data-[size=sm]/code-block:py-2.5 group-data-[size=sm]/code-block:group-has-data-[slot=code-block-footer]/code-block:pb-1.5 group-data-[size=sm]/code-block:group-has-[>[data-slot=code-block-actions]]/code-block:pe-9 data-wrap:wrap-break-word data-wrap:whitespace-pre-wrap data-wrap:supports-[animation-timeline:scroll()]:scroll-fade-y",
+        "min-h-0 min-w-0 overflow-auto px-3 py-3 text-start font-mono text-xs leading-5 outline-none group-has-data-[slot=code-block-footer]/code-block:pb-2 group-has-[>[data-slot=code-block-actions]]/code-block:pe-10 group-data-[size=lg]/code-block:text-sm group-data-[size=lg]/code-block:leading-relaxed group-data-[size=sm]/code-block:px-2.5 group-data-[size=sm]/code-block:py-2.5 group-data-[size=sm]/code-block:group-has-data-[slot=code-block-footer]/code-block:pb-1.5 group-data-[size=sm]/code-block:group-has-[>[data-slot=code-block-actions]]/code-block:pe-9 data-wrap:wrap-break-word data-wrap:whitespace-pre-wrap",
         className
       )}
       {...props}

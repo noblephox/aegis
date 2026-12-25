@@ -1,6 +1,6 @@
 "use client"
 
-import { Fragment, useEffect, useRef, useState } from "react"
+import { Fragment, useEffect, useOptimistic, useRef, useState } from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { ChevronRightIcon } from "lucide-react"
@@ -20,7 +20,10 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
 import { titleWhenCut } from "@/components/kit/cut-text"
-import { hasPendingScrollRestore } from "@/components/kit/nav-trail"
+import {
+  arriveWithShell,
+  hasPendingScrollRestore,
+} from "@/components/kit/nav-trail"
 import {
   SidebarGroup,
   SidebarGroupContent,
@@ -36,6 +39,8 @@ import {
 } from "@/components/ui/sidebar"
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
 import { num } from "@/lib/format"
+import { showCurrentNavItem } from "@/lib/nav-in-view"
+import { onPageOpening } from "@/lib/page-opening"
 import { dismissShellOverlays } from "@/lib/shortcuts"
 import { cn, normalizePath } from "@/lib/utils"
 
@@ -94,6 +99,32 @@ function useActiveHref(groups: NavGroup[], home: string) {
     .sort((x, y) => y.length - x.length)[0]
 }
 
+/**
+ * The pressed item, from the press until its page is there, so it goes from
+ * pointed at to open in one step. The router's own transition holds it: it ends
+ * in the commit that brings the page, however long that takes, wherever the
+ * page redirects to and whatever is pressed meanwhile. Opened another way
+ * (Back, the palette), the menu follows the address.
+ */
+function useOpeningHref() {
+  const [openingHref, setOpeningHref] = useOptimistic<string | undefined>(
+    undefined
+  )
+  const pressed = useRef<string | undefined>(undefined)
+  useEffect(
+    () => onPageOpening(() => setOpeningHref(pressed.current)),
+    [setOpeningHref]
+  )
+  // The link opens its page within this event, right after its onClick.
+  const onPress = (href: string) => {
+    pressed.current = href
+    queueMicrotask(() => {
+      pressed.current = undefined
+    })
+  }
+  return { openingHref, onPress }
+}
+
 /** Sidebar navigation. Real links, so middle-click and new-tab keep working. */
 export function ShellNav({
   groups,
@@ -102,74 +133,38 @@ export function ShellNav({
   groups: NavGroup[]
   home: string
 }) {
-  const pathname = usePathname()
   const activeHref = useActiveHref(groups, home)
   const { setOpenMobile } = useSidebar()
-  // Optimistically hold the clicked section active while Next.js resolves the
-  // route so the button transitions hover -> active in one step instead of
-  // blinking hover -> press -> hover -> active on click. Auto-expires the
-  // instant `pathname` changes (no effect needed) and falls back if aborted.
-  const [pendingNav, setPendingNav] = useState<{
-    href: string
-    fromPathname: string
-  } | null>(null)
-  const clearTimerRef = useRef<number | null>(null)
+  const { openingHref, onPress } = useOpeningHref()
 
-  if (pendingNav && pendingNav.fromPathname !== pathname) {
-    setPendingNav(null)
-  }
+  // Another section, or the phone's sheet opening: its item comes into view.
+  // A list already scrolled when this mounts was placed by the first-paint
+  // script or moved by the reader: left alone.
+  const navRef = useRef<HTMLElement>(null)
+  const shownHref = useRef<string | undefined>(undefined)
+  useIsomorphicLayoutEffect(() => {
+    const list = navRef.current?.closest<HTMLElement>(
+      '[data-slot="sidebar-content"]'
+    )
+    const first = shownHref.current === undefined
+    if (!list || !activeHref || shownHref.current === activeHref) return
+    shownHref.current = activeHref
+    if (!first || !list.scrollTop) showCurrentNavItem(list)
+  }, [activeHref])
 
-  useEffect(() => {
-    if (pendingNav === null && clearTimerRef.current !== null) {
-      window.clearTimeout(clearTimerRef.current)
-      clearTimerRef.current = null
-    }
-  }, [pendingNav])
+  const visualActiveHref = openingHref ?? activeHref
 
-  useEffect(() => {
-    return () => {
-      if (clearTimerRef.current !== null) {
-        window.clearTimeout(clearTimerRef.current)
-      }
-    }
-  }, [])
-
-  const visualActiveHref =
-    pendingNav && pendingNav.fromPathname === pathname
-      ? pendingNav.href
-      : activeHref
-
-  const startOptimisticNav = (
-    event: React.MouseEvent<HTMLAnchorElement>,
-    href: string
-  ) => {
+  const openItem = (event: React.MouseEvent, href: string) => {
     setOpenMobile(false)
-    if (
-      event.defaultPrevented ||
-      event.button !== 0 ||
-      event.metaKey ||
-      event.ctrlKey ||
-      event.shiftKey ||
-      event.altKey ||
-      href === activeHref
-    ) {
-      return
-    }
-    setPendingNav({
-      href,
-      fromPathname: pathname,
-    })
-    if (clearTimerRef.current !== null) {
-      window.clearTimeout(clearTimerRef.current)
-    }
-    clearTimerRef.current = window.setTimeout(() => {
-      setPendingNav(null)
-      clearTimerRef.current = null
-    }, 4000)
+    if (!event.defaultPrevented) onPress(href)
   }
 
   return (
-    <nav aria-label="Main navigation" className="flex min-w-0 flex-col">
+    <nav
+      ref={navRef}
+      aria-label="Main navigation"
+      className="flex min-w-0 flex-col"
+    >
       {groups.map((group, index) => (
         <SidebarGroup key={group.label ?? index}>
           {group.label ? (
@@ -215,12 +210,12 @@ export function ShellNav({
                         }
                       >
                         {item.icon}
-                        <span className="truncate whitespace-nowrap transition-opacity delay-75 duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] group-data-[collapsible=icon]:text-clip! group-data-[collapsible=icon]:opacity-0 group-data-[collapsible=icon]:delay-0 group-data-[collapsible=icon]:duration-75">
+                        <span className="truncate whitespace-nowrap transition-opacity delay-100 duration-100 ease-out group-data-[collapsible=icon]:text-clip! group-data-[collapsible=icon]:opacity-0 group-data-[collapsible=icon]:delay-0 group-data-[collapsible=icon]:duration-100">
                           {item.label}
                         </span>
                         <ChevronRightIcon
                           aria-hidden="true"
-                          className="ml-auto size-3.5 shrink-0 text-muted-foreground transition-[color,rotate] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-data-[collapsible=icon]:hidden group-data-[open]/collapsible:rotate-90 group-not-disabled/menu-button:group-not-aria-disabled/menu-button:group-hover/menu-button:text-sidebar-accent-foreground group-data-active/menu-button:text-sidebar-accent-foreground"
+                          className="ml-auto size-3.5 shrink-0 text-muted-foreground transition-[color,rotate] duration-200 ease-out group-not-disabled/menu-button:group-not-aria-disabled/menu-button:group-hover/menu-button:text-sidebar-accent-foreground group-data-[collapsible=icon]:hidden group-data-[open]/collapsible:rotate-90 group-data-active/menu-button:text-sidebar-accent-foreground"
                         />
                       </CollapsibleTrigger>
                       <CollapsibleContent>
@@ -239,7 +234,7 @@ export function ShellNav({
                                         subCommitted ? "page" : undefined
                                       }
                                       onClick={(event) =>
-                                        startOptimisticNav(event, sub.href)
+                                        openItem(event, sub.href)
                                       }
                                     />
                                   }
@@ -276,15 +271,18 @@ export function ShellNav({
                         // links keep IntentLink (prefetch on hover/focus).
                         <Link
                           href={item.href}
-                          aria-current={committedActive ? "page" : undefined}
-                          onClick={(event) =>
-                            startOptimisticNav(event, item.href)
+                          aria-label={
+                            hasBadge
+                              ? `${item.label}, ${badgeText}`
+                              : item.label
                           }
+                          aria-current={committedActive ? "page" : undefined}
+                          onClick={(event) => openItem(event, item.href)}
                         />
                       }
                     >
                       {item.icon}
-                      <span className="truncate whitespace-nowrap transition-opacity delay-75 duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] group-data-[collapsible=icon]:text-clip! group-data-[collapsible=icon]:opacity-0 group-data-[collapsible=icon]:delay-0 group-data-[collapsible=icon]:duration-75">
+                      <span className="truncate whitespace-nowrap transition-opacity delay-100 duration-100 ease-out group-data-[collapsible=icon]:text-clip! group-data-[collapsible=icon]:opacity-0 group-data-[collapsible=icon]:delay-0 group-data-[collapsible=icon]:duration-100">
                         {item.label}
                       </span>
                       {hasBadge ? (
@@ -302,7 +300,7 @@ export function ShellNav({
                         <span
                           data-slot="sidebar-menu-dot"
                           aria-hidden
-                          className="pointer-events-none absolute top-1 left-5 size-2 rounded-full bg-warn opacity-0 ring-2 ring-sidebar transition-[opacity,box-shadow] delay-0 duration-75 ease-[cubic-bezier(0.22,1,0.36,1)] group-data-[collapsible=icon]:opacity-100 group-data-[collapsible=icon]:delay-100 group-data-[collapsible=icon]:duration-100 peer-hover/menu-button:ring-sidebar-accent peer-data-active/menu-button:ring-sidebar-accent dark:bg-warn"
+                          className="pointer-events-none absolute top-1 left-5 size-2 rounded-full bg-chart-warn opacity-0 ring-2 ring-sidebar transition-[opacity,box-shadow] delay-0 duration-100 ease-out group-data-[collapsible=icon]:opacity-100 group-data-[collapsible=icon]:delay-100 group-data-[collapsible=icon]:duration-100 peer-hover/menu-button:ring-sidebar-accent peer-data-active/menu-button:ring-sidebar-accent"
                         />
                       </>
                     ) : null}
@@ -334,6 +332,11 @@ function decode(part: string) {
 const ID_SEGMENT =
   /^(\d+|[0-9a-f]{8,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[a-z][a-z0-9]{0,7}[-_][a-z0-9_-]*\d[a-z0-9_-]*|(?:grp|pol|str|run|item|job|rule|svc|usr|org|env|node|evt|req)-[a-z0-9-]+)$/i
 
+/** What a not-found page calls itself in the trail (NotFoundCrumb). */
+export const NOT_FOUND_CRUMB = "Not found"
+/** How long the crumbs after a waiting name stay hidden with it. */
+const NAME_WAIT_MS = 3000
+
 /** Default names for path segments under a section. Anything else is shown decoded, as is. */
 const SEGMENT_LABELS: Record<string, string> = { new: "New", edit: "Edit" }
 
@@ -347,7 +350,8 @@ const SEGMENT_LABELS: Record<string, string> = { new: "New", edit: "Edit" }
  *   own, e.g. `squads` in /reports/squads/6).
  * - An id segment (digits, a hex serial or hash of 8+ characters, a UUID)
  *   waits for the page to name it (SetCrumb) instead of flashing the raw id
- *   first: it holds its place, invisible, until named.
+ *   first: it holds its place, invisible, until named, and what follows it
+ *   waits too, so "Edit" is never pushed aside by the name.
  * - Phones show the last crumb only; below lg the middle crumbs drop out.
  *   Each crumb carries its full text in `title` when it truncates.
  */
@@ -415,7 +419,10 @@ export function ShellBreadcrumb({
     { href: item.href, label: item.label, pending: false },
     ...rest.flatMap((part, index) => {
       const href = `${normItemHref === "/" ? "" : normItemHref}/${rest.slice(0, index + 1).join("/")}`
-      if (hiddenSet.has(part.toLowerCase()) || hiddenSet.has(href.toLowerCase()))
+      if (
+        hiddenSet.has(part.toLowerCase()) ||
+        hiddenSet.has(href.toLowerCase())
+      )
         return []
       const named = Object.hasOwn(names, part)
       const label = named ? names[part] : decode(part)
@@ -458,6 +465,22 @@ export function BreadcrumbTrail({
   crumbs: Crumb[]
 }) {
   const last = crumbs.length - 1
+  // What follows a waiting name is hidden with it (lg: the middle crumbs are
+  // shown there), but not for good: the page may be a 404, or have failed.
+  const waitingAt = crumbs.findIndex((crumb) => crumb.pending)
+  const waitingFor = crumbs[waitingAt]?.href
+  const [overdue, setOverdue] = useState<string>()
+  useEffect(() => {
+    if (!waitingFor) return
+    const timer = window.setTimeout(() => setOverdue(waitingFor), NAME_WAIT_MS)
+    return () => window.clearTimeout(timer)
+  }, [waitingFor])
+  const waits = (index: number) =>
+    waitingFor !== undefined &&
+    waitingFor !== overdue &&
+    crumbs[last].label !== NOT_FOUND_CRUMB &&
+    index >= waitingAt &&
+    "lg:invisible"
   return (
     <Breadcrumb className="min-w-0">
       <BreadcrumbList className="flex-nowrap text-sm">
@@ -479,9 +502,12 @@ export function BreadcrumbTrail({
                 : "hidden lg:inline-flex"
           return (
             <Fragment key={crumb.href}>
-              <BreadcrumbItem className={cn("min-w-0", shown)}>
+              <BreadcrumbItem className={cn("min-w-0", shown, waits(index))}>
                 {crumb.pending ? (
-                  <span className="invisible block min-w-0 truncate" aria-hidden>
+                  <span
+                    className="invisible block min-w-0 truncate"
+                    aria-hidden
+                  >
                     {crumb.label}
                   </span>
                 ) : index === last ? (
@@ -510,7 +536,10 @@ export function BreadcrumbTrail({
                 <BreadcrumbSeparator
                   className={cn(
                     shown,
-                    index + 1 === last && crumbs[index + 1]?.pending && "invisible"
+                    index + 1 === last &&
+                      crumbs[index + 1]?.pending &&
+                      "invisible",
+                    waits(index + 1)
                   )}
                 />
               ) : null}
@@ -538,7 +567,8 @@ export function BreadcrumbTrail({
 /**
  * The current page's name. In "inventory_core · run-0238" the part after the
  * last dot is what tells one page from the next, so on a narrow top bar the
- * name before it is cut and that part stays whole.
+ * name before it is cut first, down to its dots, and that part only when it is
+ * longer than the room.
  */
 function PageCrumbText({ label }: { label: string }) {
   const at = label.lastIndexOf(" · ")
@@ -546,13 +576,18 @@ function PageCrumbText({ label }: { label: string }) {
   return (
     <>
       <span
-        className="min-w-0 truncate"
+        className={cn("truncate", at > 0 ? "min-w-4 shrink-[9999]" : "min-w-0")}
         onPointerEnter={titleWhenCut(label)}
       >
         {head}
       </span>
       {at > 0 ? (
-        <span className="shrink-0 whitespace-pre">{label.slice(at)}</span>
+        <span
+          className="min-w-0 truncate whitespace-pre"
+          onPointerEnter={titleWhenCut(label)}
+        >
+          {label.slice(at)}
+        </span>
       ) : null}
     </>
   )
@@ -570,11 +605,13 @@ export function ShellScrollReset() {
   // back to the top (clobbering early scroll or #hash anchors) or steal focus.
   const handled = useRef(pathname)
   useIsomorphicLayoutEffect(() => {
-    if (handled.current === pathname) return
     const main = document.getElementById("main")
-    if (!hasPendingScrollRestore(pathname)) {
+    const opened = handled.current !== pathname
+    if (opened && !hasPendingScrollRestore(pathname)) {
       main?.scrollTo({ top: 0 })
     }
+    arriveWithShell(pathname)
+    if (!opened) return
     dismissShellOverlays("route")
     let observer: MutationObserver | null = null
     let giveUp = 0

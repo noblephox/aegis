@@ -33,11 +33,16 @@ export function useCursorPager(resetKey: string) {
   const next = useCallback(
     (cursor: string | null | undefined, count: number) => {
       if (!cursor) return
-      setState((s) => ({
-        ...s,
-        stack: [...s.stack, cursor],
-        offsets: [...s.offsets, s.offsets[s.offsets.length - 1] + count],
-      }))
+      setState((s) =>
+        // Pressed again before the page came: it is the one already asked for.
+        s.stack[s.stack.length - 1] === cursor
+          ? s
+          : {
+              ...s,
+              stack: [...s.stack, cursor],
+              offsets: [...s.offsets, s.offsets[s.offsets.length - 1] + count],
+            }
+      )
     },
     []
   )

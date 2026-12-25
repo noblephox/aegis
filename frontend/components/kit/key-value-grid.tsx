@@ -13,7 +13,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
-import { DASH, isNumericValue, num } from "@/lib/format"
+import { DASH, inSentence, isNumericValue, num } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
 type Values = Record<string, unknown>
@@ -80,9 +80,9 @@ function Value({
     const texts = value.map((item) => String(item))
     return (
       <OverflowList
-        noun={label.toLowerCase()}
+        aria-label={label}
+        noun={inSentence(label)}
         texts={texts}
-        itemHeight={20}
         className="w-full"
       >
         {texts.map((text, i) => (
@@ -218,7 +218,7 @@ export function KeyValueGrid({
           return (
             <Fragment key={key}>
               {index > 0 ? " · " : null}
-              {labelOf(key).toLowerCase()}{" "}
+              {inSentence(labelOf(key))}{" "}
               <span
                 translate={isMono ? "no" : undefined}
                 className={cn(numeric && "tabular-nums", isMono && "font-mono")}
@@ -272,7 +272,7 @@ export function KeyValueGrid({
               <dd
                 className={cn(
                   "flex min-h-5 min-w-0 items-start text-sm leading-5",
-                  isChanged && "-mx-1 rounded-sm bg-info-bg px-1",
+                  isChanged && "-mx-1 rounded-sm bg-subtle px-1 font-medium",
                   twoColumns &&
                     index % 2 === 0 &&
                     (isChanged ? "@[38rem]/kv:mr-3" : "@[38rem]/kv:mr-4")
@@ -292,7 +292,7 @@ export function KeyValueGrid({
         <Collapsible>
           <CollapsibleTrigger className={DISCLOSURE_ROW}>
             <ChevronRightIcon
-              className="size-4 shrink-0 text-muted-foreground transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-data-[panel-open]:rotate-90 motion-reduce:transition-none"
+              className="size-4 shrink-0 text-muted-foreground transition-transform duration-200 ease-out group-data-[panel-open]:rotate-90 motion-reduce:transition-none"
               aria-hidden
             />
             Raw JSON

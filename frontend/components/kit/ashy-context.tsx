@@ -11,8 +11,21 @@ import {
 } from "react"
 import { usePathname } from "next/navigation"
 
+import {
+  createValueStore,
+  useStoredValue,
+  useValueStore,
+  type ValueStore,
+} from "@/hooks/use-value-store"
 import { setUnauthorizedHandler } from "@/lib/api"
-import { buildLoginUrl, safeLoginUrl, type ResolvedAuthConfig } from "@/lib/auth"
+import {
+  buildLoginUrl,
+  safeLoginUrl,
+  signInAgainUrl,
+  type ResolvedAuthConfig,
+} from "@/lib/auth"
+import { hasUnsaved } from "@/lib/unsaved"
+import { detectBasePath } from "@/lib/utils"
 
 /** A breadcrumb ancestor a page adds that its path doesn't hold. */
 export type CrumbLink = { href: string; label: string }
@@ -44,11 +57,17 @@ type AshyContextValue = CrumbContextValue & {
 // Split NowContext from CrumbContext so <SetCrumb> updates never re-render
 // every <Time> leaf on the page.
 const NowContext = createContext<string | null>(null)
-const CrumbContext = createContext<CrumbContextValue>({
-  crumbs: {},
-  parents: {},
-  setCrumb: () => {},
-})
+/** Gives the address to sign in again in a second tab (SignInAgain). */
+const SignInContext = createContext<() => string | null>(() => null)
+/** A store, not the value: a page names itself while parts of it may still be
+ *  waiting for their script (hooks/use-value-store.ts). */
+const CrumbContext = createContext<ValueStore<CrumbContextValue>>(
+  createValueStore<CrumbContextValue>({
+    crumbs: {},
+    parents: {},
+    setCrumb: () => {},
+  })
+)
 
 /**
  * Mounted once by the panel's layout, around AppShell:
@@ -67,7 +86,9 @@ export function AshyProvider({
    * `method` from `getAuthMethod()`. A `401` from `/api/*` then sends the
    * browser to sign in again: in `proxy` mode to `loginUrl`; in `headers`
    * mode with an SSO session (`method: "sso"`) by reloading, so the auth
-   * proxy redirects the signed-out browser to its login page.
+   * proxy redirects the signed-out browser to its login page. Not while a
+   * form has changes: the refused save then says so, with a button that signs
+   * in in a new tab (SignInAgain), and what was typed stays.
    */
   auth?: Pick<ResolvedAuthConfig, "mode" | "loginUrl"> & {
     method?: string | null
@@ -81,7 +102,7 @@ export function AshyProvider({
   useEffect(() => {
     if (authMode === "headers" && authMethod === "sso") {
       setUnauthorizedHandler(() => {
-        if (typeof window === "undefined") return
+        if (typeof window === "undefined" || hasUnsaved()) return
         // One reload per 10 s at most: if the API keeps answering 401 while
         // pages still load, reloading again would only loop.
         const key = "ashy:session-reload"
@@ -100,7 +121,7 @@ export function AshyProvider({
     let redirecting = false
     let resetTimer: number | null = null
     setUnauthorizedHandler(() => {
-      if (typeof window === "undefined" || redirecting) return
+      if (typeof window === "undefined" || redirecting || hasUnsaved()) return
       const safeTarget = safeLoginUrl(authLoginUrl)
       let target: URL
       try {
@@ -134,6 +155,18 @@ export function AshyProvider({
       setUnauthorizedHandler(null)
     }
   }, [authMode, authLoginUrl, authMethod])
+  const signIn = useCallback(
+    () =>
+      signInAgainUrl(
+        authMode && {
+          mode: authMode,
+          loginUrl: authLoginUrl ?? "",
+          method: authMethod,
+        },
+        `${window.location.origin}${detectBasePath(window.location.pathname, pathname)}/`
+      ),
+    [authMode, authLoginUrl, authMethod, pathname]
+  )
   const [crumbs, setCrumbs] = useState<Record<string, string>>({})
   const [parents, setParents] = useState<Record<string, readonly CrumbLink[]>>(
     {}
@@ -189,9 +222,12 @@ export function AshyProvider({
     () => ({ crumbs, parents, setCrumb }),
     [crumbs, parents, setCrumb]
   )
+  const crumbStore = useValueStore(crumbValue)
   return (
     <NowContext value={now}>
-      <CrumbContext value={crumbValue}>{children}</CrumbContext>
+      <SignInContext value={signIn}>
+        <CrumbContext value={crumbStore}>{children}</CrumbContext>
+      </SignInContext>
     </NowContext>
   )
 }
@@ -269,9 +305,12 @@ export function useNow(): string | null {
   return resolveNowIso(now, clockMs)
 }
 
+/** The address to sign in again in a second tab, asked for in the browser. */
+export const useSignInAgain = () => useContext(SignInContext)
+
 export function useAshy(): AshyContextValue {
   const now = useContext(NowContext)
-  const { crumbs, parents, setCrumb } = useContext(CrumbContext)
+  const { crumbs, parents, setCrumb } = useStoredValue(useContext(CrumbContext))
   return useMemo(
     () => ({ now, crumbs, parents, setCrumb }),
     [now, crumbs, parents, setCrumb]

@@ -44,10 +44,10 @@ export function parsePageParam(
 }
 
 /**
- * Normalize a signed URL sort token (`field`, `-field`, or `none`) against
- * the table's allowed sortable field names. Preserves `"none"` (explicit
- * unsorted state in the 3-state sort cycle) and falls back to `defaultSort`
- * for empty or unrecognized tokens (such as `?sort=bogus`).
+ * Normalize a signed URL sort token (`field` or `-field`) against the
+ * table's allowed sortable field names. Anything else is `defaultSort`, the
+ * order the list opens with: an empty or unrecognized token, and `none` from
+ * older links.
  */
 export function normalizeSortToken(
   raw: string | null | undefined,
@@ -56,7 +56,6 @@ export function normalizeSortToken(
 ): string {
   const token = raw?.trim() || ""
   if (!token) return defaultSort
-  if (token === "none") return "none"
   const field = token.startsWith("-") ? token.slice(1) : token
   if (field && validFields.includes(field)) return token
   return defaultSort
@@ -64,8 +63,7 @@ export function normalizeSortToken(
 
 /**
  * Resolve a URL/API sort token (with optional legacy `dir`) into `{ field, dir, token }`
- * for server/store sorting. Unrecognized tokens fall back to `defaultSort`, and
- * `"none"` uses `defaultSort`'s field and direction while preserving `"none"` as `token`.
+ * for server/store sorting. `none` and unrecognized tokens are `defaultSort`.
  */
 export function resolveSortOrder<F extends string>(
   raw: string | null | undefined,
@@ -77,8 +75,7 @@ export function resolveSortOrder<F extends string>(
     ? resolveLegacySort(raw, legacyDir, defaultSort)
     : raw
   const token = normalizeSortToken(resolved, validFields, defaultSort)
-  const effective = token === "none" ? defaultSort : token
-  const desc = effective.startsWith("-")
-  const field = (desc ? effective.slice(1) : effective) as F
+  const desc = token.startsWith("-")
+  const field = (desc ? token.slice(1) : token) as F
   return { field, dir: desc ? -1 : 1, token }
 }

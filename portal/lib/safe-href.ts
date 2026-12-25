@@ -30,3 +30,26 @@ export function safeHref(href: unknown): string | undefined {
   }
   return href
 }
+
+/**
+ * Validates a user-supplied external URL (e.g. a vault credential website).
+ * Allows only `http:` and `https:` URLs with no ASCII control characters and
+ * no embedded credentials (`user:pass@host`). Returns the normalized URL
+ * string, or `null` when invalid or unsafe. Never throws.
+ */
+export function safeExternalUrl(raw: string): string | null {
+  if (typeof raw !== "string") return null
+  if (/[\u0000-\u001f\u007f]/.test(raw)) return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null
+    }
+    if (parsed.username || parsed.password) return null
+    return parsed.toString()
+  } catch {
+    return null
+  }
+}

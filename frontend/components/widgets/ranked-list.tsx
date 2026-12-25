@@ -49,15 +49,16 @@ export function RankedList({
       : rows
   if (visibleRows.length === 0) return empty ?? null
   const bars = visibleRows.some((row) => row.share !== undefined)
-  const trailingCols = (bars ? 1 : 0) + columns.length
-  const gridTemplateColumns =
-    trailingCols > 0
-      ? `minmax(0, 1fr) repeat(${trailingCols}, auto)`
-      : "minmax(0, 1fr)"
+  // The bar only repeats the figure, so it gives way to the name: it takes what
+  // the longest name leaves, and no name is cut before the bars are down to 64px.
+  const gridTemplateColumns = [
+    bars ? "minmax(0, max-content) minmax(4rem, 1fr)" : "minmax(0, 1fr)",
+    ...columns.map(() => "auto"),
+  ].join(" ")
   return (
     <div
       className={cn(
-        "@container/ranked in-data-[slot=card-content]:first:-mt-2",
+        "@container/ranked flex flex-auto flex-col in-data-[slot=card-content]:first:-mt-2",
         CARD_BLEED,
         className
       )}
@@ -66,8 +67,12 @@ export function RankedList({
         role="table"
         aria-label={label}
         data-slot="ranked-list"
-        className="grid"
-        style={{ gridTemplateColumns }}
+        // In a card stretched to its neighbour the rows share the height, up to 64px.
+        className="grid grow grid-rows-[max-content]"
+        style={{
+          gridTemplateColumns,
+          maxHeight: `${2.25 + visibleRows.length * 4}rem`,
+        }}
       >
         <div
           role="row"
@@ -98,7 +103,7 @@ export function RankedList({
             key={row.key}
             role="row"
             className={cn(
-              "col-span-full grid min-h-11 grid-cols-subgrid items-center gap-x-4 border-b py-2 text-sm transition-colors duration-100 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-table-hover last:border-b-0",
+              "col-span-full grid min-h-11 grid-cols-subgrid items-center gap-x-4 border-b border-(--row-divider) py-2 text-sm transition-colors duration-150 ease-out last:border-b-0 hover:bg-table-hover",
               CARD_INSET
             )}
           >
@@ -125,10 +130,10 @@ export function RankedList({
             {bars ? (
               <div
                 aria-hidden
-                className="h-1.5 w-24 overflow-hidden rounded-full bg-track @max-[24rem]/ranked:hidden @[28rem]/ranked:w-36 @[40rem]/ranked:w-48"
+                className="h-1.5 w-full max-w-24 justify-self-end overflow-hidden rounded-full bg-track @max-[24rem]/ranked:hidden @[28rem]/ranked:max-w-36 @[40rem]/ranked:max-w-48"
               >
                 <div
-                  className="h-full rounded-full bg-chart-value transition-[width,background-color] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+                  className="h-full rounded-full bg-chart-value transition-[width,background-color] duration-300 ease-out motion-reduce:transition-none"
                   style={{ width: `${barScale(row.share ?? 0) * 100}%` }}
                 />
               </div>

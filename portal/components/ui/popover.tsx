@@ -1,7 +1,6 @@
 "use client"
 
 import * as React from "react"
-import { ViewTransition } from "react"
 import { Popover as PopoverPrimitive } from "@base-ui/react/popover"
 import { cn } from "cn"
 
@@ -100,6 +99,85 @@ const DEFAULT_COLLISION_AVOIDANCE: PopoverPrimitive.Positioner.Props["collisionA
     align: "shift",
   }
 
+/**
+ * Buttons whose popup closes by itself (`useFormPopoverLayout`): closing it a
+ * second time here would count as a dismissal and drop a half-built filter.
+ */
+const closesItself = new WeakSet<Element>()
+
+/** Whether any of `button` shows in the boxes that scroll or cut it. */
+function inView(button: Element) {
+  const own = button.getBoundingClientRect()
+  for (let box = button.parentElement; box; box = box.parentElement) {
+    if (getComputedStyle(box).overflowY === "visible") continue
+    const { top, right, bottom, left } = box.getBoundingClientRect()
+    if (
+      own.bottom <= top ||
+      own.top >= bottom ||
+      own.right <= left ||
+      own.left >= right
+    )
+      return false
+  }
+  return own.bottom > 0 && own.top < window.innerHeight
+}
+
+/**
+ * Closes a popup whose button was scrolled out of view: it would stay at the
+ * window's edge, over the top bar, and point at nothing. Only a scroll of what
+ * holds the button counts, never one inside the popup, nor a window made
+ * smaller by a phone's keyboard. Focus goes to the scroller, not back to the
+ * hidden button, so the page stays where it is.
+ */
+function useCloseWhenScrolledAway(
+  open: boolean,
+  positionerRef: React.RefObject<HTMLElement | null>,
+  close: () => void
+) {
+  React.useEffect(() => {
+    if (!open) return
+    const popup = () =>
+      positionerRef.current?.querySelector('[data-slot="popover-content"]')
+    const button = () => {
+      const id = popup()?.id
+      return id
+        ? document.querySelector(`[aria-controls="${CSS.escape(id)}"]`)
+        : null
+    }
+    // Opened from code with its button out of view: not until it has been seen.
+    const first = button()
+    let seen = !first || inView(first)
+    let frame = 0
+    const check = (scroller: Node) => {
+      const el = button()
+      if (!el) return
+      if (inView(el)) {
+        seen = true
+        return
+      }
+      if (!seen) return
+      const focused = document.activeElement
+      const hadFocus = focused === el || popup()?.contains(focused)
+      close()
+      if (hadFocus && scroller instanceof HTMLElement)
+        scroller.focus({ preventScroll: true })
+    }
+    const onScroll = ({ target }: Event) => {
+      const el = button()
+      if (!el || closesItself.has(el)) return
+      if (!(target instanceof Node) || !target.contains(el)) return
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => check(target))
+    }
+    const options = { capture: true, passive: true }
+    document.addEventListener("scroll", onScroll, options)
+    return () => {
+      cancelAnimationFrame(frame)
+      document.removeEventListener("scroll", onScroll, options)
+    }
+  }, [open, positionerRef, close])
+}
+
 type FrozenPosition = {
   position: string
   top: string
@@ -115,11 +193,16 @@ type FrozenPosition = {
  */
 function FrozenOnClosePositioner({
   open,
+  onScrolledAway,
   style,
   ref,
   ...props
-}: React.ComponentProps<"div"> & { open: boolean }) {
+}: React.ComponentProps<"div"> & {
+  open: boolean
+  onScrolledAway: () => void
+}) {
   const nodeRef = React.useRef<HTMLDivElement | null>(null)
+  useCloseWhenScrolledAway(open, nodeRef, onScrolledAway)
   const lastOpenRef = React.useRef<FrozenPosition | null>(null)
 
   const setRef = React.useCallback(
@@ -178,6 +261,8 @@ function PopoverContent({
     | "collisionAvoidance"
   >) {
   const dismissCtx = React.useContext(PopoverDismissContext)
+  const dismiss = dismissCtx?.dismiss
+  const closeScrolledAway = React.useCallback(() => dismiss?.(), [dismiss])
   // Pass `finalFocus` through unmodified when not suppressing so Base UI's
   // FloatingFocusManager keeps `hasExplicitReturnFocus = false` and respects
   // focus that already moved to another control or popup on close.
@@ -229,36 +314,38 @@ function PopoverContent({
   }
   const inSidebar = useInSidebarSurface()
   return (
-    <ViewTransition default="none">
-      <PopoverPrimitive.Portal>
-        <PopoverPrimitive.Positioner
-          align={align}
-          alignOffset={alignOffset}
-          anchor={anchor}
-          side={side}
-          sideOffset={sideOffset}
-          collisionPadding={collisionPadding}
-          sticky={sticky}
-          collisionAvoidance={collisionAvoidance}
-          data-sidebar-surface={inSidebar ? "" : undefined}
-          className="isolate z-60"
-          render={(positionerProps, state) => (
-            <FrozenOnClosePositioner {...positionerProps} open={state.open} />
-          )}
-        >
-          <PopoverPrimitive.Popup
-            data-slot="popover-content"
-            finalFocus={resolvedFinalFocus}
-            onClick={handleClick}
-            className={cn(
-              "z-60 flex max-h-(--available-height) w-72 max-w-[calc(100vw-2rem)] origin-(--transform-origin) flex-col gap-2 overflow-x-hidden overflow-y-auto overscroll-contain rounded-lg border border-popup-line bg-popover bg-clip-border p-(--popover-pad) text-sm text-popover-foreground shadow-popup transition-[opacity,translate,scale] duration-100 ease-[cubic-bezier(0.22,1,0.36,1)] outline-hidden data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:pointer-events-none data-ending-style:scale-95 data-ending-style:opacity-0 data-[side=bottom]:data-starting-style:-translate-y-1.5 data-[side=bottom]:data-ending-style:-translate-y-1.5 data-[side=top]:data-starting-style:translate-y-1.5 data-[side=top]:data-ending-style:translate-y-1.5 data-[side=left]:data-starting-style:translate-x-1.5 data-[side=left]:data-ending-style:translate-x-1.5 data-[side=right]:data-starting-style:-translate-x-1.5 data-[side=right]:data-ending-style:-translate-x-1.5",
-              className
-            )}
-            {...props}
+    <PopoverPrimitive.Portal>
+      <PopoverPrimitive.Positioner
+        align={align}
+        alignOffset={alignOffset}
+        anchor={anchor}
+        side={side}
+        sideOffset={sideOffset}
+        collisionPadding={collisionPadding}
+        sticky={sticky}
+        collisionAvoidance={collisionAvoidance}
+        data-sidebar-surface={inSidebar ? "" : undefined}
+        className="isolate z-60"
+        render={(positionerProps, state) => (
+          <FrozenOnClosePositioner
+            {...positionerProps}
+            open={state.open}
+            onScrolledAway={closeScrolledAway}
           />
-        </PopoverPrimitive.Positioner>
-      </PopoverPrimitive.Portal>
-    </ViewTransition>
+        )}
+      >
+        <PopoverPrimitive.Popup
+          data-slot="popover-content"
+          finalFocus={resolvedFinalFocus}
+          onClick={handleClick}
+          className={cn(
+            "z-60 flex max-h-(--available-height) w-72 max-w-[calc(100vw-2rem)] origin-(--transform-origin) flex-col gap-2 overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl border border-popup-line bg-popover bg-clip-border p-(--popover-pad) text-sm text-popover-foreground shadow-popup outline-hidden transition-[opacity,translate,scale] duration-100 ease-out data-ending-style:pointer-events-none data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0 data-[side=bottom]:data-ending-style:-translate-y-1.5 data-[side=bottom]:data-starting-style:-translate-y-1.5 data-[side=left]:data-ending-style:translate-x-1.5 data-[side=left]:data-starting-style:translate-x-1.5 data-[side=right]:data-ending-style:-translate-x-1.5 data-[side=right]:data-starting-style:-translate-x-1.5 data-[side=top]:data-ending-style:translate-y-1.5 data-[side=top]:data-starting-style:translate-y-1.5",
+            className
+          )}
+          {...props}
+        />
+      </PopoverPrimitive.Positioner>
+    </PopoverPrimitive.Portal>
   )
 }
 
@@ -299,6 +386,7 @@ function PopoverDescription({
 }
 
 export {
+  closesItself,
   Popover,
   PopoverContent,
   PopoverDescription,

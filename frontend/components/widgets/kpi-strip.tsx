@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils"
  * Figures joined in one surface with hairlines between them, for three to six
  * that belong together: a detail page's `Facts` strip, whose cells can also
  * show a change and say what it is against. Set like `Facts`:
- * a 12px label, then the 14px figure with its note beside it. For figures
+ * a kicker label, then the 14px figure with its note beside it. For figures
  * that lead a page use `KpiCard`s. Two per row below 480px, two (for 2 or 4
  * items) or three from 480px, and one row for up to 6 items or a 4-column grid
  * for 7+ from 768px up.
@@ -56,7 +56,7 @@ export function KpiStripItem({
   /** Semantic color tone so colored strings keep primitive CutText + tabular-nums. */
   tone?: FigureTone
   delta?: KpiDelta
-  /** The previous figure: "from 207.3k". */
+  /** The previous figure: "from 207,300". */
   from?: React.ReactNode
   /** A second fact: what the change is against, "2 muted". */
   period?: React.ReactNode

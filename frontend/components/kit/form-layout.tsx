@@ -6,6 +6,7 @@ import {
   FormFieldCheckScope,
   type FormState,
 } from "@/components/kit/form-state"
+import { COLUMN } from "@/components/kit/layout"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import {
@@ -18,6 +19,7 @@ import {
   FieldLabel,
 } from "@/components/ui/field"
 import { Skeleton } from "@/components/ui/skeleton"
+import { inSentence } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
 /*
@@ -43,8 +45,9 @@ import { cn } from "@/lib/utils"
  * `52rem` of `@container/form` (only when `right` is provided), stacking in
  * one column below `52rem` with the left cards first.
  *
- * Cards are as tall as their content; balance the two columns by what you put
- * in them. Anything wide (a code editor) is a card of its own.
+ * Both columns end on one line: the last card of the shorter one takes the room
+ * that is left. Balance them by what you put in them, so that room stays small.
+ * Anything wide (a code editor) is a card of its own.
  */
 export function FormGrid({
   left,
@@ -62,14 +65,12 @@ export function FormGrid({
       <div
         data-slot="form-grid"
         className={cn(
-          "grid min-w-0 grid-cols-1 items-start gap-(--card-gap)",
+          "grid min-w-0 grid-cols-1 gap-(--card-gap)",
           right && "@min-[52rem]/form:grid-cols-2"
         )}
       >
-        <div className="grid min-w-0 grid-cols-1 gap-(--card-gap)">{left}</div>
-        {right ? (
-          <div className="grid min-w-0 grid-cols-1 gap-(--card-gap)">{right}</div>
-        ) : null}
+        <div className={COLUMN}>{left}</div>
+        {right ? <div className={COLUMN}>{right}</div> : null}
       </div>
     </div>
   )
@@ -101,7 +102,7 @@ export function FormSkeleton({
           key={index}
           data-slot="form-skeleton-card"
           className={cn(
-            "surface flex flex-col gap-4 overflow-clip p-4",
+            "surface flex flex-col gap-4 overflow-clip p-(--surface-pad)",
             height
           )}
         >
@@ -119,6 +120,106 @@ export function FormSkeleton({
       left={cards(left)}
       right={right.length ? cards(right) : undefined}
     />
+  )
+}
+
+/** The height of a control still loading: it follows the screen and the pointer as the real one does. */
+const SKELETON_CONTROL = {
+  input: "h-8 max-sm:h-10 pointer-coarse:h-10",
+  /** A SecretField with its Rotate button, which drops under it on a phone. */
+  secret: "h-8 max-sm:h-22 sm:pointer-coarse:h-10",
+  /** A Textarea of three rows. */
+  textarea: "h-19.5 max-sm:h-22.5 pointer-coarse:h-22.5",
+}
+
+/**
+ * The room of one field in a `FormCardSkeleton`: the real `Field`, label and hint,
+ * with a blank in place of the control (`children` for one that is none of
+ * these). It is never seen, focused or read out.
+ */
+export function SkeletonField({
+  label,
+  hint,
+  control = "input",
+  children,
+}: {
+  /** Left out where the field hides its label (`hideLabel`). */
+  label?: string
+  hint?: string
+  control?: "input" | "secret" | "textarea" | "switch"
+  children?: React.ReactNode
+}) {
+  const text = label ? <FieldLabel>{label}</FieldLabel> : null
+  const note = hint ? (
+    <div data-slot="field-note" className="min-h-[1.125rem]">
+      <FieldDescription>{hint}</FieldDescription>
+    </div>
+  ) : null
+  if (control === "switch")
+    return (
+      <Field orientation="horizontal" className="items-start">
+        <div className="mr-1 h-5 w-9 shrink-0" />
+        <FieldContent>
+          {text}
+          {note}
+        </FieldContent>
+      </Field>
+    )
+  return (
+    <Field>
+      {text}
+      {children ?? <div className={SKELETON_CONTROL[control]} />}
+      {note}
+    </Field>
+  )
+}
+
+/**
+ * A `FormCard` still loading: a bar for its title and one calm block, in the
+ * page's own `FormGrid`. Its fields are the page's own too (`SkeletonField`s in
+ * `FieldRow`s), unseen: they make it as high as the real card at any width, with
+ * a mouse or a finger. Nothing in it can be focused, filled in or read out.
+ *
+ *   <PageSkeleton variant="form" back>
+ *     <FormGrid
+ *       left={
+ *         <FormCardSkeleton>
+ *           <SkeletonField label="Name" hint="Lowercase letters and dashes" />
+ *           <FieldRow>
+ *             <SkeletonField label="Owner" />
+ *             <SkeletonField label="Status" />
+ *           </FieldRow>
+ *         </FormCardSkeleton>
+ *       }
+ *     />
+ *   </PageSkeleton>
+ */
+export function FormCardSkeleton({ children }: { children: React.ReactNode }) {
+  return (
+    <div
+      data-slot="form-skeleton-card"
+      aria-hidden="true"
+      inert
+      // A grid, so the card fills it where the column is stretched.
+      className="grid min-w-0 grid-cols-1"
+    >
+      <Card>
+        <CardHeader>
+          <CardTitle as="div">
+            <span className="relative block w-32">
+              <span className="invisible">{"\u00a0"}</span>
+              <Skeleton className="absolute inset-0" />
+            </span>
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="relative">
+            <FieldGroup className="invisible gap-4">{children}</FieldGroup>
+            <Skeleton className="absolute inset-0" />
+          </div>
+        </CardContent>
+      </Card>
+    </div>
   )
 }
 
@@ -146,8 +247,9 @@ export function FormCard({
 }
 
 /**
- * Short fields side by side, while the card has room for both. `wide` for a
- * pair that needs more of it (a date with a time).
+ * Short fields side by side, while the card has room for both. Each fills its
+ * column (`--field-w`), a number or a date too, so the card has one right edge.
+ * `wide` for a pair that needs more room (a date with a time).
  */
 export function FieldRow({
   wide = false,
@@ -162,7 +264,7 @@ export function FieldRow({
     <div
       data-slot="field-row"
       className={cn(
-        "grid items-start gap-4 [--number-field-row-cap:15rem]",
+        "grid items-start gap-4 *:[--field-w:100%]",
         wide
           ? "grid-cols-[repeat(auto-fit,minmax(min(100%,13.25rem),1fr))]"
           : "grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))]",
@@ -186,6 +288,7 @@ export function FieldNote({
   id,
   error,
   was,
+  said,
   onUndo,
   undoLabel,
   hint,
@@ -193,6 +296,8 @@ export function FieldNote({
   id?: string
   error?: React.ReactNode
   was?: React.ReactNode
+  /** What the control made of the last text ("At most 60,000"), before the old value. */
+  said?: string | null
   onUndo?: () => void
   /** "Undo Timeout". */
   undoLabel?: string
@@ -233,13 +338,18 @@ export function FieldNote({
       <FieldError
         id={id}
         key={typeof error === "string" ? error : "error"}
-        className="min-w-0 animate-in duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] fade-in-0 slide-in-from-top-1 motion-reduce:animate-none"
+        className="min-w-0 animate-in duration-150 ease-out fade-in-0 slide-in-from-top-1 motion-reduce:animate-none"
       >
         {error}
       </FieldError>
     )
     return undo ? (
-      <div data-slot="field-error-row" className="flex min-w-0 items-start gap-1">
+      <div
+        // One place for both lines: the undo keeps the focus as they swap.
+        key="line"
+        data-slot="field-error-row"
+        className="flex min-w-0 items-start gap-1"
+      >
         {message}
         {undo}
       </div>
@@ -247,36 +357,55 @@ export function FieldNote({
       message
     )
   }
+  // "At most 60,000; was 1,500 ms"
+  const line =
+    typeof was === "string"
+      ? said
+        ? `${said}; ${inSentence(was)}`
+        : was
+      : undefined
   if (was)
     return (
       <div
-        key={typeof was === "string" ? was : "was"}
+        key="line"
         data-slot="field-was"
-        className="flex min-w-0 animate-in items-center gap-1 text-xs leading-normal font-normal text-muted-foreground duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] fade-in-0 slide-in-from-top-1 motion-reduce:animate-none"
+        className="flex min-w-0 animate-in items-center gap-1 text-xs leading-normal font-normal text-muted-foreground duration-150 ease-out fade-in-0 slide-in-from-top-1 motion-reduce:animate-none"
       >
         <CutText
+          key="was"
           id={id}
-          text={typeof was === "string" ? was : undefined}
+          text={line}
           className="min-w-0"
         >
-          {was}
+          {line ?? was}
         </CutText>
         {undo}
       </div>
     )
-  return hint ? <FieldDescription id={id}>{hint}</FieldDescription> : null
+  const below = said ?? hint
+  return below ? <FieldDescription id={id}>{below}</FieldDescription> : null
 }
 
 /** What a control under a FormField is: the element its id names, or the first focusable one inside it. */
 const CONTROL =
   "input:not([type=hidden]):not([aria-hidden=true]),textarea,select,[contenteditable=true],[role=switch],[role=checkbox],[role=radio],[role=combobox],button:not([data-slot=field-undo],[data-slot=number-field-decrement],[data-slot=number-field-increment])"
 
+/** What `describeControl` marked itself; a control's own mark is not its to remove. */
+const marked = new WeakSet<Element>()
+
 /**
  * Points the field's control at its note line (`aria-describedby`), so a
- * screen reader reads the error, the old value or the hint with the field.
+ * screen reader reads the error, the old value or the hint with the field, and
+ * marks it while the field is wrong (`aria-invalid`), unless something in the
+ * field is marked already (a date-and-time field marks only its wrong half).
  * A ref, not an effect: it runs after every render, whatever the control.
  */
-function describeControl(field: HTMLElement | null, id: string, noteId: string | null) {
+function describeControl(
+  field: HTMLElement | null,
+  id: string,
+  noteId: string | null,
+  invalid: boolean
+) {
   if (!field) return
   const ownField = (el: Element) => el.closest("[data-slot=field]") === field
   const named = field.querySelector<HTMLElement>(`[id="${id.replace(/["\\]/g, "\\$&")}"]`)
@@ -301,6 +430,21 @@ function describeControl(field: HTMLElement | null, id: string, noteId: string |
     if (tokens.length) target.setAttribute("aria-describedby", tokens.join(" "))
     else target.removeAttribute("aria-describedby")
   }
+
+  const wrong = "[aria-invalid=true]"
+  for (const el of field.querySelectorAll(wrong))
+    if (marked.delete(el)) el.removeAttribute("aria-invalid")
+  if (!invalid || field.querySelector(wrong)) return
+  for (const target of targets) {
+    // A radio group is wrong as a whole, not in its first option.
+    const radios = target.matches("[role=radio]")
+      ? target.closest("[role=radiogroup]")?.querySelectorAll("[role=radio]")
+      : null
+    for (const el of radios ?? [target]) {
+      el.setAttribute("aria-invalid", "true")
+      marked.add(el)
+    }
+  }
 }
 
 /** What a FormField hands its control. */
@@ -324,7 +468,7 @@ export type FieldControl<V> = {
  *   </FormField>
  *
  * - `optional`: says so beside the label. A required field says nothing.
- * - `layout="switch"`: label and line left, the control right.
+ * - `layout="switch"`: the switch, then its label with the line under it.
  * - `hideLabel`: the card's title already says it (a card of one field); the
  *   control names itself.
  * - `was`: the line for an edited value that has no old value to show
@@ -361,6 +505,7 @@ export function FormField<T extends object, K extends keyof T & string>({
 }) {
   const { label } = form.fields[name]
   const error = errorOverride ?? form.errors[name]
+  const said = form.said[name]
   const before = form.was(name)
   const labelId = `${id}-label`
   const labelNode = hideLabel ? null : (
@@ -370,14 +515,15 @@ export function FormField<T extends object, K extends keyof T & string>({
   )
   const noteId = `${id}-note`
   const wasLine = before === null ? null : (was ?? `Was ${before}`)
-  const hasNote = Boolean(error || wasLine || hint)
+  const hasNote = Boolean(error || said || wasLine || hint)
   const showNote = hasNote || reserveNote
   const describe = (field: HTMLDivElement | null) =>
-    describeControl(field, id, hasNote ? noteId : null)
+    describeControl(field, id, hasNote ? noteId : null, Boolean(error))
   const note = showNote ? (
     <FieldNote
       id={noteId}
-      error={error}
+      error={said?.refused ? said.text : error}
+      said={said?.text}
       was={wasLine}
       onUndo={undo ? () => form.undo(name) : undefined}
       undoLabel={`Undo ${label}`}
@@ -391,6 +537,7 @@ export function FormField<T extends object, K extends keyof T & string>({
       registerReset={form.registerReset}
       setControlError={form.setControlError}
       setControlDirty={form.setControlDirty}
+      setControlSaid={form.setControlSaid}
       error={errorOverride}
       name={name}
     >
@@ -418,6 +565,7 @@ export function FormField<T extends object, K extends keyof T & string>({
       orientation="horizontal"
       className="items-start has-[>[role=switch]]:items-start [&>[role=switch]]:mt-0"
     >
+      {control}
       <FieldContent>
         {labelNode}
         {showNote ? (
@@ -426,7 +574,6 @@ export function FormField<T extends object, K extends keyof T & string>({
           </div>
         ) : null}
       </FieldContent>
-      {control}
     </Field>
   ) : (
     <Field ref={describe} data-name={name} data-invalid={error ? true : undefined}>

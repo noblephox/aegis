@@ -1,11 +1,9 @@
 "use client"
 
-import { Fragment } from "react"
-
-import { CutText, cutTextTitles } from "@/components/kit/cut-text"
+import { cutTextTitles, titleWhenCut } from "@/components/kit/cut-text"
+import { FactLine } from "@/components/kit/fact-line"
 import { NameLine } from "@/components/kit/name-line"
 import { RowLink } from "@/components/kit/row-link"
-import { isNumericValue } from "@/lib/format"
 import { safeHref } from "@/lib/safe-href"
 import { cn } from "@/lib/utils"
 
@@ -15,8 +13,8 @@ import { cn } from "@/lib/utils"
  * When `href` is a safe same-origin path, the whole row opens it. Put it in a
  * `CappedList`, or in the `<li>`s of a `divide-y surface` list.
  *
- * `facts` are joined by dots, the most important first: the end of the line
- * is what a narrow screen cuts.
+ * `facts` are joined by dots, the most important first: on a narrow screen
+ * the ones at the end that do not fit are left out whole (`FactLine`).
  */
 export function EntityRow({
   href,
@@ -58,26 +56,18 @@ export function EntityRow({
           {name}
         </NameLine>
         {hasFacts && facts ? (
-          <CutText
-            as="p"
-            text={facts.join(" · ")}
-            className="text-xs text-muted-foreground"
-          >
-            {facts.map((fact, index) => (
-              <Fragment key={`${index}-${fact}`}>
-                {index > 0 ? " · " : null}
-                {isNumericValue(fact) ? (
-                  <span className="tabular-nums">{fact}</span>
-                ) : (
-                  fact
-                )}
-              </Fragment>
-            ))}
-          </CutText>
+          <FactLine
+            data-cut-text={facts.join(" · ")}
+            onPointerEnter={titleWhenCut(facts.join(" · "))}
+            className="text-muted-foreground"
+            facts={facts}
+          />
         ) : null}
       </div>
       {children ? (
-        <div className="flex shrink-0 items-center gap-6 text-sm">{children}</div>
+        <div className="flex shrink-0 items-center gap-6 text-sm">
+          {children}
+        </div>
       ) : null}
     </div>
   )

@@ -4,6 +4,7 @@ import { CommandPalette } from "@/components/kit/command-palette"
 import { CutText } from "@/components/kit/cut-text"
 import { NavTrailRecorder } from "@/components/kit/nav-trail"
 import { PageFrame } from "@/components/kit/page-frame"
+import { PageOpening } from "@/components/kit/page-opening"
 
 import {
   ShellBreadcrumb,
@@ -166,12 +167,12 @@ export function AppShell({
             "md:peer-data-[variant=inset]:h-[calc(100dvh-1rem)] md:peer-data-[variant=inset]:ring-1 md:peer-data-[variant=inset]:ring-border"
         )}
       >
-        <header className="flex h-(--shell-bar-h) shrink-0 items-center gap-2 border-b border-shell-line bg-shell-bar px-3">
+        <header className="relative flex h-(--shell-bar-h) shrink-0 items-center gap-2 border-b border-shell-line bg-shell-bar px-3">
           {/* 32px like every other top-bar control (theme toggle, actions). */}
           <SidebarTrigger />
           <Separator
             orientation="vertical"
-            className="mr-1 data-vertical:h-4 data-vertical:self-center has-[+[data-slot=shell-actions]]:hidden"
+            className="mr-1 has-[+[data-slot=shell-actions]]:hidden data-vertical:h-4 data-vertical:self-center"
           />
           {breadcrumb ?? (
             <ShellBreadcrumb groups={nav} home={home} labels={crumbs} />
@@ -192,6 +193,7 @@ export function AppShell({
             {actions}
             <ThemeSwitcher />
           </div>
+          <PageOpening />
         </header>
         <ShellScrollReset />
         {effects}
@@ -268,7 +270,7 @@ export function ProductMark({
         // The product's name, never machine-translated.
         data-slot="sidebar-brand-label"
         translate="no"
-        className="min-w-0 font-heading text-base font-semibold tracking-tight transition-opacity delay-75 duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] group-data-[collapsible=icon]:pointer-events-none group-data-[collapsible=icon]:text-clip! group-data-[collapsible=icon]:opacity-0 group-data-[collapsible=icon]:delay-0 group-data-[collapsible=icon]:duration-75"
+        className="min-w-0 font-heading text-base font-semibold tracking-tight transition-opacity delay-100 duration-100 ease-out group-data-[collapsible=icon]:pointer-events-none group-data-[collapsible=icon]:text-clip! group-data-[collapsible=icon]:opacity-0 group-data-[collapsible=icon]:delay-0 group-data-[collapsible=icon]:duration-100"
       >
         {product}
       </CutText>

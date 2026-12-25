@@ -1,9 +1,34 @@
-import { Fragment, Suspense } from "react"
+import { Fragment, isValidElement, Suspense } from "react"
 import Link from "next/link"
 import { ChevronLeftIcon } from "lucide-react"
 
 import { BackButton } from "@/components/kit/nav-trail"
+import {
+  PageActions,
+  TitleRow,
+  type PageAction,
+} from "@/components/kit/page-actions"
+import { textWidth } from "@/lib/text-width"
+import { CopyButton } from "@/components/kit/copy-button"
 import { cn } from "@/lib/utils"
+
+/*
+ * The title's line of a page (PageHeader, and its placeholder in PageSkeleton):
+ * title and badges left, actions right while the whole line fits, else under
+ * it. Plain wrapping, so the first paint is right without a script.
+ */
+export const TITLE_ROW =
+  "group/title-row flex flex-wrap gap-x-3 gap-y-3 sm:gap-x-6 data-[actions=beside]:flex-nowrap"
+// What stands under the title is contained: its length never sends the actions down.
+export const TITLE_CELL =
+  "grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-1 grow-[99999] basis-[var(--title-basis,auto)] group-data-[actions=below]/title-row:basis-full"
+export const TITLE_ACTIONS = cn(
+  "flex min-h-8 max-w-full shrink-0 grow flex-wrap items-center gap-2 self-start group-data-[actions=beside]/title-row:flex-nowrap",
+  // Beside the title a 40px touch button keeps the 32px line and its centre.
+  // Under it only there is room behind the buttons: that room gives the 4px
+  // above and below back.
+  "pointer-coarse:-my-1 pointer-coarse:after:-ml-2 pointer-coarse:after:aspect-[1/10] pointer-coarse:after:max-h-12 pointer-coarse:after:min-w-0 pointer-coarse:after:flex-1"
+)
 
 /**
  * The top of every screen: an optional "← Back to <parent>" button (it
@@ -30,25 +55,113 @@ export function PageHeader({
   status,
   freshness,
   meta,
+  copy,
   mono = false,
   className,
 }: {
   title: React.ReactNode
   description?: React.ReactNode
   back?: { href: string; label: string }
-  actions?: React.ReactNode
+  /**
+   * What the page can do, as a list: the header draws the buttons, holds the
+   * others back while one runs, and on a phone folds what does not fit behind
+   * the dots (`PageActions`). A single control of another kind is passed as is.
+   */
+  actions?: React.ReactNode | readonly PageAction[]
   /** Alias of `freshness`. */
   status?: React.ReactNode
   /** A live Freshness line, under the title. */
   freshness?: React.ReactNode
-  /** Badges next to the title: status, category, copy button. */
+  /**
+   * Badges next to the title: status, category. A key among them has its own
+   * copy button right behind it, in one span.
+   */
   meta?: React.ReactNode
+  /** What the title is ("name"), when it is worth copying: a copy button right after it. */
+  copy?: string
   mono?: boolean
   className?: string
 }) {
   const liveLine = freshness ?? status
-  const hasActions = Boolean(actions)
-  const hasMeta = Boolean(meta)
+  const actionButtons = isActionList(actions) ? (
+    actions.length > 0 ? (
+      <PageActions actions={actions} />
+    ) : null
+  ) : (
+    actions
+  )
+  // tabIndex -1 is rendered, not set later: route changes and the
+  // skip link focus the h1, and an attribute added by script
+  // before hydration is a mismatch.
+  const heading = (
+    <h1
+      tabIndex={-1}
+      // A mono title is an identifier (a slug, a key): never translated.
+      translate={mono ? "no" : undefined}
+      className={cn(
+        // Every title line is a 32px line box, the actions' height, so a
+        // wrapped (mono) title's first line shares the actions' centre.
+        // `leading-8` follows the size, which sets its own line height.
+        "max-w-full min-w-0 font-semibold text-balance [overflow-wrap:anywhere] outline-none",
+        mono
+          ? "font-mono text-xl leading-8 tracking-normal"
+          : // Half a pixel down: Chromium draws the letters 0.75px above the
+            // middle of the badges and buttons beside them (less has no effect).
+            "relative top-[0.5px] font-heading text-2xl leading-8 tracking-tight"
+      )}
+    >
+      {typeof title === "string" ? withBreaks(title) : title}
+    </h1>
+  )
+  const titleCell = (
+    <div
+      style={
+        // A title without badges may take two lines before the actions go
+        // below it, but never breaks a word for them.
+        actionButtons && !meta && typeof title === "string"
+          ? ({
+              "--title-basis": `${twoLines(title, mono)}rem`,
+            } as React.CSSProperties)
+          : undefined
+      }
+      className={TITLE_CELL}
+    >
+      <div className="flex min-h-8 min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 has-[[data-slot=page-meta]_[data-slot=badge],[data-slot=page-meta]_[data-slot=status-badge],[data-slot=page-meta]_[data-slot=tag],[data-slot=page-meta]_[data-slot=button],[data-slot=page-meta]_[data-slot=entity-chip]]:items-start">
+        {copy !== undefined && typeof title === "string" ? (
+          // The button stands at the end of the title's first line, never on a line of its own.
+          <div className="flex max-w-full min-w-0 items-start gap-1">
+            {heading}
+            <span className="flex h-8 shrink-0 items-center">
+              <CopyButton value={title} label={copy} />
+            </span>
+          </div>
+        ) : (
+          heading
+        )}
+        {meta ? (
+          <div
+            data-slot="page-meta"
+            className="flex max-w-full min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 *:max-w-full *:min-w-0 has-[[data-slot=badge],[data-slot=status-badge],[data-slot=tag],[data-slot=button],[data-slot=entity-chip]]:min-h-8 has-[[data-slot=badge],[data-slot=status-badge],[data-slot=tag],[data-slot=button],[data-slot=entity-chip]]:items-center has-[[data-slot=badge],[data-slot=status-badge],[data-slot=tag],[data-slot=button],[data-slot=entity-chip]]:self-start [&>*>[data-slot=tag]]:shrink"
+          >
+            {meta}
+          </div>
+        ) : null}
+      </div>
+      {liveLine ? (
+        <div
+          data-slot="page-status"
+          className="flex min-h-7 items-center text-sm contain-inline-size"
+        >
+          {liveLine}
+        </div>
+      ) : null}
+      {description ? (
+        <p className="max-w-3xl text-sm text-pretty text-muted-foreground contain-inline-size">
+          {description}
+        </p>
+      ) : null}
+    </div>
+  )
   return (
     // Off-row badges (status, region, tags by the title) take the regular
     // size (docs/DESIGN_GUIDELINES.md §4 Badges). The back link (its only
@@ -67,79 +180,42 @@ export function PageHeader({
           <BackButton fallback={back} />
         </Suspense>
       ) : null}
-      {/* Title + meta left, actions right on the title's 32px line, liveLine
-          and description under both (full width). Below 56rem (@container/page)
-          two or more actions wrap cleanly below the description and drop col-2
-          so row 1 keeps 100% width with no phantom gutter. On very narrow
-          containers (< 28rem), a single action beside title + meta badges also
-          wraps so the title and badges are never crushed. */}
-      <div
-        className={cn(
-          "grid gap-x-3 gap-y-1 sm:gap-x-6",
-          hasActions
-            ? cn(
-                "grid-cols-[minmax(0,1fr)_auto]",
-                "@max-[56rem]/page:has-[>[data-slot=page-actions]>*:nth-child(2)]:grid-cols-[minmax(0,1fr)]",
-                "@max-[56rem]/page:has-[>[data-slot=page-actions]>:only-child:not(button,a,[role=button])>*:nth-child(2)]:grid-cols-[minmax(0,1fr)]",
-                hasMeta && "@max-[28rem]/page:grid-cols-[minmax(0,1fr)]"
-              )
-            : "grid-cols-[minmax(0,1fr)]"
-        )}
-      >
-        <div className="col-start-1 row-start-1 flex min-h-8 min-w-0 flex-wrap items-start gap-x-2 gap-y-1">
-          {/* tabIndex -1 is rendered, not set later: route changes and the
-              skip link focus the h1, and an attribute added by script
-              before hydration is a mismatch. */}
-          <h1
-            tabIndex={-1}
-            // A mono title is an identifier (a slug, a key): never translated.
-            translate={mono ? "no" : undefined}
-            className={cn(
-              // Every title line is a 32px line box, the actions' height, so a
-              // wrapped (mono) title's first line shares the actions' centre.
-              "max-w-full min-w-0 leading-8 font-semibold text-balance [overflow-wrap:anywhere] outline-none",
-              mono
-                ? "font-mono text-xl tracking-normal"
-                : "font-heading text-2xl tracking-tight"
-            )}
-          >
-            {typeof title === "string" ? withBreaks(title) : title}
-          </h1>
-          {meta ? (
-            <div className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 self-start">
-              {meta}
-            </div>
-          ) : null}
-        </div>
-        {liveLine ? (
-          <div
-            data-slot="page-status"
-            className="col-span-full row-start-2 flex min-h-7 items-center text-sm"
-          >
-            {liveLine}
+      {/* Title and badges left, actions right on the title's 32px line while
+          both fit, else under it. */}
+      {actionButtons ? (
+        <TitleRow
+          name={typeof title === "string" ? title : undefined}
+          className={cn(
+            TITLE_ROW,
+            // 20px of the gap to spare for a longer word (Paused, Resume),
+            // before a badge would wrap.
+            meta && "gap-x-6 data-[actions=beside]:gap-x-1"
+          )}
+        >
+          {titleCell}
+          <div data-slot="page-actions" className={TITLE_ACTIONS}>
+            {actionButtons}
           </div>
-        ) : null}
-        {description ? (
-          <p className="col-span-full max-w-3xl text-sm text-pretty text-muted-foreground">
-            {description}
-          </p>
-        ) : null}
-        {actions ? (
-          <div
-            data-slot="page-actions"
-            className={cn(
-              "col-start-2 row-start-1 flex min-h-8 max-w-full flex-wrap items-center justify-end gap-2 self-start",
-              "@max-[56rem]/page:has-[>*:nth-child(2)]:col-span-full @max-[56rem]/page:has-[>*:nth-child(2)]:col-start-1 @max-[56rem]/page:has-[>*:nth-child(2)]:row-start-auto @max-[56rem]/page:has-[>*:nth-child(2)]:mt-2 @max-[56rem]/page:has-[>*:nth-child(2)]:justify-start",
-              "@max-[56rem]/page:has-[>:only-child:not(button,a,[role=button])>*:nth-child(2)]:col-span-full @max-[56rem]/page:has-[>:only-child:not(button,a,[role=button])>*:nth-child(2)]:col-start-1 @max-[56rem]/page:has-[>:only-child:not(button,a,[role=button])>*:nth-child(2)]:row-start-auto @max-[56rem]/page:has-[>:only-child:not(button,a,[role=button])>*:nth-child(2)]:mt-2 @max-[56rem]/page:has-[>:only-child:not(button,a,[role=button])>*:nth-child(2)]:justify-start",
-              hasMeta &&
-                "@max-[28rem]/page:col-span-full @max-[28rem]/page:col-start-1 @max-[28rem]/page:row-start-auto @max-[28rem]/page:mt-2 @max-[28rem]/page:justify-start"
-            )}
-          >
-            {actions}
-          </div>
-        ) : null}
-      </div>
+        </TitleRow>
+      ) : (
+        titleCell
+      )}
     </header>
+  )
+}
+
+function isActionList(
+  actions: React.ReactNode | readonly PageAction[]
+): actions is readonly PageAction[] {
+  return (
+    Array.isArray(actions) &&
+    actions.every(
+      (action) =>
+        typeof action === "object" &&
+        action !== null &&
+        "label" in action &&
+        !isValidElement(action)
+    )
   )
 }
 
@@ -160,8 +236,33 @@ function StaticBack({ back }: { back: { href: string; label: string } }) {
   )
 }
 
-/** Identifiers have no spaces: let them wrap after `_ . - &` first (never inside a "14:00"). */
-function withBreaks(text: string) {
+/** The room (rem) a title needs for two lines of about the same length, its longest word whole. */
+function twoLines(title: string, mono: boolean) {
+  const look = { size: mono ? 20 : 24, medium: true, mono }
+  const word = Math.max(
+    ...title.split(" ").map((part) => textWidth(part, look))
+  )
+  return Math.ceil(Math.max(word, textWidth(title, look) * 0.6)) / 16
+}
+
+/**
+ * A name wraps between its words: one like "Tier-1" stays whole (it breaks
+ * inside only when wider than the line). An identifier has no spaces, so it
+ * wraps after `_ . - &` first (never inside a "14:00").
+ */
+function withBreaks(text: string): React.ReactNode {
+  if (text.includes(" ")) {
+    // Every second part is a word with more than letters and digits in it.
+    return text.split(/([^ ]*[^\p{L}\p{N} ][^ ]*)/u).map((part, i) =>
+      i % 2 ? (
+        <span key={i} className="inline-block max-w-full">
+          {withBreaks(part)}
+        </span>
+      ) : (
+        part
+      )
+    )
+  }
   const parts = text.split(/(?<=[_.\-&])/)
   return parts.map((part, i) => (
     <Fragment key={i}>
@@ -171,14 +272,18 @@ function withBreaks(text: string) {
   ))
 }
 
-/** A titled block inside a page, for content that doesn't need a Card. */
+/**
+ * A titled block inside a page, for content that doesn't need a Card. It stands
+ * 8px above its block, the gap between filters and their table. Its actions
+ * share the block's edge; bare text (heading, description, note) is 4px in,
+ * where the block's rounded corner has straightened.
+ */
 export function Section({
   id,
   title,
   description,
   note,
   actions,
-  inset,
   children,
   className,
 }: {
@@ -189,11 +294,7 @@ export function Section({
   /** Quiet metadata on the title row (count, cadence, range). */
   note?: React.ReactNode
   actions?: React.ReactNode
-  /**
-   * Align the section title to the `x = 16px` framed surface axis (`pl-4`).
-   * Omit to auto-detect framed surface children (`Card`, tables, `Facts`,
-   * `.surface`, etc.) while keeping unframed `<p>` / `<Tabs>` flush (`pl-0`).
-   */
+  /** @deprecated Has no effect: a heading is never moved in. */
   inset?: boolean
   children: React.ReactNode
   className?: string
@@ -203,27 +304,21 @@ export function Section({
     <section
       id={id}
       data-slot="section"
-      data-inset={inset === undefined ? "auto" : String(inset)}
       aria-labelledby={titleId}
       className={cn(
-        "group/section grid grid-cols-[minmax(0,1fr)] content-start gap-3",
+        "group/section grid grid-cols-[minmax(0,1fr)] content-start gap-2",
         className
       )}
     >
-      {/* Title left, actions right; the title claims 12rem so descriptions
-          never push actions down, while wide actions drop onto their own line
-          instead of overflowing the page. Left inset aligns Section headings
-          onto the framed content text axis when framing a surface (or inset={true})
-          and stays flush over unframed prose/tabs; plain-text note aligns on
-          the interior right axis while bordered actions stay flush (pr-0). */}
+      {/* Title left, actions right. With a description the title claims only
+          12rem, so the text never pushes actions down; without one it takes
+          its own width, so a short note stays beside it. Wide actions drop
+          onto their own line instead of overflowing the page. */}
       <div
         data-slot="section-header"
         data-badge-size="regular"
-        data-has-note={note ? "" : undefined}
-        data-has-actions={actions ? "" : undefined}
         className={cn(
           "flex flex-wrap justify-between gap-x-4 gap-y-2",
-          inset === true ? (note && !actions ? "px-4" : "pl-4") : "pl-0",
           actions
             ? description
               ? "items-start"
@@ -231,7 +326,12 @@ export function Section({
             : "items-baseline"
         )}
       >
-        <div className="grid min-w-0 flex-[1_1_12rem] gap-0.5">
+        <div
+          className={cn(
+            "grid min-w-0 gap-0.5 px-1",
+            description ? "flex-[1_1_12rem]" : "flex-auto"
+          )}
+        >
           <h2
             id={titleId}
             className="font-heading text-base leading-6 font-semibold tracking-tight text-balance [overflow-wrap:anywhere]"
@@ -251,7 +351,7 @@ export function Section({
               description && "-my-1"
             )}
           >
-            <span className="text-xs leading-4 text-muted-foreground tabular-nums">
+            <span className="px-1 text-xs leading-4 text-muted-foreground tabular-nums">
               {note}
             </span>
             <div className="flex min-h-8 max-w-full min-w-0 flex-wrap items-center gap-2">
@@ -259,7 +359,7 @@ export function Section({
             </div>
           </div>
         ) : note ? (
-          <span className="text-xs leading-4 text-muted-foreground tabular-nums sm:shrink-0">
+          <span className="px-1 text-xs leading-4 text-muted-foreground tabular-nums sm:shrink-0">
             {note}
           </span>
         ) : actions ? (

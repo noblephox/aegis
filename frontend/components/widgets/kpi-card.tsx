@@ -5,6 +5,7 @@ import {
   FIGURE,
   FIGURE_BASE,
   FIGURE_TONE,
+  toneWord,
   type FigureTone,
 } from "@/components/kit/stat"
 import { Delta } from "@/components/widgets/delta"
@@ -25,7 +26,8 @@ export type KpiDelta = {
 /**
  * One headline figure as a quiet, read-only card: the label, the figure with
  * its trend as a grey line beside it, and one 12px line with the change and a
- * second fact. A card with a trend is no taller than one without.
+ * second fact. One layout on every page and at every width, so the labels and
+ * figures of a row are level. A set of figures that should be low is a `KpiStrip`.
  * Use two to four in a `KpiCardGrid` at the top of a dashboard.
  */
 export function KpiCard({
@@ -55,14 +57,17 @@ export function KpiCard({
   const toneClass = FIGURE_TONE[tone]
   const hasTrend = Boolean(trend && trend.length >= 2)
   const hasSub = Boolean(delta || caption)
+  // pb-0.5 -mb-0.5: room for the tail of a comma or a g, which leading-7 cuts
+  // off. The row with a trend clips too, so it has the same.
   const figureClass = cn(
-    "text-[1.75rem] leading-none font-semibold tracking-[-0.03em]",
+    "-mb-0.5 pb-0.5 text-(length:--kpi-figure) leading-7 font-semibold tracking-(--kpi-figure-ls)",
     toneClass
   )
   const figureNode =
     typeof value === "number" ? (
       <div className={cn(FIGURE, figureClass, "min-w-0 truncate")}>
         <BigNumber value={value} />
+        {toneWord(tone)}
       </div>
     ) : typeof value === "string" ? (
       <CutText
@@ -75,6 +80,7 @@ export function KpiCard({
         )}
       >
         {value}
+        {toneWord(tone)}
       </CutText>
     ) : (
       <div
@@ -85,6 +91,7 @@ export function KpiCard({
         )}
       >
         {value}
+        {toneWord(tone)}
       </div>
     )
 
@@ -93,60 +100,35 @@ export function KpiCard({
       data-widget="kpi-card"
       className={cn("@container/kpi min-w-0", className)}
     >
-      {hasTrend ? (
-        <CardContent className="grid min-w-0 grid-cols-1 gap-2">
-          <CutText
-            as="div"
-            text={label}
-            className="min-w-0 text-[0.6875rem] leading-4 font-medium tracking-[0.055em] text-muted-foreground uppercase"
-          >
-            {label}
-          </CutText>
-          <div className="flex min-h-7 min-w-0 items-center justify-between gap-x-2 @[12.5rem]/kpi:gap-x-3">
+      <CardContent className="grid min-w-0 grid-cols-1 gap-2 @max-[11rem]/kpi:[--kpi-figure:1.5rem]">
+        <CutText as="div" text={label} className="min-w-0 kicker">
+          {label}
+        </CutText>
+        {hasTrend ? (
+          // A trend without room wraps under the figure, where it is clipped;
+          // gap-y keeps it out of the room for the tails.
+          <div className="-mb-0.5 flex h-7.5 min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 overflow-y-clip pb-0.5 @[12.5rem]/kpi:gap-x-3">
             {figureNode}
             <Sparkline
               data={trend!}
               height={24}
-              className="w-auto max-w-28 min-w-0 flex-1"
+              className="w-auto max-w-28 min-w-6 flex-1"
             />
           </div>
-          {hasSub ? (
-            <p className="text-xs leading-[1.125rem] text-pretty text-muted-foreground tabular-nums">
-              {delta ? <Delta {...delta} look="text" /> : null}
-              {delta && caption ? " " : null}
-              {caption}
-            </p>
-          ) : null}
-        </CardContent>
-      ) : (
-        <CardContent className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3.5 gap-y-[0.1875rem]">
-          <div
-            className={cn(
-              "col-start-1 row-start-1 flex items-center self-stretch border-r border-(--v8-divider,var(--border)) pr-3.5",
-              hasSub && "row-span-2"
-            )}
+        ) : (
+          <div className="grid min-h-7 min-w-0 items-center">{figureNode}</div>
+        )}
+        {hasSub ? (
+          <p
+            data-slot="kpi-note"
+            className="min-w-0 text-xs leading-(--card-note-lh) text-pretty text-muted-foreground tabular-nums"
           >
-            {figureNode}
-          </div>
-          <CutText
-            as="div"
-            text={label}
-            className={cn(
-              "col-start-2 row-start-1 min-w-0 text-[0.6875rem] leading-4 font-medium tracking-[0.055em] text-muted-foreground uppercase",
-              hasSub ? "self-end" : "self-center"
-            )}
-          >
-            {label}
-          </CutText>
-          {hasSub ? (
-            <p className="col-start-2 row-start-2 min-w-0 self-start text-xs leading-[1.125rem] text-pretty text-muted-foreground tabular-nums">
-              {delta ? <Delta {...delta} look="text" /> : null}
-              {delta && caption ? " " : null}
-              {caption}
-            </p>
-          ) : null}
-        </CardContent>
-      )}
+            {delta ? <Delta {...delta} look="text" /> : null}
+            {delta && caption ? " " : null}
+            {caption}
+          </p>
+        ) : null}
+      </CardContent>
     </Card>
   )
 }

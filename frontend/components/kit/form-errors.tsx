@@ -4,8 +4,18 @@ import * as React from "react"
 import { useEffect, useRef, useState } from "react"
 import { CircleAlertIcon } from "lucide-react"
 
-import { focusField, focusFormBarStatus } from "@/components/kit/form-bar"
-import { describeError, fieldErrors } from "@/lib/api"
+import {
+  focusField,
+  focusFormBarErrors,
+  focusFormBarStatus,
+} from "@/components/kit/form-bar"
+import { SignInAgain } from "@/components/kit/sign-in-again"
+import {
+  describeError,
+  fieldErrors,
+  isSessionEnded,
+  SESSION_ENDED_SAVE,
+} from "@/lib/api"
 import { cn } from "@/lib/utils"
 
 /**
@@ -30,17 +40,15 @@ export function DialogError({
   const content =
     children ??
     message ??
-    (list && list.length === 1
-      ? list[0]
-      : list && list.length > 1
-        ? (
-            <ul className="ml-4 flex list-disc flex-col gap-1">
-              {list.map((item, index) => (
-                <li key={index}>{item}</li>
-              ))}
-            </ul>
-          )
-        : null)
+    (list && list.length === 1 ? (
+      list[0]
+    ) : list && list.length > 1 ? (
+      <ul className="ml-4 flex list-disc flex-col gap-1">
+        {list.map((item, index) => (
+          <li key={index}>{item}</li>
+        ))}
+      </ul>
+    ) : null)
   if (!content) return null
   return (
     <div
@@ -48,13 +56,19 @@ export function DialogError({
       data-slot="dialog-error"
       tabIndex={-1}
       className={cn(
-        "flex animate-in items-start gap-2 rounded-lg border border-danger-edge bg-danger-bg px-3 py-2 text-sm leading-5 text-danger-fg outline-none duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] fade-in-0 focus-visible:ring-3 focus-visible:ring-halo motion-reduce:animate-none",
+        "flex animate-in items-center gap-3 rounded-lg border border-danger-edge bg-danger-bg px-3 py-2 text-sm leading-5 text-danger-fg duration-150 ease-out fade-in-0 outline-none focus-visible:ring-3 focus-visible:ring-halo motion-reduce:animate-none",
         className
       )}
       {...props}
     >
-      <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-      <div className="min-w-0 flex-1 break-words">{content}</div>
+      <div className="flex min-w-0 flex-1 items-start gap-2">
+        <CircleAlertIcon
+          aria-hidden="true"
+          className="mt-0.5 size-4 shrink-0"
+        />
+        <div className="min-w-0 flex-1 break-words">{content}</div>
+      </div>
+      <SignInAgain reasons={[message, ...(list ?? [])]} />
     </div>
   )
 }
@@ -62,7 +76,7 @@ export function DialogError({
 /**
  * Goes to the form's first invalid field (`<Field data-invalid>`). With none,
  * focuses a dialog-level error banner (`[data-slot="dialog-error"]`) when
- * present, otherwise the save bar's status line.
+ * present, then the save bar's own red reason, otherwise its status line.
  */
 export function focusFirstError(form: HTMLElement | null) {
   const field = form?.querySelector<HTMLElement>(
@@ -80,7 +94,7 @@ export function focusFirstError(form: HTMLElement | null) {
     dialogError.focus({ preventScroll: true })
     return
   }
-  focusFormBarStatus(form)
+  if (!focusFormBarErrors(form)) focusFormBarStatus(form)
 }
 
 /**
@@ -156,6 +170,7 @@ export function useFormErrors<K extends string>(names: readonly K[]) {
     otherErrors,
     refuse,
     fail: (error: unknown) => {
+      if (isSessionEnded(error)) return refuse({}, [SESSION_ENDED_SAVE])
       const { fields, other } = fieldErrors(error, names)
       const known = Object.keys(fields).length > 0 || other.length > 0
       refuse(fields, known ? other : [describeError(error)])

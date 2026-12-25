@@ -8,7 +8,11 @@
  *   //  at 14:00, low 310 at 03:00."
  */
 
+import { plural } from "@/lib/format"
+
 type Row = Readonly<Record<string, unknown>>
+
+const pointsOf = (n: number) => plural(n, "point")
 
 /** One series' figures: latest, high and low (with where they fall). */
 export function seriesCaption(
@@ -21,7 +25,7 @@ export function seriesCaption(
   if (rows.length === 0) return "No data."
   const first = xLabel(rows[0][xKey])
   const last = xLabel(rows[rows.length - 1][xKey])
-  const points = rows.length === 1 ? "1 point" : `${rows.length} points`
+  const points = pointsOf(rows.length)
   const span =
     rows.length === 1
       ? `At ${first}, ${points}.`
@@ -82,6 +86,6 @@ export function trendCaption(
   const hi = Math.max(...finite)
   const first = finite[0]
   const last = finite[finite.length - 1]
-  const points = finite.length === 1 ? "1 point" : `${finite.length} points`
+  const points = pointsOf(finite.length)
   return `Trend over ${points}: from ${print(first)} to ${print(last)}, low ${print(lo)}, high ${print(hi)}.`
 }

@@ -18,7 +18,7 @@ export function authMethodHeader(): string {
 }
 
 /**
- * What the panel checks before it trusts a request (DESIGN.md §15).
+ * What the panel checks before it trusts a request (docs/AUTH.md §4).
  *
  * 1. **It came through the access proxy.** The proxy sends
  *    `X-Proxy-Secret: <PROXY_SECRET>` with every request, and the panel

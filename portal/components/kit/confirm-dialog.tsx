@@ -1,6 +1,6 @@
 "use client"
 
-import { useId, useRef, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
 
@@ -20,11 +20,10 @@ import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { tableHome } from "@/components/kit/bulk-bar"
 import { CopyButton } from "@/components/kit/copy-button"
-import { DialogError } from "@/components/kit/form-errors"
-import { ApiError } from "@/lib/api"
+import { DialogError, focusFirstError } from "@/components/kit/form-errors"
+import { ApiError, errorReason } from "@/lib/api"
 import { MIN_ACTION_MS, withMinDuration } from "@/lib/min-duration"
 import { cn } from "@/lib/utils"
-import { visibleText } from "@/lib/visible-text"
 
 /**
  * Confirmation for destructive or hard-to-undo actions.
@@ -38,9 +37,9 @@ import { visibleText } from "@/lib/visible-text"
  *   the operator can retry or cancel. Toast the success in `onConfirm`. A
  *   write that got no answer (ApiError.outcomeUnknown) can't be retried from
  *   the same dialog: it may have been done, so the operator closes and looks.
- * - On close focus returns to the element that opened it; when that is gone
- *   (a BulkBar that unmounted on success), to `returnFocus()` (the table:
- *   `tableHome`), never to <body>.
+ * - On close focus returns to the element that opened it (for a menu's item,
+ *   the menu's button); when that is gone (a BulkBar that unmounted on
+ *   success), to `returnFocus()` (the table: `tableHome`), never to <body>.
  */
 export function ConfirmDialog({
   open,
@@ -122,13 +121,18 @@ export function ConfirmDialog({
     blocked && (refused || typed.trim().length >= phrase.trim().length)
 
   // The opener, read before the dialog takes focus (its focus move waits
-  // a frame): Base UI returns focus there, unless it is gone.
+  // a frame): Base UI returns focus there, unless it is gone. A menu's item is
+  // gone by then: its menu's button stands for it.
   const opener = useRef<HTMLElement | null>(null)
   const openerHome = useRef<HTMLElement | null>(null)
   useIsomorphicLayoutEffect(() => {
     if (!open) return
     const active = document.activeElement
-    opener.current = active instanceof HTMLElement ? active : null
+    const menuButton = active
+      ?.closest("[role=menu]")
+      ?.getAttribute("aria-labelledby")
+    const from = menuButton ? document.getElementById(menuButton) : active
+    opener.current = from instanceof HTMLElement ? from : null
     openerHome.current = opener.current ? tableHome(opener.current) : null
   }, [open])
   const finalFocus = () => {
@@ -155,10 +159,21 @@ export function ConfirmDialog({
     const fallback = returnFocus?.() ?? home ?? barSelect
     if (!fallback) return true
     // Focused here, not returned: Base UI would move to its first tabbable
-    // child (a header checkbox) instead of the element itself.
-    setTimeout(() => fallback.focus({ preventScroll: true }), 0)
+    // child (a header checkbox) instead of the element itself. Only if nothing
+    // has it by then: a dialog closing under this one hands it to its opener.
+    setTimeout(() => {
+      const active = document.activeElement
+      if (active && active !== document.body) return
+      fallback.focus({ preventScroll: true })
+    }, 0)
     return false
   }
+
+  // After the render that shows the reason: in a low window it is below the fold.
+  const formRef = useRef<HTMLFormElement>(null)
+  useEffect(() => {
+    if (error) focusFirstError(formRef.current)
+  }, [error])
 
   async function confirm(event?: React.FormEvent) {
     event?.preventDefault()
@@ -181,11 +196,7 @@ export function ConfirmDialog({
     } catch (caught) {
       // A write that got no answer may have been done: no blind retry from here
       if (caught instanceof ApiError && caught.outcomeUnknown) setStuck(true)
-      setError(
-        caught instanceof Error && caught.message
-          ? visibleText(caught.message)
-          : "That didn’t work. Try again."
-      )
+      setError(errorReason(caught, "Could not do that. Try again."))
       setBusy(false)
     }
   }
@@ -213,7 +224,7 @@ export function ConfirmDialog({
         className={className}
       >
         {/* A form, so Enter in the type-to-confirm box confirms. */}
-        <form onSubmit={confirm} className="contents">
+        <form ref={formRef} onSubmit={confirm} className="contents">
           {/* Left-aligned at every width (the list under it is). Title stays
               pinned while AlertDialogBody owns the single scroll region, so a
               long list of changes never pushes Cancel / the action off screen. */}
@@ -268,7 +279,7 @@ export function ConfirmDialog({
                 {/* Polite: updates while typing; omitted at rest to avoid blank void above footer. */}
                 {mismatch ? (
                   <FieldError id={`${inputId}-why`} role="status">
-                    Doesn&apos;t match yet (case and outer spaces ignored).
+                    Doesn&apos;t match yet (case and outer spaces ignored)
                   </FieldError>
                 ) : null}
               </Field>
@@ -292,7 +303,7 @@ export function ConfirmDialog({
               <span className="relative inline-flex items-center justify-center">
                 <span
                   className={cn(
-                    "transition-opacity duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
+                    "transition-opacity duration-150 ease-out",
                     busy ? "opacity-0" : "opacity-100"
                   )}
                 >
@@ -301,7 +312,7 @@ export function ConfirmDialog({
                 <span
                   aria-hidden="true"
                   className={cn(
-                    "pointer-events-none absolute inset-0 inline-flex items-center justify-center transition-opacity duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
+                    "pointer-events-none absolute inset-0 inline-flex items-center justify-center transition-opacity duration-150 ease-out",
                     busy ? "opacity-100" : "opacity-0"
                   )}
                 >

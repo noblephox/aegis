@@ -1,5 +1,6 @@
 import { Children } from "react"
 
+import { CutText } from "@/components/kit/cut-text"
 import type { BadgeSize } from "@/components/kit/status-badge"
 import { isNumericValue } from "@/lib/format"
 import { cn } from "@/lib/utils"
@@ -10,15 +11,15 @@ export const TAG_CLASS =
 
 /**
  * The one small tag (docs/DESIGN_GUIDELINES.md §4). Compact in rows
- * (`h-5`, 12px: the compact pill's height and text), regular off rows (`h-6`, 13px:
+ * (21px high, 12px text: the compact pill's height and text), regular off rows (`h-6`, 13px:
  * the regular pill's height; page headers, dialog titles, save bars,
  * definition lists): the place picks the size, `size` overrides it. Never a link,
  * never a status colour. It keeps its width beside other content, and truncates
  * only when its own parent is narrower than it.
  *
  * - `fill` (default): a descriptive word (a type, a plan, an environment,
- *   a kind). A bordered rounded pill (`border-border bg-pill`, resting white
- *   in Light and surface-relative in Dark).
+ *   a kind). A bordered rounded pill (`border-border bg-pill`), white in Light, and
+ *   see-through in Dark, so it lifts off a lit row as off a resting one.
  * - `dashed`: "not the normal case" (off, expired, removed, not judged): plain
  *   grey text, no fill and no outline.
  */
@@ -53,11 +54,11 @@ export function Tag({
         className
       )}
     >
-      {/* Text truncates when the tag is given less room than it needs
-          (OverflowList's squeezed first item); icons keep their size. */}
+      {/* Text truncates when the tag is given less room than it needs;
+          icons keep their size. */}
       {Children.map(children, (child) =>
         typeof child === "string" || typeof child === "number" ? (
-          <span className="min-w-0 truncate">{child}</span>
+          <CutText>{child}</CutText>
         ) : (
           child
         )

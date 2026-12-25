@@ -89,6 +89,8 @@ export function SidebarAutoCollapse({
         autoCollapsed.current = false
         if (!openRef.current) setOpenRef.current(true)
       }
+      // Our own fold is still on its way (StrictMode runs this twice): its frame removes the mark.
+      if (pendingAutoFold.current) return
       delete root.dataset.sidebarAutoFold
     }
     apply(true)

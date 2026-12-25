@@ -7,15 +7,17 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
+  useSyncExternalStore,
 } from "react"
 
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
+import { DURATION } from "@/lib/motion"
 import { cn } from "@/lib/utils"
 
 const MIN_SKELETON_DWELL_MS = 500
-const SKELETON_REVEAL_MS = 150
-const ROUTE_CROSSFADE_MS = 200
-const FAST_ENTER_MS = 120
+const ROUTE_CROSSFADE_MS = DURATION.fold
+const FAST_ENTER_MS = DURATION.quick
 
 type RouteLoadingContextValue = {
   /**
@@ -53,20 +55,51 @@ function sanitizeGhostTree(root: HTMLElement) {
       "[id], [role], [aria-busy], [aria-label], [data-slot='page-skeleton']"
     )
     .forEach(strip)
-  root.classList.remove("animate-skeleton-in")
-  root.style.removeProperty("--skeleton-delay")
+}
+
+const noSubscription = () => () => {}
+
+/**
+ * When the skeleton starts to show, on `performance.now()`'s clock. Its fade
+ * and its pulse both count from here, so whatever takes its place goes on where
+ * it was. The running animation knows best: the server's skeleton was there
+ * long before any script.
+ */
+function revealTime(el: HTMLElement, fallback: number): number {
+  const reveal = el
+    .getAnimations?.()
+    .find(
+      (animation) =>
+        (animation as CSSAnimation).animationName === "skeleton-reveal"
+    )
+  const delay = reveal?.effect?.getComputedTiming().delay
+  return typeof reveal?.startTime === "number" && typeof delay === "number"
+    ? reveal.startTime + delay
+    : fallback
+}
+
+/** Puts a skeleton's fade and pulse where they are when it shows from `revealAt`. */
+function continueFrom(el: HTMLElement, revealAt: number) {
+  el.style.setProperty(
+    "--skeleton-delay",
+    `${Math.round(revealAt - performance.now())}ms`
+  )
 }
 
 /**
  * Persistent route-loading coordinator inside `#main`:
  *
- * - Initial SSR & instant cached navigations: zero animation (`frameAnim === "none"`).
+ * One wait shows one set of placeholders, which appears once:
+ *
+ * - A page there at once (served whole, or cached): zero animation.
  * - Fast dynamic loads (< 150ms where `PageSkeleton` never painted): applies
- *   `.animate-page-enter` (120ms opacity fade) once on `[data-slot="page-body"]`.
+ *   `.animate-page-enter` (100ms opacity fade) once on `[data-slot="page-body"]`.
  * - Slow dynamic loads (>= 150ms where `PageSkeleton` revealed): mounts a
  *   sanitized static ghost clone in `[data-slot="page-ghost"]`, holds until
  *   500ms dwell elapses (150ms fade-in + 350ms steady visibility), then
- *   cross-fades cleanly over 200ms.
+ *   cross-fades cleanly over 200ms. The server's skeleton too, once this runs.
+ * - A skeleton that takes another's place (nested `loading.tsx`, a `Suspense`
+ *   in the page) goes on where that one was: no second delay, fade or pulse.
  *
  * `contained` (the panel column, PAGE_CONTAINER) marks the page as a stack of
  * blocks: on phones every block gap in it (`gap-6`) is 16px, the page's side
@@ -88,15 +121,17 @@ export function PageFrame({
     holdTimer: number | null
     exitTimer: number | null
     enterTimer: number | null
-    raf1: number | null
-    raf2: number | null
+    raf: number | null
   }>({
     holdTimer: null,
     exitTimer: null,
     enterTimer: null,
-    raf1: null,
-    raf2: null,
+    raf: null,
   })
+  /** The skeleton that left in this very commit: the next one takes over from it. */
+  const handOverRef = useRef<{ mountedAt: number; revealAt: number } | null>(
+    null
+  )
 
   const clearTransitions = useCallback(() => {
     const t = timersRef.current
@@ -112,13 +147,9 @@ export function PageFrame({
       window.clearTimeout(t.enterTimer)
       t.enterTimer = null
     }
-    if (t.raf1 !== null) {
-      window.cancelAnimationFrame(t.raf1)
-      t.raf1 = null
-    }
-    if (t.raf2 !== null) {
-      window.cancelAnimationFrame(t.raf2)
-      t.raf2 = null
+    if (t.raf !== null) {
+      window.cancelAnimationFrame(t.raf)
+      t.raf = null
     }
     ghostRef.current?.replaceChildren()
     if (frameRef.current) {
@@ -129,150 +160,119 @@ export function PageFrame({
 
   useEffect(() => clearTransitions, [clearTransitions])
 
+  /** A shown skeleton gave way to its page: hold its copy, then cross-fade. */
+  const holdGhost = useCallback((el: HTMLElement, revealAt: number) => {
+    const frame = frameRef.current
+    const ghost = ghostRef.current
+    if (!frame || !ghost || !frame.isConnected) return
+    const fadeOutMs = prefersReducedMotion() ? 0 : ROUTE_CROSSFADE_MS
+    const remaining = Math.max(
+      0,
+      MIN_SKELETON_DWELL_MS - (performance.now() - revealAt)
+    )
+    if (remaining === 0 && fadeOutMs === 0) return
+
+    const clone = el.cloneNode(true) as HTMLElement
+    sanitizeGhostTree(clone)
+    continueFrom(clone, revealAt)
+    ghost.replaceChildren(clone)
+    frame.dataset.routePhase = "holding"
+
+    const beginExit = () => {
+      timersRef.current.holdTimer = null
+      if (fadeOutMs <= 0) {
+        ghost.replaceChildren()
+        delete frame.dataset.routePhase
+        return
+      }
+      frame.dataset.routePhase = "exiting"
+      // +32ms paint cushion ensures opacity reaches 0.00 before DOM teardown.
+      timersRef.current.exitTimer = window.setTimeout(() => {
+        timersRef.current.exitTimer = null
+        ghost.replaceChildren()
+        delete frame.dataset.routePhase
+      }, fadeOutMs + 32)
+    }
+
+    if (remaining > 0) {
+      timersRef.current.holdTimer = window.setTimeout(beginExit, remaining)
+    } else {
+      // Ensure at least one painted frame in "holding" so page-body starts at 0
+      // before transitioning to 1 during "exiting".
+      timersRef.current.raf = window.requestAnimationFrame(() => {
+        timersRef.current.raf = null
+        beginExit()
+      })
+    }
+  }, [])
+
   const registerSkeleton = useCallback(
     (el: HTMLElement, delayMs: number) => {
       clearTransitions()
-      const mountedAt = performance.now()
-      let revealedAt: number | null = null
-      let disposed = false
-
-      const revealTimer = window.setTimeout(() => {
-        if (!disposed) revealedAt = performance.now()
-      }, delayMs)
+      const now = performance.now()
+      const before = handOverRef.current
+      handOverRef.current = null
+      const mountedAt = before?.mountedAt ?? now
+      let revealAt = now + delayMs
+      if (before) {
+        revealAt =
+          before.revealAt <= now
+            ? before.revealAt
+            : Math.max(now, Math.min(before.revealAt, mountedAt + delayMs))
+        continueFrom(el, revealAt)
+      }
 
       return () => {
-        disposed = true
-        window.clearTimeout(revealTimer)
-
-        const frame = frameRef.current
         const body = bodyRef.current
-        const ghost = ghostRef.current
-        if (!frame || !body || !ghost || !frame.isConnected) return
+        if (!body || !frameRef.current?.isConnected) return
+        revealAt = revealTime(el, revealAt)
+        const handOver = { mountedAt, revealAt }
+        handOverRef.current = handOver
+        queueMicrotask(() => {
+          if (handOverRef.current === handOver) handOverRef.current = null
+        })
 
-        const now = performance.now()
-        const elapsed = now - mountedAt
-        const wasRevealed = revealedAt !== null || elapsed >= delayMs
-        const reduced = prefersReducedMotion()
-
-        if (!wasRevealed) {
-          if (reduced) return
-          if (body.classList.contains("animate-page-enter")) {
-            body.classList.remove("animate-page-enter")
-            // Only force a synchronous reflow when restarting an already-active enter animation.
-            void body.offsetWidth
-          }
-          body.classList.add("animate-page-enter")
-          timersRef.current.enterTimer = window.setTimeout(() => {
-            timersRef.current.enterTimer = null
-            body.classList.remove("animate-page-enter")
-          }, FAST_ENTER_MS + 40)
+        if (performance.now() >= revealAt) {
+          holdGhost(el, revealAt)
           return
         }
-
-        // Slow load: ghost-hold & cross-fade applies cleanly across both contained
-        // panel pages and full-bleed docs layouts.
-        const effectiveRevealedAt = revealedAt ?? mountedAt + delayMs
-        const shownFor = Math.max(0, now - effectiveRevealedAt)
-        const remaining = Math.max(0, MIN_SKELETON_DWELL_MS - shownFor)
-        const fadeOutMs = reduced ? 0 : ROUTE_CROSSFADE_MS
-
-        if (remaining === 0 && fadeOutMs === 0) return
-
-        // Sample the live composited opacity and skeleton pulse phase BEFORE
-        // cloning so the ghost continues seamlessly with zero opacity dip or
-        // pulse brightness jump.
-        const computedOpacity = Number.parseFloat(
-          window.getComputedStyle(el).opacity
-        )
-        const livePulseAnim = el
-          .querySelector<HTMLElement>('[data-slot="skeleton"]')
-          ?.getAnimations?.()
-          .find((a) => a.playState === "running")
-        const livePulseMs =
-          livePulseAnim && typeof livePulseAnim.currentTime === "number"
-            ? livePulseAnim.currentTime
-            : null
-        const rawPulseDelay = livePulseAnim?.effect?.getComputedTiming?.().delay
-        const livePulseDelay =
-          typeof rawPulseDelay === "number" && Number.isFinite(rawPulseDelay)
-            ? rawPulseDelay
-            : 0
-
-        const clone = el.cloneNode(true) as HTMLElement
-        sanitizeGhostTree(clone)
-
-        if (!reduced) {
-          let pulseDelay: string | null = null
-          if (livePulseMs !== null) {
-            const activeMs = livePulseMs - livePulseDelay
-            pulseDelay =
-              activeMs < 0
-                ? `${Math.max(0, Math.round(-activeMs))}ms`
-                : `-${Math.round(activeMs % 2000)}ms`
-          } else if (shownFor < SKELETON_REVEAL_MS) {
-            pulseDelay = `${Math.max(0, Math.round(SKELETON_REVEAL_MS - shownFor))}ms`
-          }
-          if (pulseDelay !== null) {
-            clone
-              .querySelectorAll<HTMLElement>('[data-slot="skeleton"]')
-              .forEach((node) => {
-                node.style.animationDelay = pulseDelay
-              })
-          }
+        if (prefersReducedMotion()) return
+        if (body.classList.contains("animate-page-enter")) {
+          body.classList.remove("animate-page-enter")
+          // Only force a synchronous reflow when restarting an already-active enter animation.
+          void body.offsetWidth
         }
-
-        const startOpacity = reduced
-          ? 1
-          : Number.isFinite(computedOpacity) && computedOpacity > 0
-            ? Math.min(1, computedOpacity)
-            : Math.min(1, Math.max(0.05, shownFor / SKELETON_REVEAL_MS))
-        clone.style.opacity = String(startOpacity)
-
-        ghost.replaceChildren(clone)
-        frame.dataset.routePhase = "holding"
-
-        if (startOpacity < 0.99) {
-          const remainFadeIn = Math.max(
-            16,
-            Math.round(SKELETON_REVEAL_MS - shownFor)
-          )
-          timersRef.current.raf1 = window.requestAnimationFrame(() => {
-            timersRef.current.raf1 = null
-            clone.style.transition = `opacity ${remainFadeIn}ms cubic-bezier(0.22, 1, 0.36, 1)`
-            clone.style.opacity = "1"
-          })
-        }
-
-        const beginExit = () => {
-          timersRef.current.holdTimer = null
-          if (fadeOutMs <= 0) {
-            ghost.replaceChildren()
-            delete frame.dataset.routePhase
-            return
-          }
-          frame.dataset.routePhase = "exiting"
-          // +32ms paint cushion ensures opacity reaches 0.00 before DOM teardown.
-          timersRef.current.exitTimer = window.setTimeout(() => {
-            timersRef.current.exitTimer = null
-            ghost.replaceChildren()
-            delete frame.dataset.routePhase
-          }, fadeOutMs + 32)
-        }
-
-        if (remaining > 0) {
-          timersRef.current.holdTimer = window.setTimeout(beginExit, remaining)
-        } else {
-          // Ensure at least one painted frame in "holding" so page-body starts at 0
-          // before transitioning to 1 during "exiting".
-          timersRef.current.raf2 = window.requestAnimationFrame(() => {
-            timersRef.current.raf2 = null
-            beginExit()
-          })
-        }
+        body.classList.add("animate-page-enter")
+        timersRef.current.enterTimer = window.setTimeout(() => {
+          timersRef.current.enterTimer = null
+          body.classList.remove("animate-page-enter")
+        }, FAST_ENTER_MS + 40)
       }
     },
-    [clearTransitions]
+    [clearTransitions, holdGhost]
   )
+
+  // A page opened by its address: React never mounts the server's skeleton, it
+  // swaps it for the streamed page by itself. The same hold, seen from outside.
+  useIsomorphicLayoutEffect(() => {
+    const body = bodyRef.current
+    const el = body?.querySelector<HTMLElement>(
+      ":scope > [data-slot=page-skeleton][data-served]"
+    )
+    if (!body || !el) return
+    const revealAt = revealTime(el, performance.now())
+    const observer = new MutationObserver(() => {
+      if (el.parentElement === body) return
+      observer.disconnect()
+      if (
+        performance.now() >= revealAt &&
+        !body.querySelector(":scope > [data-slot=page-skeleton]")
+      )
+        holdGhost(el, revealAt)
+    })
+    observer.observe(body, { childList: true })
+    return () => observer.disconnect()
+  }, [holdGhost])
 
   const contextValue = useMemo<RouteLoadingContextValue>(
     () => ({ registerSkeleton }),
@@ -301,7 +301,7 @@ export function PageFrame({
           data-slot="page-ghost"
           aria-hidden="true"
           className={cn(
-            "pointer-events-none col-start-1 row-start-1 grid min-w-0 content-start empty:hidden *:min-w-0",
+            "pointer-events-none col-start-1 row-start-1 grid min-w-0 content-start *:min-w-0 empty:hidden",
             contained ? "gap-6" : "gap-[inherit]"
           )}
         />
@@ -325,6 +325,13 @@ export function PageSkeletonFrame({
 }) {
   const routeLoading = useRouteLoading()
   const ref = useRef<HTMLDivElement>(null)
+  // Sent with the page itself, not put up by a navigation (app/kit.css waits longer).
+  const fromServer = useSyncExternalStore(
+    noSubscription,
+    () => false,
+    () => true
+  )
+  const [served] = useState(fromServer && delay > 0)
 
   useIsomorphicLayoutEffect(() => {
     const el = ref.current
@@ -353,6 +360,7 @@ export function PageSkeletonFrame({
       ref={ref}
       data-slot="page-skeleton"
       data-variant={variant}
+      data-served={served || undefined}
       className={cn("grid gap-6 *:min-w-0", delay > 0 && "animate-skeleton-in")}
       style={
         delay > 0 && delay !== 150

@@ -1,4 +1,11 @@
-import { Children, Fragment, isValidElement, type ReactNode } from "react"
+import {
+  Children,
+  cloneElement,
+  Fragment,
+  isValidElement,
+  type ReactElement,
+  type ReactNode,
+} from "react"
 
 import { CutText, isMissing } from "@/components/kit/cut-text"
 import { EntityChip } from "@/components/kit/entity-chip"
@@ -117,6 +124,46 @@ export function contentWidth(
     return plus(contentWidth(items[0], look), items.length > 1 ? 72 : 0)
   }
   return null
+}
+
+/**
+ * How much of a cell has to show whole: an identifier (mono text, a mono name
+ * with its id), a chip, or a link to another entity. Text and labels hold
+ * nothing (0), nor does an OverflowList, which folds what does not fit. The
+ * table drops a less important column before it cuts this (table-columns.ts).
+ */
+export function keptWidth(
+  node: ReactNode,
+  look: TextLook = CELL_TEXT
+): number {
+  if (typeof node === "string" || typeof node === "number")
+    return look.mono ? textWidth(String(node), look) : 0
+  if (Array.isArray(node))
+    return node.some((child) => keptWidth(child, look) > 0)
+      ? (contentWidth(node, look) ?? 0)
+      : 0
+  if (!isValidElement(node)) return 0
+  const props = node.props as Props
+  const { type } = node
+  if (type === EntityChip || (type as { entityDefs?: EntityDefs }).entityDefs)
+    return contentWidth(node, look) ?? 0
+  if (type === NameLine) {
+    if (!props.mono) return keptWidth(props.children, look)
+    const name = cloneElement(node as ReactElement<Props>, { trailing: null })
+    return contentWidth(name, look) ?? 0
+  }
+  if (type !== Fragment && type !== CutText && typeof type !== "string") return 0
+  const holds =
+    keptWidth(props.children, withClasses(look, props.className)) > 0
+  return holds ? (contentWidth(node, look) ?? 0) : 0
+}
+
+/** A label over a figure (the `kicker` utility: 11px capitals, 0.055em apart). */
+export function kickerWidth(label: string): number {
+  return (
+    textWidth(label.toUpperCase(), { size: 11, medium: true }) +
+    label.length * 0.605
+  )
 }
 
 type Props = { children?: ReactNode; className?: string } & Record<

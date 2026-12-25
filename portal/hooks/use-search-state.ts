@@ -118,7 +118,7 @@ export function useSearchState<K extends string>(
      * Allowed sortable field names for the `sort` key (unsigned, e.g.
      * `["at", "actor", "target"]`). Unrecognized tokens fall back to
      * `defaults.sort` immediately on render and are normalized in place via
-     * `history.replaceState` (`"none"` is preserved).
+     * `history.replaceState`; so is `none`, which older links hold.
      */
     sortFields?: readonly string[]
   }

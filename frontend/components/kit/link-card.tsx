@@ -1,5 +1,12 @@
 "use client"
 
+import { isValidElement } from "react"
+
+import {
+  contentWidth,
+  kickerWidth,
+  measuringAt,
+} from "@/components/kit/cell-width"
 import { CutText, cutTextTitles } from "@/components/kit/cut-text"
 import {
   DEFINITION,
@@ -7,22 +14,47 @@ import {
   DEFINITION_VALUE,
 } from "@/components/kit/definition"
 import { RowLink } from "@/components/kit/row-link"
-import type { FigureTone } from "@/components/kit/stat"
+import {
+  FIGURE_TONE,
+  toneWord,
+  type FigureTone,
+} from "@/components/kit/stat"
 import { isNumericValue } from "@/lib/format"
 import { safeHref } from "@/lib/safe-href"
 import { cn } from "@/lib/utils"
 
-const FACT_TONE: Record<FigureTone, string> = {
-  default: "",
-  ok: "text-ok-label",
-  warn: "text-warn-label",
-  info: "text-info-label",
-  danger: "text-danger-label",
-  muted: "text-muted-foreground",
+/** Rows looked at for the width of a fact, as many as a table's columns take. */
+const MEASURED = 200
+
+/**
+ * How wide each fact is at its widest over a list's cards, as the custom
+ * properties the cards read. Worked out from the elements, like a table's
+ * columns (cell-width.ts), so the first paint has them.
+ */
+export function factWidths(
+  cards: readonly React.ReactNode[],
+  now: string | null
+): React.CSSProperties {
+  const widest: number[] = []
+  measuringAt(now, () => {
+    for (const card of cards.slice(0, MEASURED)) {
+      if (!isValidElement<{ facts?: readonly LinkCardFact[] }>(card)) continue
+      card.props.facts?.forEach((fact, index) => {
+        widest[index] = Math.max(
+          widest[index] ?? 0,
+          kickerWidth(fact.label),
+          contentWidth(fact.value, { size: 14, medium: true }) ?? 0
+        )
+      })
+    }
+  })
+  return Object.fromEntries(
+    widest.map((width, index) => [`--fact-${index}`, `${Math.ceil(width)}px`])
+  )
 }
 
 export type LinkCardFact = {
-  /** One or two words: "Health", "Open incidents". */
+  /** One or two words: "Health", "Incidents". */
   label: string
   value: React.ReactNode
   /** Semantic color tone so colored strings keep primitive CutText + tabular-nums. */
@@ -87,70 +119,78 @@ export function LinkCard({
     >
       <div className={cn("flex min-w-0 flex-1 flex-col", safe && "row-host")}>
         {safe ? <RowLink href={safe} label={label} /> : null}
-        <div className="grid grid-cols-[minmax(0,1fr)] gap-1 px-(--strip-px) py-(--strip-py)">
-        <div className="flex min-w-0 items-center justify-between gap-2">
-          <CutText className="min-w-0 font-heading leading-5 font-medium">
-            {title}
-          </CutText>
-          {badge ? <span className="flex shrink-0">{badge}</span> : null}
+        {/* The badge in the corner has the room over it that it has beside it, as in a Card. */}
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-1 px-(--strip-px) pt-[calc(var(--strip-px)-1px)] pb-(--strip-py)">
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            <CutText className="min-w-0 font-heading leading-5 font-medium">
+              {title}
+            </CutText>
+            {badge ? <span className="flex shrink-0">{badge}</span> : null}
+          </div>
+          {tags || note ? (
+            <div className="flex min-h-5 min-w-0 items-center gap-2 text-xs text-muted-foreground">
+              {tags}
+              {note ? <CutText className="min-w-0">{note}</CutText> : null}
+            </div>
+          ) : null}
         </div>
-        {tags || note ? (
-          <div className="flex min-h-5 min-w-0 items-center gap-2 text-xs text-muted-foreground">
-            {tags}
-            {note ? <CutText className="min-w-0">{note}</CutText> : null}
+        {facts.length || children ? (
+          // At the bottom, so the hairlines of a row of cards line up.
+          <div className="mt-auto grid grid-cols-[minmax(0,1fr)] gap-3 border-t border-(--inner-line) px-(--strip-px) py-(--strip-py)">
+            {facts.length ? (
+              // 2-col wrap only on very narrow cards (<18rem); 3-4 facts sit on one
+              // content-sized row (`justify-between`), and one that does not fit goes
+              // to a second line instead of cutting them all; 5+ facts wrap cleanly.
+              <dl
+                className={cn(
+                  "grid grid-cols-2 gap-x-3 gap-y-2",
+                  facts.length >= 5
+                    ? "@[24rem]/card:grid-cols-3"
+                    : facts.length >= 3
+                      ? "@[18rem]/card:flex @[18rem]/card:flex-wrap @[18rem]/card:items-start @[18rem]/card:justify-between"
+                      : "@[18rem]/card:auto-cols-fr @[18rem]/card:grid-flow-col @[18rem]/card:grid-cols-none"
+                )}
+              >
+                {facts.map((fact, index) => (
+                  <div
+                    key={fact.label}
+                    className={DEFINITION}
+                    // In a CardList the same fact is as wide in every card, so
+                    // the facts stand in columns down the page.
+                    style={{ minWidth: `var(--fact-${index}, 0px)` }}
+                  >
+                    <CutText
+                      as="dt"
+                      text={fact.label}
+                      className={cn(DEFINITION_LABEL, "min-w-0")}
+                    >
+                      {fact.label}
+                    </CutText>
+                    <CutText
+                      as="dd"
+                      text={
+                        typeof fact.value === "string" ||
+                        typeof fact.value === "number"
+                          ? String(fact.value)
+                          : undefined
+                      }
+                      className={cn(
+                        DEFINITION_VALUE,
+                        "font-medium",
+                        isNumericValue(fact.value) && "tabular-nums",
+                        fact.tone && FIGURE_TONE[fact.tone]
+                      )}
+                    >
+                      {fact.value}
+                      {fact.tone ? toneWord(fact.tone) : null}
+                    </CutText>
+                  </div>
+                ))}
+              </dl>
+            ) : null}
+            {children}
           </div>
         ) : null}
-      </div>
-      {facts.length || children ? (
-        // At the bottom, so the hairlines of a row of cards line up.
-        <div className="mt-auto grid grid-cols-[minmax(0,1fr)] gap-3 border-t px-(--strip-px) py-(--strip-py)">
-          {facts.length ? (
-            // 2-col wrap only on very narrow cards (<18rem); 3-4 facts sit on one
-            // content-sized row (`justify-between`) so longer labels like "Open
-            // incidents" never truncate inside a 3-col CardGrid; 5+ facts wrap cleanly.
-            <dl
-              className={cn(
-                "grid grid-cols-2 gap-x-3 gap-y-2",
-                facts.length >= 5
-                  ? "@[24rem]/card:grid-cols-3"
-                  : facts.length >= 3
-                    ? "@[18rem]/card:flex @[18rem]/card:items-start @[18rem]/card:justify-between"
-                    : "@[18rem]/card:auto-cols-fr @[18rem]/card:grid-flow-col @[18rem]/card:grid-cols-none"
-              )}
-            >
-              {facts.map((fact) => (
-                <div key={fact.label} className={DEFINITION}>
-                  <CutText
-                    as="dt"
-                    text={fact.label}
-                    className={cn(DEFINITION_LABEL, "min-w-0")}
-                  >
-                    {fact.label}
-                  </CutText>
-                  <CutText
-                    as="dd"
-                    text={
-                      typeof fact.value === "string" ||
-                      typeof fact.value === "number"
-                        ? String(fact.value)
-                        : undefined
-                    }
-                    className={cn(
-                      DEFINITION_VALUE,
-                      "font-medium",
-                      isNumericValue(fact.value) && "tabular-nums",
-                      fact.tone && FACT_TONE[fact.tone]
-                    )}
-                  >
-                    {fact.value}
-                  </CutText>
-                </div>
-              ))}
-            </dl>
-          ) : null}
-          {children}
-        </div>
-      ) : null}
       </div>
     </div>
   )

@@ -4,6 +4,8 @@ import { Fragment, useCallback, useEffect, useId, useRef, useState } from "react
 import { createPortal } from "react-dom"
 import { CircleAlertIcon } from "lucide-react"
 
+import { SignInAgain } from "@/components/kit/sign-in-again"
+import { closesItself } from "@/components/ui/popover"
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
 import { plural } from "@/lib/format"
 import { dismissShellOverlays, hasOpenModalOverlay } from "@/lib/shortcuts"
@@ -144,6 +146,7 @@ export function useFormPopoverLayout({
 
   useEffect(() => {
     if (!open) return
+    if (triggerRef.current) closesItself.add(triggerRef.current)
     const anchorEl = resolveAnchorEl()
     if (!anchorEl) return
     const initialRect = anchorEl.getBoundingClientRect()
@@ -256,7 +259,7 @@ export function useFormPopoverLayout({
       window.removeEventListener("resize", schedule)
       window.removeEventListener("ashy:sidebar-settled", schedule)
     }
-  }, [open, resolveAnchorEl])
+  }, [open, resolveAnchorEl, triggerRef])
 
   const autoCloseFinalFocus = useCallback(() => {
     const trigger = triggerRef.current
@@ -300,31 +303,57 @@ export function useFormPopoverLayout({
 }
 
 /**
- * Focus rule (docs/DESIGN_GUIDELINES.md §5): an action that removes or disables its own
- * trigger (Save, Discard, a 422 with nothing to point at) moves focus
- * somewhere defined. In an editor that is the first invalid field, else the
- * save bar's status line, which says what just happened. `within` is the
- * form (or any element inside it); without it, the page's first bar.
+ * A part of the save bar that belongs to `within` (the form, or any element
+ * inside it); without it, of the page's first bar.
  */
-export function focusFormBarStatus(within?: Element | null) {
-  if (typeof document === "undefined") return
+function barPart(slot: string, within?: Element | null): HTMLElement | null {
+  if (typeof document === "undefined") return null
+  const part = `[data-slot=${slot}]`
   const form = within?.closest("form")
   const inModal = Boolean((form ?? within)?.closest(MODAL_CONTENT_SELECTOR))
   const scope = form ?? within ?? document
   // A bar in the shell's footer band sits outside its form: found by the
   // form's id (data-form). Never leak focus to a background page FormBar
   // when called from inside a modal or a specific form.
-  const status =
-    scope.querySelector<HTMLElement>("[data-slot=form-bar-status]") ??
+  return (
+    scope.querySelector<HTMLElement>(part) ??
     (form?.id
       ? document.querySelector<HTMLElement>(
-          `[data-slot=form-bar][data-form="${CSS.escape(form.id)}"] [data-slot=form-bar-status]`
+          `[data-slot=form-bar][data-form="${CSS.escape(form.id)}"] ${part}`
         )
       : null) ??
-    (inModal || form
-      ? null
-      : document.querySelector<HTMLElement>("[data-slot=form-bar-status]"))
-  status?.focus({ preventScroll: true })
+    (inModal || form ? null : document.querySelector<HTMLElement>(part))
+  )
+}
+
+/**
+ * Focus rule (docs/DESIGN_GUIDELINES.md §5): an action that removes or disables its own
+ * trigger (Save, Discard, a 422 with nothing to point at) moves focus
+ * somewhere defined. In an editor that is the first invalid field, else the
+ * bar's reason (`focusFormBarErrors`), else its status line, which says what
+ * just happened.
+ */
+export function focusFormBarStatus(within?: Element | null) {
+  barPart("form-bar-status", within)?.focus({ preventScroll: true })
+}
+
+/** Focuses the save bar's red reason; false when it shows none. */
+export function focusFormBarErrors(within?: Element | null): boolean {
+  const errors = barPart("form-bar-errors", within)
+  errors?.focus({ preventScroll: true })
+  return Boolean(errors)
+}
+
+/** The next try takes the reason away: focus on it moves to the status line. */
+function keepErrorsFocus(errors: HTMLElement | null) {
+  const bar = errors?.closest("[data-slot=form-bar]")
+  return () => {
+    if (!errors?.contains(document.activeElement)) return
+    // Once it is really gone: Strict Mode also runs this on a list that stays.
+    queueMicrotask(() => {
+      if (!errors.isConnected) focusFormBarStatus(bar)
+    })
+  }
 }
 
 /** Scrolls to a `<Field>` and puts the cursor in its control. */
@@ -351,7 +380,7 @@ export function focusField(field: HTMLElement | null | undefined) {
 }
 
 /** ⌘S / Ctrl+S, no other modifier. */
-function isSaveChord(event: KeyboardEvent) {
+export function isSaveChord(event: KeyboardEvent) {
   return (
     (event.metaKey || event.ctrlKey) &&
     !event.altKey &&
@@ -414,7 +443,7 @@ function FormStatus({ form }: { form: FormBarState }) {
               <button
                 type="button"
                 data-form-jump={problem.name}
-                className="touch-hit relative cursor-pointer rounded-sm transition-[color,box-shadow] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-halo pointer-coarse:inline-flex pointer-coarse:min-h-10 pointer-coarse:min-w-10 pointer-coarse:items-center pointer-coarse:justify-center pointer-coarse:rounded-md pointer-coarse:border pointer-coarse:border-danger-edge pointer-coarse:bg-danger-bg pointer-coarse:px-2.5"
+                className="touch-hit relative cursor-pointer rounded-sm transition-[color,box-shadow] duration-150 ease-out outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-halo pointer-coarse:inline-flex pointer-coarse:min-h-10 pointer-coarse:min-w-10 pointer-coarse:items-center pointer-coarse:justify-center pointer-coarse:rounded-md pointer-coarse:border pointer-coarse:border-danger-edge pointer-coarse:bg-danger-bg pointer-coarse:px-2.5"
                 onClick={(event) => {
                   const bar = event.currentTarget.closest<HTMLElement>(
                     "[data-slot=form-bar]"
@@ -460,7 +489,7 @@ function FormStatus({ form }: { form: FormBarState }) {
  *   Name, Timeout", each name a way to its field.
  * - `errors`: what the server said that no field can show (the `other`
  *   of `fieldErrors(error, fields)`, or `otherErrors` of `useFormErrors`),
- *   one line each, above the row.
+ *   one line each, above the row; a refused save focuses them.
  * - The status line is focusable from code (`focusFormBarStatus`).
  * - ⌘S / Ctrl+S presses the bar's submit button (`type="submit"`, inside
  *   the bar's `<form>`) when it is enabled; never inside a code editor or
@@ -668,27 +697,37 @@ export function FormBar({
       >
         <div className={cn("grid gap-2", contentClassName)}>
           {errors?.length ? (
-            <ul
-              role="alert"
-              className="grid animate-in gap-1 text-xs leading-normal text-danger-fg duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] fade-in-0 slide-in-from-bottom-1 motion-reduce:animate-none"
+            // The alert is inside what takes focus, not the same element, so a
+            // screen reader says the reason once.
+            <div
+              ref={keepErrorsFocus}
+              data-slot="form-bar-errors"
+              tabIndex={-1}
+              className="-mx-1 -my-0.5 flex animate-in flex-wrap items-center gap-x-3 gap-y-2 justify-self-start rounded-sm px-1 py-0.5 duration-150 ease-out outline-none fade-in-0 slide-in-from-bottom-1 focus-visible:ring-3 focus-visible:ring-halo motion-reduce:animate-none"
             >
-              {errors.map((line) => (
-                <li key={line} className="flex items-start gap-1.5">
-                  <CircleAlertIcon
-                    aria-hidden
-                    className="mt-0.5 size-3.5 shrink-0"
-                  />
-                  <span className="min-w-0 break-words">{line}</span>
-                </li>
-              ))}
-            </ul>
+              <ul
+                role="alert"
+                className="grid gap-1 text-xs leading-normal text-danger-fg"
+              >
+                {errors.map((line) => (
+                  <li key={line} className="flex items-start gap-1.5">
+                    <CircleAlertIcon
+                      aria-hidden
+                      className="mt-0.5 size-3.5 shrink-0"
+                    />
+                    <span className="min-w-0 break-words">{line}</span>
+                  </li>
+                ))}
+              </ul>
+              <SignInAgain reasons={errors} />
+            </div>
           ) : null}
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 max-sm:gap-x-3">
             <p
               data-slot="form-bar-status"
               tabIndex={-1}
               className={cn(
-                "min-w-0 rounded-sm text-xs leading-normal text-muted-foreground tabular-nums transition-[color,box-shadow] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] outline-none focus-visible:ring-3 focus-visible:ring-halo sm:flex-[1_1_14rem] empty:sr-only",
+                "group/status min-w-0 text-xs leading-normal text-muted-foreground tabular-nums outline-none sm:flex-[1_1_14rem] empty:sr-only",
                 Boolean(status) && "max-sm:basis-full"
               )}
               aria-live="polite"
@@ -697,9 +736,10 @@ export function FormBar({
                 <span
                   key={statusKey}
                   className={cn(
-                    "block",
+                    // The line is as wide as the bar; its focus ring hugs the words.
+                    "-mx-1 -my-0.5 block w-fit rounded-sm px-1 py-0.5 transition-[color,box-shadow] duration-150 ease-out group-focus-visible/status:ring-2 group-focus-visible/status:ring-ring",
                     statusAnim.animate &&
-                      "animate-in duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] fade-in-0 slide-in-from-bottom-1 motion-reduce:animate-none"
+                      "animate-in duration-150 ease-out fade-in-0 slide-in-from-bottom-1 motion-reduce:animate-none"
                   )}
                 >
                   {status}
@@ -709,7 +749,7 @@ export function FormBar({
             {extra}
             <div
               data-slot="form-bar-actions"
-              className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 pointer-coarse:[&_:is(button,[data-slot=button])]:h-10 pointer-coarse:[&_:is(button,[data-slot=button]):not([data-size^=icon]):not([class~=size-6]):not([class~=size-7]):not([class~=size-8]):not([class~=size-9])]:px-4"
+              className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 pointer-coarse:[&_:is(button,[data-slot=button]):not([data-size^=icon]):not([class~=size-6]):not([class~=size-7]):not([class~=size-8]):not([class~=size-9])]:px-4"
             >
               {children}
             </div>

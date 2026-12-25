@@ -1,12 +1,14 @@
 "use client"
 
 import { isValidElement, useId, useRef, useState } from "react"
+import { flushSync } from "react-dom"
 import { ChevronDownIcon } from "lucide-react"
 
 import { LinkButton } from "@/components/kit/link-button"
 import { Button } from "@/components/ui/button"
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
-import { num } from "@/lib/format"
+import { listNoun, num, type NounForms } from "@/lib/format"
+import { DURATION, EASE_OUT } from "@/lib/motion"
 import { safeHref } from "@/lib/safe-href"
 import { cn } from "@/lib/utils"
 
@@ -18,7 +20,7 @@ import { cn } from "@/lib/utils"
  *     rows, then an outline "Show all N <noun>" Button up to `maxExpand`, or
  *     a `moreHref` LinkButton to the full list view);
  *   - a list inside a fixed frame (popover, aside, Drawer, card body):
- *     `FadeScroll` (bounded height, edge fades while more is hidden).
+ *     `FadeScroll` (bounded height, scrolls inside).
  */
 
 /** Maximum total rows `CappedList` expands inline before capping or linking out. */
@@ -33,8 +35,10 @@ export const DEFAULT_CAPPED_MAX_EXPAND = 30
  */
 export function useCapped<T>(items: readonly T[], cap: number) {
   const [expanded, setExpanded] = useState(false)
+  // Set by ShowAllButton: the last rows stay until the list has closed over them.
+  const [held, setHeld] = useState(false)
   const folds = items.length > cap + 1
-  const shown = folds && !expanded ? items.slice(0, cap) : items
+  const shown = folds && !expanded && !held ? items.slice(0, cap) : items
   return {
     shown,
     total: items.length,
@@ -42,12 +46,17 @@ export function useCapped<T>(items: readonly T[], cap: number) {
     folds,
     expanded,
     toggle: () => setExpanded((v) => !v),
+    hold: setHeld,
   }
 }
 
 export type Capped = ReturnType<typeof useCapped>
 
-/** The "Show all N <noun>" / "Show fewer" Button for `useCapped`. */
+/**
+ * The "Show all N <noun>" / "Show fewer" Button for `useCapped`. It opens and
+ * closes its list (`controls`, else what stands right before the button) at the
+ * speed of every other disclosure.
+ */
 export function ShowAllButton({
   capped,
   noun,
@@ -55,36 +64,83 @@ export function ShowAllButton({
   expandLabel,
   className,
 }: {
-  capped: Pick<Capped, "folds" | "expanded" | "total" | "toggle">
-  noun: string
+  capped: Pick<Capped, "folds" | "expanded" | "total" | "toggle" | "hold">
+  /** Plural ("fires"), or both forms, as `selectionNoun` takes them. */
+  noun: string | NounForms
   /** The id of the list it expands. */
   controls?: string
   /** Optional override for the collapsed button label. */
   expandLabel?: string
   className?: string
 }) {
+  const button = useRef<HTMLButtonElement>(null)
+  const slide = useRef<Animation | null>(null)
+  const from = useRef<number | null>(null)
+  const folded = useRef(0)
+  const { expanded, hold } = capped
+  const list = () =>
+    controls
+      ? document.getElementById(controls)
+      : button.current?.previousElementSibling
+
+  const toggle = () => {
+    const el = list()
+    const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+    if (el?.animate && !still) {
+      from.current = el.getBoundingClientRect().height
+      if (!expanded && !slide.current) folded.current = from.current
+      hold(expanded)
+    }
+    capped.toggle()
+  }
+
+  useIsomorphicLayoutEffect(() => {
+    const el = list()
+    const start = from.current
+    from.current = null
+    if (!el || start === null) return
+    slide.current?.cancel()
+    const end = expanded ? el.getBoundingClientRect().height : folded.current
+    const run = el.animate(
+      [
+        { height: `${start}px`, overflow: "clip" },
+        { height: `${end}px`, overflow: "clip" },
+      ],
+      { duration: DURATION.fold, easing: EASE_OUT, fill: "forwards" }
+    )
+    slide.current = run
+    run.onfinish = () => {
+      if (slide.current !== run) return
+      slide.current = null
+      // The rows go first, then the height is the list's own again.
+      flushSync(() => hold(false))
+      run.cancel()
+    }
+  }, [expanded])
+
   if (!capped.folds) return null
   return (
     <Button
+      ref={button}
       variant="outline"
       size="default"
       data-disclosure-toggle=""
       aria-expanded={capped.expanded}
       aria-controls={controls}
-      onClick={capped.toggle}
-      className={cn("w-fit pointer-coarse:h-10", className)}
+      onClick={toggle}
+      className={cn("w-fit", className)}
     >
       <ChevronDownIcon
         data-icon="inline-start"
         aria-hidden
         className={cn(
-          "transition-transform duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+          "transition-transform duration-200 ease-out motion-reduce:transition-none",
           capped.expanded && "rotate-180"
         )}
       />
       {capped.expanded
         ? "Show fewer"
-        : (expandLabel ?? `Show all ${num(capped.total)} ${noun}`)}
+        : (expandLabel ?? `Show all ${num(capped.total)} ${listNoun(noun, capped.total)}`)}
     </Button>
   )
 }
@@ -133,7 +189,8 @@ export function CappedList<T>({
   moreLabel?: string
   /** Shown when `items` is empty (returns `null` when omitted). */
   empty?: React.ReactNode
-  noun: string
+  /** Plural ("fires"), or both forms, as `selectionNoun` takes them. */
+  noun: string | NounForms
   getKey: (item: T, index: number) => React.Key
   renderItem: (item: T, index: number) => React.ReactNode
   id?: string
@@ -167,7 +224,10 @@ export function CappedList<T>({
 
   if (items.length === 0) return empty ? <>{empty}</> : null
 
-  const defaultRowPad = density === "compact" ? "px-4 py-2.5" : "px-4 py-3"
+  const defaultRowPad =
+    density === "compact"
+      ? "px-(--surface-pad) py-2.5"
+      : "px-(--surface-pad) py-3"
   const linkMode = Boolean(safeMore)
   const hasMoreLink =
     linkMode && (resolvedTotal > items.length || resolvedTotal > safeCap + 1)
@@ -194,7 +254,7 @@ export function CappedList<T>({
         aria-label={ariaLabel ?? label}
         className={cn(
           "min-w-0",
-          variant === "framed" && "overflow-clip divide-y divide-border surface",
+          variant === "framed" && "overflow-clip divide-y divide-(--row-divider) surface",
           className
         )}
       >
@@ -225,9 +285,9 @@ export function CappedList<T>({
         <LinkButton
           href={safeMore}
           variant="outline"
-          className="w-fit pointer-coarse:h-10"
+          className="w-fit"
         >
-          {moreLabel ?? `View all ${num(resolvedTotal)} ${noun}`}
+          {moreLabel ?? `View all ${num(resolvedTotal)} ${listNoun(noun, resolvedTotal)}`}
         </LinkButton>
       ) : !linkMode && (capped.folds || showCeilingNote) ? (
         <div className="flex flex-wrap items-center gap-3">
@@ -237,13 +297,14 @@ export function CappedList<T>({
             controls={listId}
             expandLabel={
               ceilingHit
-                ? `Show ${num(expandableItems.length)} of ${num(resolvedTotal)} ${noun}`
+                ? `Show ${num(expandableItems.length)} of ${num(resolvedTotal)} ${listNoun(noun, resolvedTotal)}`
                 : undefined
             }
           />
           {showCeilingNote ? (
             <p className="text-xs text-muted-foreground tabular-nums">
-              Showing {num(shown.length)} of {num(resolvedTotal)} {noun}
+              Showing {num(shown.length)} of {num(resolvedTotal)}{" "}
+              {listNoun(noun, resolvedTotal)}
             </p>
           ) : null}
         </div>
@@ -254,8 +315,7 @@ export function CappedList<T>({
 
 /**
  * A bounded scroll area (pass a `max-h-*`, or falls back to `max-h-72`): it
- * scrolls inside, and fades the edge where more is hidden (bottom, top, or
- * both), so a cut-off list reads as "more". Focusable and named, so keyboard
+ * scrolls inside, and a row cut at its edge reads as "more": no fade. Focusable and named, so keyboard
  * users can scroll it.
  *
  * It never swallows the wheel (docs/DESIGN_GUIDELINES.md › One scroller per
@@ -334,19 +394,16 @@ export function FadeScroll({
       aria-label={scrolls && label ? label : undefined}
       tabIndex={scrolls ? 0 : undefined}
       className={cn(
-        "min-h-0 scroll-py-1 overflow-x-hidden overflow-y-auto rounded-md outline-none [--scroll-fade-reveal:--spacing(3)] [--scroll-fade-size:--spacing(4)] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+        "min-h-0 scroll-py-1 overflow-x-hidden overflow-y-auto rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
         !hasHeightCap && "max-h-72",
         !isFlush && (hasExplicitFullWidth ? "-my-1 py-1" : "-m-1 p-1"),
         // Deterministic (it must not flicker as the data arrives):
         // `contain` is only for portalled popovers, where the wheel has no
         // page to chain to anyway, so it always applies there.
-        // In a popup the fade alone says "more below": no scrollbar, which a
+        // In a popup the cut row alone says "more below": no scrollbar, which a
         // Mac's overlay scrollbars would otherwise flash as the popup opens.
         // Wheel, trackpad and keys still scroll it.
         contain && "no-scrollbar overscroll-contain",
-        fade === "bottom" && "scroll-fade-b",
-        fade === "top" && "scroll-fade-t",
-        fade === "both" && "scroll-fade-y",
         className
       )}
     >

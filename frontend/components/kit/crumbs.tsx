@@ -3,7 +3,11 @@
 import { usePathname } from "next/navigation"
 
 import { useAshy, type CrumbLink } from "@/components/kit/ashy-context"
-import { ShellBreadcrumb, type NavGroup } from "@/components/kit/shell-nav"
+import {
+  NOT_FOUND_CRUMB,
+  ShellBreadcrumb,
+  type NavGroup,
+} from "@/components/kit/shell-nav"
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
 
 /**
@@ -59,7 +63,7 @@ export function NotFoundCrumb() {
   const pathname = usePathname()
   const last = pathname.split("/").filter(Boolean).at(-1)
   // The breadcrumb looks segments up as they appear in the path (raw).
-  return last ? <SetCrumb segment={last} label="Not found" /> : null
+  return last ? <SetCrumb segment={last} label={NOT_FOUND_CRUMB} /> : null
 }
 
 /**

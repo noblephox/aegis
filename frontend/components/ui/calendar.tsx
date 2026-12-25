@@ -112,7 +112,7 @@ function CalendarWeeks({ className, ...props }: WeeksProps) {
       className={cn(
         "block",
         dir !== 0 &&
-          "animate-in duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] fade-in-0 motion-reduce:animate-none",
+          "animate-in duration-150 ease-out fade-in-0 motion-reduce:animate-none",
         dir === 1 && "slide-in-from-right-2",
         dir === -1 && "slide-in-from-left-2",
         className
@@ -143,7 +143,7 @@ function CalendarCaptionLabel({
         className={cn(
           "block truncate",
           dir !== 0 &&
-            "animate-in duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] fade-in-0 motion-reduce:animate-none",
+            "animate-in duration-150 ease-out fade-in-0 motion-reduce:animate-none",
           dir === 1 && "slide-in-from-right-2",
           dir === -1 && "slide-in-from-left-2"
         )}
@@ -220,35 +220,33 @@ function CalendarDoubleCaption({
           <Button
             type="button"
             variant="ghost"
-            size="icon-sm"
-            className="rdp-button_previous size-7 text-muted-foreground not-disabled:not-aria-disabled:hover:text-foreground pointer-coarse:size-10"
+            size="icon"
+            className="rdp-button_previous text-muted-foreground not-disabled:not-aria-disabled:hover:text-foreground pointer-coarse:size-10"
             aria-label="Previous year"
             disabled={!canPrevYear}
             onClick={() => goToMonth(prevYearTarget)}
           >
             <ChevronsLeftIcon
-              className="size-3.5 pointer-coarse:size-4"
               aria-hidden
             />
           </Button>
           <Button
             type="button"
             variant="ghost"
-            size="icon-sm"
-            className="rdp-button_previous size-7 text-muted-foreground not-disabled:not-aria-disabled:hover:text-foreground pointer-coarse:size-10"
+            size="icon"
+            className="rdp-button_previous text-muted-foreground not-disabled:not-aria-disabled:hover:text-foreground pointer-coarse:size-10"
             aria-label="Previous month"
             disabled={navDisabled || !previousMonth}
             onClick={() => previousMonth && goToMonth(previousMonth)}
           >
             <ChevronLeftIcon
-              className="size-3.5 pointer-coarse:size-4"
               aria-hidden
             />
           </Button>
         </div>
       ) : (
         <span
-          className="inline-flex w-[58px] shrink-0 pointer-coarse:w-[84px]"
+          className="inline-flex w-[66px] shrink-0 pointer-coarse:w-[84px]"
           aria-hidden="true"
         />
       )}
@@ -262,35 +260,33 @@ function CalendarDoubleCaption({
           <Button
             type="button"
             variant="ghost"
-            size="icon-sm"
-            className="rdp-button_next size-7 text-muted-foreground not-disabled:not-aria-disabled:hover:text-foreground pointer-coarse:size-10"
+            size="icon"
+            className="rdp-button_next text-muted-foreground not-disabled:not-aria-disabled:hover:text-foreground pointer-coarse:size-10"
             aria-label="Next month"
             disabled={navDisabled || !nextMonth}
             onClick={() => nextMonth && goToMonth(nextMonth)}
           >
             <ChevronRightIcon
-              className="size-3.5 pointer-coarse:size-4"
               aria-hidden
             />
           </Button>
           <Button
             type="button"
             variant="ghost"
-            size="icon-sm"
-            className="rdp-button_next size-7 text-muted-foreground not-disabled:not-aria-disabled:hover:text-foreground pointer-coarse:size-10"
+            size="icon"
+            className="rdp-button_next text-muted-foreground not-disabled:not-aria-disabled:hover:text-foreground pointer-coarse:size-10"
             aria-label="Next year"
             disabled={!canNextYear}
             onClick={() => goToMonth(nextYearTarget)}
           >
             <ChevronsRightIcon
-              className="size-3.5 pointer-coarse:size-4"
               aria-hidden
             />
           </Button>
         </div>
       ) : (
         <span
-          className="inline-flex w-[58px] shrink-0 pointer-coarse:w-[84px]"
+          className="inline-flex w-[66px] shrink-0 pointer-coarse:w-[84px]"
           aria-hidden="true"
         />
       )}
@@ -330,9 +326,8 @@ function CalendarDropdown({
       }}
     >
       <SelectTrigger
-        size="sm"
         aria-label={ariaLabel}
-        className="h-7 gap-1 px-2 text-xs font-medium tabular-nums pointer-coarse:h-10"
+        className="gap-1 px-2 text-xs font-medium tabular-nums pointer-coarse:h-10"
       >
         <SelectValue />
       </SelectTrigger>
@@ -590,8 +585,10 @@ function CalendarDayButton({
       data-range-middle={modifiers.range_middle}
       data-range-preview={Boolean(modifiers.range_preview) || undefined}
       className={cn(
+        // The box is 2px smaller than its cell; `before` takes the presses of
+        // the room around it, so no day is missed and a range follows the pointer.
         // eslint-disable-next-line no-restricted-syntax -- calendar day button owns selected/range endpoint hover fills
-        "relative isolate z-10 flex size-(--cell-size) flex-col gap-1 rounded-(--cell-radius) border border-transparent text-sm leading-none font-normal tabular-nums in-data-[picking-end=true]:transition-none group-has-data-[range-preview=true]/calendar:transition-none data-[today=true]:font-semibold data-[range-preview=true]:bg-hover data-[range-preview=true]:text-foreground data-[range-preview=true]:transition-none not-disabled:not-aria-disabled:data-[range-end=true]:rounded-(--cell-radius) not-disabled:not-aria-disabled:data-[range-end=true]:bg-primary data-[range-end=true]:font-semibold not-disabled:not-aria-disabled:data-[range-end=true]:text-primary-foreground data-[range-end=true]:not-disabled:not-aria-disabled:hover:bg-primary-hover data-[range-end=true]:not-disabled:not-aria-disabled:hover:text-primary-foreground data-[range-middle=true]:bg-selected data-[range-middle=true]:text-foreground data-[range-middle=true]:not-disabled:not-aria-disabled:hover:bg-selected not-disabled:not-aria-disabled:data-[range-start=true]:rounded-(--cell-radius) not-disabled:not-aria-disabled:data-[range-start=true]:bg-primary data-[range-start=true]:font-semibold not-disabled:not-aria-disabled:data-[range-start=true]:text-primary-foreground data-[range-start=true]:not-disabled:not-aria-disabled:hover:bg-primary-hover data-[range-start=true]:not-disabled:not-aria-disabled:hover:text-primary-foreground not-disabled:not-aria-disabled:data-[selected-single=true]:bg-primary data-[selected-single=true]:font-semibold not-disabled:not-aria-disabled:data-[selected-single=true]:text-primary-foreground data-[selected-single=true]:not-disabled:not-aria-disabled:hover:bg-primary-hover data-[selected-single=true]:not-disabled:not-aria-disabled:hover:text-primary-foreground focus-visible:relative focus-visible:z-20 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-halo data-[selected-single=true]:focus-visible:border-transparent data-[selected-single=true]:focus-visible:ring-0 data-[selected-single=true]:focus-visible:outline-2 data-[selected-single=true]:focus-visible:outline-offset-2 data-[selected-single=true]:focus-visible:outline-foreground data-[selected-single=true]:focus-visible:outline-solid data-[range-start=true]:focus-visible:border-transparent data-[range-start=true]:focus-visible:ring-0 data-[range-start=true]:focus-visible:outline-2 data-[range-start=true]:focus-visible:outline-offset-2 data-[range-start=true]:focus-visible:outline-foreground data-[range-start=true]:focus-visible:outline-solid data-[range-end=true]:focus-visible:border-transparent data-[range-end=true]:focus-visible:ring-0 data-[range-end=true]:focus-visible:outline-2 data-[range-end=true]:focus-visible:outline-offset-2 data-[range-end=true]:focus-visible:outline-foreground data-[range-end=true]:focus-visible:outline-solid [&>span]:text-xs [&>span]:opacity-70",
+        "relative isolate z-10 m-px flex size-[calc(var(--cell-size)-2px)] flex-col before:absolute before:-inset-1 before:-z-10 gap-1 rounded-(--cell-radius) border border-transparent text-sm leading-none font-normal tabular-nums in-data-[picking-end=true]:transition-none group-has-data-[range-preview=true]/calendar:transition-none data-[today=true]:font-semibold data-[range-preview=true]:bg-hover data-[range-preview=true]:text-foreground data-[range-preview=true]:transition-none not-disabled:not-aria-disabled:data-[range-end=true]:rounded-(--cell-radius) not-disabled:not-aria-disabled:data-[range-end=true]:bg-primary data-[range-end=true]:font-semibold not-disabled:not-aria-disabled:data-[range-end=true]:text-primary-foreground data-[range-end=true]:not-disabled:not-aria-disabled:hover:bg-primary-hover data-[range-end=true]:not-disabled:not-aria-disabled:hover:text-primary-foreground data-[range-middle=true]:bg-selected data-[range-middle=true]:text-foreground data-[range-middle=true]:not-disabled:not-aria-disabled:hover:bg-selected not-disabled:not-aria-disabled:data-[range-start=true]:rounded-(--cell-radius) not-disabled:not-aria-disabled:data-[range-start=true]:bg-primary data-[range-start=true]:font-semibold not-disabled:not-aria-disabled:data-[range-start=true]:text-primary-foreground data-[range-start=true]:not-disabled:not-aria-disabled:hover:bg-primary-hover data-[range-start=true]:not-disabled:not-aria-disabled:hover:text-primary-foreground not-disabled:not-aria-disabled:data-[selected-single=true]:bg-primary data-[selected-single=true]:font-semibold not-disabled:not-aria-disabled:data-[selected-single=true]:text-primary-foreground data-[selected-single=true]:not-disabled:not-aria-disabled:hover:bg-primary-hover data-[selected-single=true]:not-disabled:not-aria-disabled:hover:text-primary-foreground focus-visible:relative focus-visible:z-20 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-halo data-[selected-single=true]:focus-visible:border-transparent data-[selected-single=true]:focus-visible:ring-0 data-[selected-single=true]:focus-visible:outline-2 data-[selected-single=true]:focus-visible:outline-offset-2 data-[selected-single=true]:focus-visible:outline-foreground data-[selected-single=true]:focus-visible:outline-solid data-[range-start=true]:focus-visible:border-transparent data-[range-start=true]:focus-visible:ring-0 data-[range-start=true]:focus-visible:outline-2 data-[range-start=true]:focus-visible:outline-offset-2 data-[range-start=true]:focus-visible:outline-foreground data-[range-start=true]:focus-visible:outline-solid data-[range-end=true]:focus-visible:border-transparent data-[range-end=true]:focus-visible:ring-0 data-[range-end=true]:focus-visible:outline-2 data-[range-end=true]:focus-visible:outline-offset-2 data-[range-end=true]:focus-visible:outline-foreground data-[range-end=true]:focus-visible:outline-solid [&>span]:text-xs [&>span]:opacity-70",
         modifiers.today && !selectedEndpoint && "border-control-set-line",
         defaultClassNames.day,
         className

@@ -3,16 +3,17 @@ import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "cn"
 
 const alertVariants = cva(
-  "group/alert relative grid w-full grid-cols-[minmax(0,1fr)] gap-x-3 gap-y-0.5 rounded-xl border border-card-edge px-(--surface-pad) py-3 text-left text-sm has-data-[slot=alert-action]:grid-cols-[minmax(0,1fr)_auto] has-[>svg]:grid-cols-[auto_minmax(0,1fr)] has-[>svg]:has-data-[slot=alert-action]:grid-cols-[auto_minmax(0,1fr)_auto] has-data-[slot=alert-description]:*:[svg]:row-span-2 *:[svg]:translate-y-0.5 *:[svg]:text-current *:[svg:not([class*='size-'])]:size-4",
+  "group/alert relative grid w-full grid-cols-[minmax(0,1fr)] gap-x-3 gap-y-0.5 rounded-xl border border-card-edge px-(--surface-pad) py-3 text-left text-sm has-data-[slot=alert-action]:grid-cols-[minmax(0,1fr)_auto] has-[>svg]:grid-cols-[auto_minmax(0,1fr)] has-[>svg]:has-data-[slot=alert-action]:grid-cols-[auto_minmax(0,1fr)_auto] *:[svg]:translate-y-0.5 has-data-[slot=alert-description]:*:[svg]:row-span-2 *:[svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {
-        default: "border-0 bg-card text-card-foreground ring-1 ring-card-edge shadow-surface",
-        ok: "border-ok-edge bg-ok-bg text-ok-fg *:data-[slot=alert-description]:text-foreground *:data-[slot=alert-action]:text-foreground *:[svg]:text-current",
-        warn: "border-warn-edge bg-warn-bg text-warn-fg *:data-[slot=alert-description]:text-foreground *:data-[slot=alert-action]:text-foreground *:[svg]:text-current",
-        info: "border-info-edge bg-info-bg text-info-fg *:data-[slot=alert-description]:text-foreground *:data-[slot=alert-action]:text-foreground *:[svg]:text-current",
+        default:
+          "border-0 bg-card text-card-foreground shadow-surface ring-1 ring-card-edge",
+        ok: "border-ok-edge bg-ok-bg text-ok-fg *:data-[slot=alert-action]:text-foreground *:data-[slot=alert-description]:text-foreground *:[svg]:text-current",
+        warn: "border-warn-edge bg-warn-bg text-warn-fg *:data-[slot=alert-action]:text-foreground *:data-[slot=alert-description]:text-foreground *:[svg]:text-current",
+        info: "border-info-edge bg-info-bg text-info-fg *:data-[slot=alert-action]:text-foreground *:data-[slot=alert-description]:text-foreground *:[svg]:text-current",
         destructive:
-          "border-danger-edge bg-danger-bg text-danger-fg *:data-[slot=alert-description]:text-foreground *:data-[slot=alert-action]:text-foreground *:[svg]:text-current",
+          "border-danger-edge bg-danger-bg text-danger-fg *:data-[slot=alert-action]:text-foreground *:data-[slot=alert-description]:text-foreground *:[svg]:text-current",
       },
     },
     defaultVariants: {

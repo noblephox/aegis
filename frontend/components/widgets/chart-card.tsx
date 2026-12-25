@@ -1,3 +1,5 @@
+import { XIcon } from "lucide-react"
+
 import {
   Card,
   CardAction,
@@ -6,7 +8,9 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
+import { Button } from "@/components/ui/button"
 import { CutText } from "@/components/kit/cut-text"
+import { TONE_ICON } from "@/components/kit/status-badge"
 import { cn } from "@/lib/utils"
 
 /** A value in a chart: its key in the data, its name, and its colour. */
@@ -58,6 +62,18 @@ export const CHART_TONE_BG = {
   danger: "bg-chart-danger",
   info: "bg-chart-info",
 } as const
+
+/**
+ * The sign on a chart mark whose colour is a state and that has no word or
+ * figure beside it (a day cell): the badge's own icon, so the state is never
+ * told by colour alone. What is well has none. Its key shows the same sign
+ * (`KEY_MARK_SIGNED`).
+ */
+export function ChartMarkIcon({ tone }: { tone: keyof typeof CHART_TONE }) {
+  if (tone === "ok") return null
+  const Icon = TONE_ICON[tone]
+  return <Icon aria-hidden className="size-3 text-chart-mark" />
+}
 
 /** "$1.2K": the figure in compact form with its unit around it. */
 export type ValueUnit = { prefix?: string; suffix?: string }
@@ -129,8 +145,79 @@ export function ChartCard({
   )
 }
 
+/** The one picked mark of a chart (an hour, a day): a neutral frame inside its
+ *  edge, so nothing shows between the two. */
+export const PICKED_MARK = "inset-ring-2 inset-ring-foreground"
+
+/**
+ * What the picked mark of a chart holds, opened under the chart in its card:
+ * a quiet box of its own, so it needs no lines, not over it and not between
+ * its few rows. Its cross and Escape close it; `onClose` puts the focus back
+ * on the mark. Give it a `key` per mark.
+ *
+ *   {picked ? (
+ *     <ChartDetail key={picked.id} title="Tuesday 03:00 UTC" note="3 runs"
+ *       closeLabel="Clear selected hour" onClose={clear}>...</ChartDetail>
+ *   ) : null}
+ */
+export function ChartDetail({
+  title,
+  note,
+  closeLabel,
+  onClose,
+  children,
+}: {
+  title: string
+  /** After the title, muted: a count, the day's figures. */
+  note?: React.ReactNode
+  /** The cross's name: "Clear selected hour". */
+  closeLabel: string
+  onClose: () => void
+  children?: React.ReactNode
+}) {
+  return (
+    <div
+      data-slot="chart-detail"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") return
+        event.preventDefault()
+        onClose()
+      }}
+      // 16px round what is drawn. The cross is a dialog's (32px): its square is
+      // 8px from both edges, and the cross itself ends where the rows end.
+      className="grid min-w-0 animate-in grid-cols-[minmax(0,1fr)] gap-1 rounded-lg bg-muted px-4 pt-2 pb-3 duration-150 ease-out fade-in-0 has-[>:only-child]:pb-2 motion-reduce:animate-none"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <p className="min-w-0 py-1.5 text-sm leading-5 font-medium tabular-nums">
+          {title}{" "}
+          {note ? (
+            <span className="ml-1 text-xs font-normal text-muted-foreground">
+              {note}
+            </span>
+          ) : null}
+        </p>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-label={closeLabel}
+          onClick={onClose}
+          className="-mr-2"
+        >
+          {/* As large as the title's letters (14px), as every corner cross. */}
+          <XIcon className="size-3.5" aria-hidden />
+        </Button>
+      </div>
+      {children}
+    </div>
+  )
+}
+
 /** The colour mark in every chart key and legend. */
 export const KEY_MARK = "size-2 shrink-0 rounded-xs"
+/** The same with room for a `ChartMarkIcon`. */
+export const KEY_MARK_SIGNED =
+  "grid size-4 shrink-0 place-items-center rounded-xs"
 
 /** A chart's key as a list: a colour mark, the name, the figure, and a share.
  *  The columns are shared, so the figures end on one edge whatever the share. */

@@ -6,6 +6,7 @@ import { TONE_DOT } from "@/components/kit/status-badge"
 import { useReducedMotion } from "@/components/widgets/sparkline"
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
 import { decimal } from "@/lib/format"
+import { DURATION, EASE_OUT } from "@/lib/motion"
 import { cn } from "@/lib/utils"
 
 // Exact cubic-bezier(0.22, 1, 0.36, 1) easing curve (Ashy Motion Budget).
@@ -113,7 +114,7 @@ export function TickerNumber({
     let frame = 0
     const tick = (now: number) => {
       if (began === null) began = now
-      const t = Math.max(0, Math.min(1, (now - began) / 500))
+      const t = Math.max(0, Math.min(1, (now - began) / DURATION.chart))
       const eased = easeAshy(t)
       const next = t >= 1 ? value : start + (value - start) * eased
       from.current = next
@@ -235,7 +236,7 @@ export function PulseBars({
     if (visible.length === 0 || first === 0 || reduced) return
     const slide = row.current?.animate?.(
       [{ transform: `translateX(calc(${place}))` }, { transform: "none" }],
-      { duration: 300, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+      { duration: DURATION.value, easing: EASE_OUT }
     )
     return () => slide?.cancel()
   }, [visible.length, first, reduced, place])
@@ -262,7 +263,7 @@ export function PulseBars({
     return (
       <div
         className={cn(
-          "w-full origin-bottom rounded-xs transition-[height,background-color] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+          "w-full origin-bottom rounded-xs transition-[height,background-color] duration-300 ease-out motion-reduce:transition-none",
           safeValue === 0
             ? quietZero
               ? "bg-track"
@@ -455,7 +456,7 @@ export function Waveform({
       viewBox="0 -4 100 108"
       preserveAspectRatio="none"
       className={cn(
-        "h-16 w-full transition-colors duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+        "h-16 w-full transition-colors duration-300 ease-out motion-reduce:transition-none",
         tone === "ok"
           ? "text-chart-ok"
           : tone === "warn"

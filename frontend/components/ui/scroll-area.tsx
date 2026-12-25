@@ -53,13 +53,36 @@ function ScrollBar({
 }
 
 /**
+ * How tall the list of a popup gets. It ends halfway through a row, so one
+ * with more below never looks complete: 8.5 rows of 32px, on touch 6.5 of
+ * 40px, 2px apart and 4px under the popup's edge.
+ */
+const LIST_HEIGHT = "[--list-h:18.25rem] pointer-coarse:[--list-h:17.25rem]"
+
+/** The thumb of such a list, 6px from the popup's edges. */
+function ListScrollBar() {
+  return (
+    <ScrollAreaPrimitive.Scrollbar
+      orientation="vertical"
+      data-slot="scroll-area-scrollbar"
+      className="my-1 mr-1 flex w-2 touch-none justify-center py-0.5 select-none"
+    >
+      <ScrollAreaPrimitive.Thumb
+        data-slot="scroll-area-thumb"
+        className="w-1 rounded-full bg-scrollbar transition-colors hover:bg-scrollbar-hover"
+      />
+    </ScrollAreaPrimitive.Scrollbar>
+  )
+}
+
+/**
  * Always-visible custom scrollbar wrapper for overflowing dropdowns and
  * popovers (SelectField, MultiSelect, QueryFilters). Hides the OS
  * auto-hiding overlay scrollbar (`no-scrollbar`) and renders a persistent
  * Base UI thumb whenever content overflows vertically, automatically
  * reserving right padding so counts and checkmarks are never covered.
- * The list is eight whole rows tall (32px each, 2px apart), so it never opens
- * on a sliced row; while it scrolls, a row passing an edge fades out there.
+ * It covers the 4px padding of the popup and has it inside, so the rows are
+ * cut at the popup's own edge (or at the line under its search box).
  */
 function WidgetScroll({
   className,
@@ -77,7 +100,11 @@ function WidgetScroll({
   return (
     <ScrollAreaPrimitive.Root
       data-slot="widget-scroll"
-      className={cn("relative flex min-h-0 flex-col", className)}
+      className={cn(
+        "relative -m-1 flex min-h-0 flex-col",
+        LIST_HEIGHT,
+        className
+      )}
     >
       <ScrollAreaPrimitive.Viewport
         ref={viewportRef}
@@ -86,27 +113,18 @@ function WidgetScroll({
         data-scrollable={scrollable ? "true" : undefined}
         style={{ overflowX: "hidden", overflowY: "auto" }}
         className={cn(
-          "no-scrollbar max-h-67.5 min-h-0 scroll-area-fade-y [--scroll-fade-size:--spacing(3)] overflow-x-hidden overflow-y-auto overscroll-contain outline-none data-[has-overflow-y]:pr-2.5",
+          "no-scrollbar max-h-(--list-h) min-h-0 scroll-py-1 overflow-x-hidden overflow-y-auto overscroll-contain outline-none data-[has-overflow-y]:pr-2.5",
           scrollable && "pr-2.5",
           viewportClassName
         )}
       >
-        <ScrollAreaPrimitive.Content className="min-w-0">
+        <ScrollAreaPrimitive.Content className="min-w-0 p-1">
           {children}
         </ScrollAreaPrimitive.Content>
       </ScrollAreaPrimitive.Viewport>
-      <ScrollAreaPrimitive.Scrollbar
-        orientation="vertical"
-        data-slot="scroll-area-scrollbar"
-        className="absolute top-0 right-0 bottom-0 flex w-2 touch-none justify-center py-0.5 select-none"
-      >
-        <ScrollAreaPrimitive.Thumb
-          data-slot="scroll-area-thumb"
-          className="w-1 rounded-full bg-scrollbar transition-colors hover:bg-scrollbar-hover"
-        />
-      </ScrollAreaPrimitive.Scrollbar>
+      <ListScrollBar />
     </ScrollAreaPrimitive.Root>
   )
 }
 
-export { ScrollArea, ScrollBar, WidgetScroll }
+export { LIST_HEIGHT, ListScrollBar, ScrollArea, ScrollBar, WidgetScroll }

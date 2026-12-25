@@ -4,7 +4,6 @@ import * as React from "react"
 import {
   ArrowLeftRightIcon,
   CopyIcon,
-  EllipsisVerticalIcon,
   ListFilterIcon,
   SearchIcon,
   Trash2Icon,
@@ -23,6 +22,8 @@ import {
 import { useFormPopoverLayout } from "@/components/kit/form-bar"
 import { NumberField } from "@/components/kit/number-field"
 import {
+  optionListKeys,
+  OptionListbox,
   OptionRow,
   OptionRows,
   useOptionItems,
@@ -44,6 +45,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover"
 import { WidgetScroll } from "@/components/ui/scroll-area"
+import { MoreIcon } from "@/components/ui/more-icon"
 import {
   coerceValues,
   filterRows,
@@ -56,7 +58,8 @@ import {
   type FilterOption,
   type FilterRule,
 } from "@/lib/filter-engine"
-import { num } from "@/lib/format"
+import { inSentence, num } from "@/lib/format"
+import { afterPress, pressTarget } from "@/lib/press"
 import { cn } from "@/lib/utils"
 
 export type QueryFilterOption = FilterOption & {
@@ -79,7 +82,7 @@ type Stage = "operator" | "value"
 
 /** A chip segment: the filter pill's frame (FilterField), joined side by side. */
 const SEGMENT =
-  "inline-flex h-8 min-w-0 shrink-0 items-center gap-1.5 border bg-clip-padding px-2.5 text-sm whitespace-nowrap shadow-control transition-[color,background-color,border-color,box-shadow] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] outline-none select-none pointer-coarse:h-10 in-data-[sheet=true]:h-10 [&_svg]:size-3.5 [&_svg]:shrink-0"
+  "inline-flex h-8 min-w-0 shrink-0 items-center gap-1.5 border bg-clip-border px-2.5 text-sm whitespace-nowrap shadow-control transition-[color,background-color,border-color,box-shadow] duration-150 ease-out outline-none select-none pointer-coarse:h-10 in-data-[sheet=true]:h-10 [&_svg]:size-3.5 [&_svg]:shrink-0"
 /** Unset (an incomplete rule): the quiet pill. Set: the filled pill. */
 const SEGMENT_OFF =
   "border-input bg-control [&:is(button)]:hover:bg-control-hover [&:is(button)]:aria-expanded:bg-control-hover"
@@ -109,54 +112,6 @@ function optionsOf<Row>(
   return field.kind === "boolean"
     ? (field.options ?? BOOLEAN_OPTIONS)
     : (field.options ?? [])
-}
-
-/**
- * The keys of a popup list (search + options), on the popup's root:
- * ArrowUp / ArrowDown / Home / End move over the enabled options (ArrowDown
- * from the search enters the list, ArrowUp from the first option returns to
- * it); Enter in the search picks the first match; Escape and Tab close and
- * let focus move on (matching OptionList / Base UI Popover). Enter / Space
- * on an option are the button's own.
- */
-function moveInList(event: React.KeyboardEvent<HTMLElement>) {
-  const popup = event.currentTarget
-  const all = Array.from(
-    popup.querySelectorAll<HTMLElement>('button[role="option"]:not([disabled])')
-  )
-  const search = popup.querySelector<HTMLInputElement>('input[type="search"]')
-  const list = popup.querySelector<HTMLElement>('[role="listbox"]')
-  const inSearch = search !== null && event.target === search
-  if (inSearch && event.key === "Enter") {
-    event.preventDefault()
-    all[0]?.click()
-    return
-  }
-  const at = all.indexOf(document.activeElement as HTMLElement)
-  const inList = at !== -1
-  // Home / End outside the option list (e.g. in the search input) stay native.
-  if (!inList && (event.key === "Home" || event.key === "End")) return
-  const keys = ["ArrowDown", "ArrowUp", "Home", "End"]
-  if (!keys.includes(event.key)) return
-  if (!all.length) return
-  event.preventDefault()
-  if (list) {
-    delete list.dataset.ptr
-    list.dataset.kbd = "true"
-  }
-  if (event.key === "ArrowUp" && at <= 0 && search) {
-    search.focus()
-    return
-  }
-  const next =
-    event.key === "Home"
-      ? 0
-      : event.key === "End"
-        ? all.length - 1
-        : event.key === "ArrowDown"
-          ? Math.min(all.length - 1, at + 1)
-          : Math.max(0, at - 1)
-  all[next]?.focus()
 }
 
 const firstOption = (popup: HTMLElement | null) =>
@@ -236,8 +191,8 @@ function OptionsEditor<Row>({
                 onHoldWidth?.()
                 setQuery(e.target.value)
               }}
-              placeholder={`Search ${field.label.toLowerCase()}...`}
-              aria-label={`Search ${field.label}`}
+              placeholder={`Search ${inSentence(field.label)}...`}
+              aria-label={`Search ${inSentence(field.label)}`}
               aria-controls={listId}
               className={cn(
                 "h-8 pl-8 text-sm text-ellipsis shadow-none max-sm:text-base pointer-coarse:h-10 pointer-coarse:text-base [&::-webkit-search-cancel-button]:hidden",
@@ -255,7 +210,7 @@ function OptionsEditor<Row>({
                 searchRef.current?.focus()
               }}
               className={cn(
-                "absolute top-1/2 right-[3px] -translate-y-1/2 pointer-coarse:right-[5px] pointer-coarse:size-7",
+                "absolute top-1/2 right-1 -translate-y-1/2 pointer-coarse:right-1.5 pointer-coarse:size-7",
                 query
                   ? "scale-100 opacity-100"
                   : "pointer-events-none scale-75 opacity-0"
@@ -265,12 +220,11 @@ function OptionsEditor<Row>({
         </div>
       ) : null}
       <WidgetScroll scrollable={shown.length > 8}>
-        <ul
+        <OptionListbox
           id={listId}
-          role="listbox"
+          query={options.length > 6 ? query : undefined}
           aria-label={field.label}
           aria-multiselectable={multi || undefined}
-          className="grid gap-0.5"
         >
           <OptionRows
             items={shown}
@@ -325,7 +279,7 @@ function OptionsEditor<Row>({
               )
             }}
           />
-        </ul>
+        </OptionListbox>
         {shown.length === 0 ? (
           <p className="px-3 py-5 text-center text-sm leading-5 text-muted-foreground">
             No matches
@@ -393,7 +347,7 @@ function InputEditor<Row>({
         onChange={(e) =>
           setDraft((d) => d.map((x, i) => (i === at ? e.target.value : x)))
         }
-        placeholder={field.placeholder ?? `Enter ${field.label.toLowerCase()}...`}
+        placeholder={field.placeholder ?? `Enter ${inSentence(field.label)}...`}
         aria-label={label}
         translate={field.mono ? "no" : undefined}
         className={cn(
@@ -430,14 +384,17 @@ function InputEditor<Row>({
       <div
         className={
           range
-            ? "grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 max-sm:grid-cols-1 pointer-coarse:grid-cols-1"
+            ? "grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-start gap-2 max-sm:grid-cols-1 pointer-coarse:grid-cols-1"
             : "flex items-center gap-2"
         }
       >
         {input(0, range ? `${field.label} from` : field.label)}
         {range ? (
           <>
-            <span className="text-xs text-muted-foreground">to</span>
+            {/* On the boxes' line, also when one has a message under it. */}
+            <span className="text-xs leading-8 text-muted-foreground max-sm:leading-4 pointer-coarse:leading-4">
+              to
+            </span>
             {input(1, `${field.label} to`)}
           </>
         ) : null}
@@ -446,14 +403,12 @@ function InputEditor<Row>({
         <Button
           type="button"
           variant="ghost"
-          className="h-8 pointer-coarse:h-10"
           onClick={onClose}
         >
           Cancel
         </Button>
         <Button
           type="submit"
-          className="h-8 pointer-coarse:h-10"
           disabled={!ready}
         >
           Apply
@@ -492,7 +447,8 @@ function FilterChip<Row>({
   onUpdate: (next: FilterRule) => void
   onDuplicate: () => void
   onRemove: () => void
-  onDraftDismiss?: () => void
+  /** `elsewhere`: by a press on something else, which keeps the focus. */
+  onDraftDismiss?: (elsewhere: boolean) => void
   /** Read by FilterBar to count the set filters. */
   active: boolean
 }) {
@@ -509,6 +465,7 @@ function FilterChip<Row>({
   const valTriggerRef = React.useRef<HTMLButtonElement>(null)
   const actionsTriggerRef = React.useRef<HTMLButtonElement>(null)
   const valueSegment = React.useRef<HTMLDivElement>(null)
+  const chipRef = React.useRef<HTMLDivElement>(null)
   const advancingToValueRef = React.useRef(false)
   const committedInSessionRef = React.useRef(false)
 
@@ -549,12 +506,31 @@ function FilterChip<Row>({
     return () => window.cancelAnimationFrame(raf)
   }, [valOpen, optionValue, holdValWidth])
 
+  /**
+   * The popup of a half-made rule was closed. A press elsewhere counts there,
+   * so the chip goes only as that press arrives, and nothing moves under it.
+   */
+  const dismissDraft = (trigger: HTMLElement | null) => {
+    const pressed = pressTarget()
+    if (
+      !pressed ||
+      trigger?.contains(pressed) ||
+      pressed.closest('[data-slot="popover-content"],[data-slot="select-content"]')
+    ) {
+      onDraftDismiss?.(false)
+      return
+    }
+    // On to another part of this chip: the rule is still being made.
+    if (chipRef.current?.contains(pressed.closest("button"))) return
+    afterPress(() => onDraftDismiss?.(true))
+  }
+
   const openOperator = (next: boolean) => {
     if (next) {
       advancingToValueRef.current = false
       opLayout.syncOnOpen()
     } else if (!advancingToValueRef.current && !set) {
-      onDraftDismiss?.()
+      dismissDraft(opTriggerRef.current)
     }
     setOpOpen(next)
   }
@@ -566,7 +542,7 @@ function FilterChip<Row>({
       valLayout.syncOnOpen()
       setSession((s) => s + 1)
     } else if (!committedInSessionRef.current && !set) {
-      onDraftDismiss?.()
+      dismissDraft(valTriggerRef.current)
     }
     setValOpen(next)
   }
@@ -576,7 +552,7 @@ function FilterChip<Row>({
       advancingToValueRef.current = false
       committedInSessionRef.current = false
     } else if (!committedInSessionRef.current && !set) {
-      onDraftDismiss?.()
+      dismissDraft(valueSegment.current)
     }
     setValOpen(next)
   }
@@ -776,7 +752,9 @@ function FilterChip<Row>({
   )
 
   const operatorSegment = (
-    <Popover open={opOpen} onOpenChange={openOperator}>
+    // Keyed: in the sheet both popovers are a second child, and React would
+    // open the value list as the operator's popup, still in its old place.
+    <Popover key="operator" open={opOpen} onOpenChange={openOperator}>
       <PopoverTrigger
         onKeyDown={(event) => {
           if (event.key === "ArrowDown" && !opOpen) {
@@ -813,13 +791,9 @@ function FilterChip<Row>({
         data-slot="select-content"
         initialFocus={() => firstOption(opPopup.current)}
         className={LIST_POPUP}
-        onKeyDown={moveInList}
+        onKeyDown={optionListKeys}
       >
-        <ul
-          role="listbox"
-          aria-label={`${field.label} conditions`}
-          className="grid gap-0.5"
-        >
+        <OptionListbox aria-label={`${field.label} conditions`}>
           {operatorsForField(field).map((next) => (
             <OptionRow
               key={next.id}
@@ -842,7 +816,7 @@ function FilterChip<Row>({
               }}
             />
           ))}
-        </ul>
+        </OptionListbox>
       </PopoverContent>
     </Popover>
   )
@@ -889,6 +863,7 @@ function FilterChip<Row>({
       </div>
     ) : hasValue && op ? (
       <Popover
+        key="value"
         open={valOpen}
         onOpenChange={openValue}
         onOpenChangeComplete={(next) => {
@@ -966,7 +941,7 @@ function FilterChip<Row>({
                 )
               : "w-max max-w-[calc(100vw-2rem)] p-(--popover-pad)"
           }
-          onKeyDown={optionValue ? moveInList : undefined}
+          onKeyDown={optionValue ? optionListKeys : undefined}
         >
           {optionValue ? (
             <OptionsEditor
@@ -1018,7 +993,7 @@ function FilterChip<Row>({
           />
         }
       >
-        <EllipsisVerticalIcon aria-hidden />
+        <MoreIcon vertical />
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"
@@ -1063,10 +1038,14 @@ function FilterChip<Row>({
 
   return (
     <div
+      ref={chipRef}
       role="group"
       aria-label={`${field.label} filter`}
       aria-keyshortcuts="Delete Backspace"
       data-slot="filter-chip"
+      // The first-paint script sets its order before React is here
+      // (lib/filter-order.ts), as a FilterField's.
+      suppressHydrationWarning
       data-rule-id={rule.id}
       data-index={index}
       data-active={set ? "true" : undefined}
@@ -1172,6 +1151,8 @@ function AddFilter<Row>({
             ref={resolvedTriggerRef}
             type="button"
             data-slot="filters-add"
+            // Its order: see FilterChip.
+            suppressHydrationWarning
             aria-haspopup="listbox"
             className={cn(
               SEGMENT,
@@ -1213,7 +1194,7 @@ function AddFilter<Row>({
           LIST_POPUP,
           search && "min-w-[max(var(--anchor-width),13rem)]"
         )}
-        onKeyDown={moveInList}
+        onKeyDown={optionListKeys}
       >
         {search ? (
           <div
@@ -1256,7 +1237,7 @@ function AddFilter<Row>({
                   searchRef.current?.focus()
                 }}
                 className={cn(
-                  "absolute top-1/2 right-[3px] -translate-y-1/2 pointer-coarse:right-[5px] pointer-coarse:size-7",
+                  "absolute top-1/2 right-1 -translate-y-1/2 pointer-coarse:right-1.5 pointer-coarse:size-7",
                   query
                     ? "scale-100 opacity-100"
                     : "pointer-events-none scale-75 opacity-0"
@@ -1266,11 +1247,10 @@ function AddFilter<Row>({
           </div>
         ) : null}
         <WidgetScroll scrollable={shown.length > 8}>
-          <ul
+          <OptionListbox
             id={listId}
-            role="listbox"
+            query={search ? query : undefined}
             aria-label="Filter attributes"
-            className="grid gap-0.5"
           >
             {shown.map((field) => (
               <OptionRow
@@ -1295,7 +1275,7 @@ function AddFilter<Row>({
                 }}
               />
             ))}
-          </ul>
+          </OptionListbox>
           {shown.length === 0 ? (
             <p className="px-3 py-5 text-center text-sm leading-5 text-muted-foreground">
               No matches
@@ -1334,7 +1314,7 @@ function AddFilter<Row>({
  * - Keyboard: the chips are a toolbar: Arrow keys / Home / End move between
  * them, Delete / Backspace removes one; ArrowDown on a closed listbox
  * trigger opens it; in a popup Arrow keys / Home / End move, Enter in its
- * search picks the first match, and Escape / Tab close it.
+ * search picks the lit row, and Escape / Tab close it.
  */
 export function QueryFilters<Row = Record<string, unknown>>({
   fields,
@@ -1428,7 +1408,7 @@ export function QueryFilters<Row = Record<string, unknown>>({
     }
   }
 
-  const pruneDraftRule = (id: string) => {
+  const pruneDraftRule = (id: string, elsewhere: boolean) => {
     if (draftRuleIdRef.current !== id) return
     draftRuleIdRef.current = null
     const next = rules.filter((r) => r.id !== id)
@@ -1436,7 +1416,7 @@ export function QueryFilters<Row = Record<string, unknown>>({
     setFocusedIndex((prev) =>
       next.length > 0 ? Math.min(prev, next.length - 1) : 0
     )
-    requestAnimationFrame(() => addRef.current?.focus())
+    if (!elsewhere) requestAnimationFrame(() => addRef.current?.focus())
   }
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -1528,7 +1508,7 @@ export function QueryFilters<Row = Record<string, unknown>>({
                 }
                 onChange(rules.map((r) => (r.id === rule.id ? next : r)))
               }}
-              onDraftDismiss={() => pruneDraftRule(rule.id)}
+              onDraftDismiss={(elsewhere) => pruneDraftRule(rule.id, elsewhere)}
               onDuplicate={() => {
                 if (!isRuleActive(rule)) return
                 const cloneId = makeRuleId()

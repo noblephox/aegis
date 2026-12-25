@@ -55,7 +55,7 @@ export function LoadingGate({
           style={{ transitionDuration: `${fadeOutMs}ms` }}
           className={cn(
             show && "col-start-1 row-start-1",
-            "min-w-0 transition-opacity ease-[cubic-bezier(0.22,1,0.36,1)]",
+            "min-w-0 transition-opacity ease-out",
             exiting
               ? "animate-in fade-in-0 opacity-100 motion-reduce:animate-none"
               : "opacity-100"
@@ -69,7 +69,7 @@ export function LoadingGate({
           aria-hidden={exiting || undefined}
           style={{ transitionDuration: `${fadeOutMs}ms` }}
           className={cn(
-            "col-start-1 row-start-1 min-w-0 transition-opacity ease-[cubic-bezier(0.22,1,0.36,1)]",
+            "col-start-1 row-start-1 min-w-0 transition-opacity ease-out",
             exiting
               ? "pointer-events-none opacity-0"
               : "animate-in fade-in-0 opacity-100 motion-reduce:animate-none"

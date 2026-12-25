@@ -9,6 +9,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
+import { inSentence } from "@/lib/format"
 
 /**
  * Toggles Light and Dark. The `d` key flips between Light and Dark from
@@ -30,7 +31,7 @@ export function ThemeToggle() {
           <Button
             variant="ghost"
             size="icon"
-            aria-label={`Mode: ${current.label}. Switch to ${next.label.toLowerCase()}.`}
+            aria-label={`Mode: ${current.label}. Switch to ${inSentence(next.label)}.`}
             aria-keyshortcuts="D"
             onClick={() => setMode(next.id)}
           />

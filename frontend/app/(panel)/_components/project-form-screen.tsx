@@ -476,6 +476,11 @@ export function ProjectFormScreen({
         </Field>
         {!isEdit ? (
           <Field orientation="horizontal">
+            <Switch
+              id="proj-enabled"
+              checked={draft.enabled}
+              onCheckedChange={(v) => set("enabled", v)}
+            />
             <FieldContent>
               <FieldLabel htmlFor="proj-enabled">Serve on save</FieldLabel>
               <FieldDescription>
@@ -483,11 +488,6 @@ export function ProjectFormScreen({
                 it.
               </FieldDescription>
             </FieldContent>
-            <Switch
-              id="proj-enabled"
-              checked={draft.enabled}
-              onCheckedChange={(v) => set("enabled", v)}
-            />
           </Field>
         ) : null}
       </CardContent>
@@ -730,6 +730,7 @@ export function ProjectFormScreen({
       ) : null}
 
       <form
+        method="dialog"
         onSubmit={(e) => {
           e.preventDefault();
           requestSave();

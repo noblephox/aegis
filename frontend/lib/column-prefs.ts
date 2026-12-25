@@ -1,6 +1,6 @@
 /**
  * Which columns a table shows, remembered per table in localStorage
- * (DESIGN.md §7 Tables). Pure parsing plus a tiny store,
+ * (docs/DESIGN_GUIDELINES.md §6). Pure parsing plus a tiny store,
  * so `useColumnVisibility` can read it through `useSyncExternalStore`.
  *
  * - Key: `kit:<panel>:columns:<tableKey>` (`ashyStorageKey`, so panels on

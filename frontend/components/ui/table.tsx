@@ -9,7 +9,7 @@ const useIsomorphicLayoutEffect =
 function Table({ className, ...props }: React.ComponentProps<"table">) {
   // Local edit: a table wider than its frame scrolls inside it
   // (docs/DESIGN_GUIDELINES.md §5): then the frame is focusable and named (arrow keys
-  // scroll it) and its overflowing edge(s) fade while more columns sit out of view.
+  // scroll it). What is out of view is cut at the frame, without a fade.
   const ref = React.useRef<HTMLDivElement>(null)
   const [fade, setFade] = React.useState<"none" | "left" | "right" | "both">(
     "none"
@@ -61,10 +61,7 @@ function Table({ className, ...props }: React.ComponentProps<"table">) {
       }
       tabIndex={scrolls ? 0 : undefined}
       className={cn(
-        "relative w-full overflow-x-auto outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset [--scroll-fade-reveal:--spacing(3)] [--scroll-fade-size:--spacing(4)]",
-        fade === "right" && "scroll-fade-r",
-        fade === "left" && "scroll-fade-l",
-        fade === "both" && "scroll-fade-x"
+        "relative w-full overflow-x-auto outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
       )}
     >
       <table
@@ -72,7 +69,7 @@ function Table({ className, ...props }: React.ComponentProps<"table">) {
         // Local edit: border-separate border-spacing-0 puts each row's 1px border-b
         // strictly in [height-1, height] identically across Chromium, WebKit, and Firefox.
         className={cn(
-          "w-full border-separate border-spacing-0 caption-bottom text-sm",
+          "w-full caption-bottom border-separate border-spacing-0 text-sm",
           className
         )}
         {...props}
@@ -85,7 +82,10 @@ function TableHeader({ className, ...props }: React.ComponentProps<"thead">) {
   return (
     <thead
       data-slot="table-header"
-      className={cn("bg-table-head [&>tr>th]:bg-table-head [&>tr>th]:border-b", className)}
+      className={cn(
+        "bg-table-head [&>tr>th]:border-b [&>tr>th]:bg-table-head",
+        className
+      )}
       {...props}
     />
   )
@@ -96,7 +96,7 @@ function TableBody({ className, ...props }: React.ComponentProps<"tbody">) {
     <tbody
       data-slot="table-body"
       className={cn(
-        "[&>tr>td]:border-b [&>tr:last-child>td]:border-b-0",
+        "[&>tr:last-child>td]:border-b-0 [&>tr>td]:border-b",
         className
       )}
       {...props}
@@ -109,7 +109,7 @@ function TableFooter({ className, ...props }: React.ComponentProps<"tfoot">) {
     <tfoot
       data-slot="table-footer"
       className={cn(
-        "bg-subtle font-medium [&>tr>td]:border-t [&>tr:last-child>td]:border-b-0",
+        "bg-subtle font-medium [&>tr:last-child>td]:border-b-0 [&>tr>td]:border-t",
         className
       )}
       {...props}
@@ -127,7 +127,7 @@ function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
     <tr
       data-slot="table-row"
       className={cn(
-        "transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] has-[[aria-expanded=true]]:bg-table-hover data-[active=true]:[&>td:first-child]:shadow-[inset_2px_0_0_var(--primary-edge)]",
+        "transition-[background-color] duration-150 ease-out has-[[aria-expanded=true]]:bg-table-hover",
         className
       )}
       {...props}

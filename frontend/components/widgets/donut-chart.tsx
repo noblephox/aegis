@@ -27,6 +27,7 @@ import {
   type ValueUnit,
 } from "@/components/widgets/chart-card"
 import { useReducedMotion } from "@/components/widgets/sparkline"
+import { useRootFont } from "@/hooks/use-root-font"
 import { partsCaption } from "@/lib/chart-caption"
 import { compact, isCompacted, num, share } from "@/lib/format"
 import { cn } from "@/lib/utils"
@@ -166,7 +167,12 @@ export function FoldedBreakdown({
         </div>
       </div>
       <div className="border-t border-border pt-1.5">
-        <FadeScroll contain label={row.label} className="max-h-60">
+        {/* Over the popup's own padding: a part is cut at its edge. */}
+        <FadeScroll
+          contain
+          label={row.label}
+          className="-mx-2.5 -my-1.5 max-h-59 rounded-none px-2.5 py-1.5"
+        >
           <ul data-slot="donut-folded-list" className="grid gap-1">
             {visible.map((part) => (
               <li
@@ -278,6 +284,7 @@ export function DonutChart({
   className?: string
 }) {
   const reduced = useReducedMotion()
+  const scale = useRootFont() / 16
   const print = (value: number) =>
     `${unit?.prefix ?? ""}${compact(value)}${unit?.suffix ?? ""}`
   const exact = (value: number) =>
@@ -307,12 +314,14 @@ export function DonutChart({
       <figcaption className="sr-only">
         {summary} {partsCaption(rows, exact, share, totalLabel)}
       </figcaption>
-      {/* Inside the container: an element cannot size itself by its own query. */}
+      {/* Inside the container: an element cannot size itself by its own query.
+          In a wide card the key keeps its size and ends at the card's text
+          edge; the ring stands in the middle of the rest. */}
       <div
         className={cn(
           "grid items-center gap-4",
           rows.length > 0 &&
-            "@[26rem]/donut:mx-auto @[26rem]/donut:w-full @[26rem]/donut:max-w-[32rem] @[26rem]/donut:grid-cols-[12.5rem_minmax(0,18rem)] @[26rem]/donut:justify-center @[26rem]/donut:gap-6"
+            "@[26rem]/donut:grid-cols-[minmax(12.5rem,1fr)_minmax(0,18rem)] @[26rem]/donut:gap-6"
         )}
       >
         <ChartContainer
@@ -354,8 +363,9 @@ export function DonutChart({
               nameKey="key"
               startAngle={90}
               endAngle={-270}
-              innerRadius={71}
-              outerRadius={95}
+              // Its box is in rem: the ring grows with the letters in it.
+              innerRadius={71 * scale}
+              outerRadius={95 * scale}
               // A lone part is a whole ring: nothing to set it apart from.
               paddingAngle={rows.length > 1 ? 3 : 0}
               cornerRadius={rows.length > 1 ? 7 : 0}
@@ -382,14 +392,14 @@ export function DonutChart({
                       <tspan
                         className={ringFigure(totalText)}
                         x={viewBox.cx}
-                        y={cy + offsets.figure}
+                        y={cy + offsets.figure * scale}
                       >
                         {totalText}
                       </tspan>
                       <tspan
                         className="fill-muted-foreground text-xs"
                         x={viewBox.cx}
-                        y={cy + offsets.label}
+                        y={cy + offsets.label * scale}
                       >
                         {totalLabel}
                       </tspan>
@@ -402,7 +412,6 @@ export function DonutChart({
         </ChartContainer>
         {rows.length > 0 ? (
           <ChartKey
-            className="@[26rem]/donut:max-w-72"
             items={rows.map((row) => ({
               key: row.key,
               label: row.foldedParts?.length ? (

@@ -15,7 +15,7 @@ function InputGroup({ className, ...props }: React.ComponentProps<"div">) {
       data-slot="input-group"
       role="group"
       className={cn(
-        "group/input-group relative flex h-8 w-full min-w-0 items-center rounded-lg border border-input bg-control bg-clip-padding shadow-control transition-[color,background-color,border-color,box-shadow] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] outline-none in-data-[slot=combobox-content]:focus-within:border-inherit in-data-[slot=combobox-content]:focus-within:ring-0 hover:not-has-[[data-slot=input-group-control]:disabled]:not-has-[[data-slot=input-group-control]:read-only]:not-has-[[data-slot][aria-invalid=true]]:not-focus-within:border-control-set-line has-[[data-slot=input-group-control]:disabled]:cursor-not-allowed has-[[data-slot=input-group-control]:disabled]:opacity-(--disabled-opacity) has-[[data-slot=input-group-control]:disabled]:**:disabled:opacity-100 has-[[data-slot=input-group-control]:disabled]:**:aria-disabled:opacity-100 has-[[data-slot=input-group-control]:read-only]:bg-control-readonly not-aria-invalid:not-has-[[data-slot][aria-invalid=true]]:has-[[data-slot=input-group-control]:read-only:not(:focus-visible,:disabled)]:border-border has-[[data-slot=input-group-control]:focus-visible]:border-ring has-[[data-slot=input-group-control]:focus-visible]:ring-3 has-[[data-slot=input-group-control]:focus-visible]:ring-halo has-[[data-slot][aria-invalid=true]]:border-danger-line has-[>[data-align=block-end]]:h-auto! has-[>[data-align=block-end]]:flex-col has-[>[data-align=block-start]]:h-auto! has-[>[data-align=block-start]]:flex-col has-[>textarea]:h-auto! has-[>[data-align=block-end]]:[&>input]:pt-3 has-[>[data-align=block-start]]:[&>input]:pb-3 has-[>[data-align=inline-end]]:[&>input]:pr-1.5 has-[>[data-align=inline-start]]:[&>input]:pl-1.5",
+        "group/input-group relative flex h-8 w-full min-w-0 items-center rounded-lg border border-input bg-control bg-clip-border shadow-control transition-[color,background-color,border-color,box-shadow] duration-150 ease-out outline-none in-data-[slot=combobox-content]:focus-within:border-inherit in-data-[slot=combobox-content]:focus-within:ring-0 hover:not-has-[[data-slot=input-group-control]:disabled]:not-has-[[data-slot=input-group-control]:read-only]:not-has-[[data-slot][aria-invalid=true]]:not-focus-within:border-control-set-line has-[[data-slot=input-group-control]:disabled]:cursor-not-allowed has-[[data-slot=input-group-control]:disabled]:opacity-(--disabled-opacity) has-[[data-slot=input-group-control]:disabled]:**:disabled:opacity-100 has-[[data-slot=input-group-control]:disabled]:**:aria-disabled:opacity-100 has-[[data-slot=input-group-control]:read-only]:bg-control-readonly not-aria-invalid:not-has-[[data-slot][aria-invalid=true]]:has-[[data-slot=input-group-control]:read-only:not(:focus-visible,:disabled)]:border-border has-[[data-slot=input-group-control]:focus-visible]:border-ring has-[[data-slot=input-group-control]:focus-visible]:ring-3 has-[[data-slot=input-group-control]:focus-visible]:ring-halo has-[[data-slot][aria-invalid=true]]:border-danger-line has-[>[data-align=block-end]]:h-auto! has-[>[data-align=block-end]]:flex-col has-[>[data-align=block-start]]:h-auto! has-[>[data-align=block-start]]:flex-col has-[>textarea]:h-auto! has-[>[data-align=block-end]]:[&>input]:pt-3 has-[>[data-align=block-start]]:[&>input]:pb-3 has-[>[data-align=inline-end]]:[&>input]:pr-1.5 has-[>[data-align=inline-start]]:[&>input]:pl-1.5",
         TOUCH_FIELD,
         className
       )}
@@ -26,15 +26,17 @@ function InputGroup({ className, ...props }: React.ComponentProps<"div">) {
 
 // Touch: buttons side by side stand 16px apart, so their 40px hit areas
 // (`touch-hit`) meet without overlapping; the buttons keep their size.
+// A 24px button at an end has the same room at its side as above it: 4px,
+// 1px of it the field's edge.
 const inputGroupAddonVariants = cva(
   "flex h-auto cursor-text items-center justify-center gap-2 pointer-coarse:has-[>button~button]:gap-4 text-sm font-medium text-muted-foreground select-none in-data-[slot=field]:max-sm:text-base in-data-[slot=field]:pointer-coarse:text-base [&>kbd]:rounded-[max(0px,calc(var(--radius)-5px))] [&>svg]:shrink-0 [&>svg:not([class*='size-'])]:size-4",
   {
     variants: {
       align: {
         "inline-start":
-          "order-first py-0 pl-2 has-[>button]:pl-1 has-[>kbd]:pl-1.5",
+          "order-first py-0 pl-2 has-[>button]:pl-[3px] has-[>kbd]:pl-1.5",
         "inline-end":
-          "order-last py-0 pr-2 has-[>button]:pr-1 has-[>kbd]:pr-1.5",
+          "order-last py-0 pr-2 has-[>button]:pr-[3px] has-[>kbd]:pr-1.5",
         "block-start":
           "order-first w-full justify-start px-2.5 py-2",
         "block-end":

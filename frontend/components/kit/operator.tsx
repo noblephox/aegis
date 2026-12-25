@@ -5,6 +5,7 @@ import { LogOutIcon, UserRoundIcon } from "lucide-react"
 
 import { ConfirmDialog } from "@/components/kit/confirm-dialog"
 import { CutText } from "@/components/kit/cut-text"
+import { askBeforeLeaving } from "@/components/kit/leave-guard"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import {
   DropdownMenu,
@@ -48,7 +49,8 @@ function initialsFor(name: string): string {
  * - In `headers` mode (no `onLogout`): display only, showing the authenticated
  *   username from `X-Forwarded-User` (or `"Anonymous"` when absent).
  * - In `proxy` / SSO mode (`onLogout` passed): opens a compact account menu
- *   with a Sign out action (and optional `ConfirmDialog` confirmation).
+ *   with a Sign out action (and optional `ConfirmDialog` confirmation). A form
+ *   with changes asks first, as before every other way out of it.
  */
 export function OperatorBadge({
   name,
@@ -118,9 +120,10 @@ export function OperatorBadge({
   const label = (
     <span
       data-slot="operator-label"
-      className="grid min-w-0 flex-1 transition-opacity delay-75 duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] group-data-[collapsible=icon]:pointer-events-none group-data-[collapsible=icon]:w-0 group-data-[collapsible=icon]:flex-none group-data-[collapsible=icon]:overflow-clip group-data-[collapsible=icon]:opacity-0 group-data-[collapsible=icon]:delay-0 group-data-[collapsible=icon]:duration-75"
+      className="grid min-w-0 flex-1 transition-opacity delay-100 duration-100 ease-out group-data-[collapsible=icon]:pointer-events-none group-data-[collapsible=icon]:w-0 group-data-[collapsible=icon]:flex-none group-data-[collapsible=icon]:overflow-clip group-data-[collapsible=icon]:opacity-0 group-data-[collapsible=icon]:delay-0 group-data-[collapsible=icon]:duration-100"
     >
-      <CutText className="text-sm leading-4 font-medium group-data-[collapsible=icon]:text-clip!">
+      {/* pb-0.5 -mb-0.5: room for the tail of a g, which leading-4 cuts off. */}
+      <CutText className="-mb-0.5 pb-0.5 text-sm leading-4 font-medium group-data-[collapsible=icon]:text-clip!">
         {displayName}
       </CutText>
       {detail ? (
@@ -149,7 +152,8 @@ export function OperatorBadge({
       <Tooltip disabled={tooltipDisabled}>
         <TooltipTrigger
           render={
-            <div className="flex min-h-8 min-w-0 items-center gap-2.5 overflow-clip rounded-lg group-data-[collapsible=icon]:gap-0">
+            // As high as the account button that may replace it, folded too.
+            <div className="flex min-h-9 min-w-0 items-center gap-2.5 overflow-clip rounded-lg group-data-[collapsible=icon]:gap-0">
               {avatar}
               {label}
             </div>
@@ -165,6 +169,10 @@ export function OperatorBadge({
   const shouldConfirm = confirmLogout ?? Boolean(logoutScope)
   const logoutLabel = logoutScope ? "Sign out everywhere" : "Sign out"
   const handleSignOutClick = () => {
+    // One question, not two: a changed form's own confirms the way out as well.
+    // Only what a scope ends elsewhere is said first.
+    const saidFirst = shouldConfirm && logoutScope
+    if (!saidFirst && askBeforeLeaving(resolvedLogout)) return
     if (shouldConfirm) {
       setConfirmOpen(true)
       return
@@ -177,7 +185,7 @@ export function OperatorBadge({
         await resolvedLogout()
       } catch (err) {
         toast.add({
-          title: "Sign-out failed",
+          title: "Could not sign out",
           description: describeError(err),
           type: "error",
         })
@@ -202,7 +210,9 @@ export function OperatorBadge({
                     aria-label={`Account menu (${displayName})`}
                     className={cn(
                       "flex min-h-8 min-w-0 cursor-pointer items-center gap-2.5 overflow-clip rounded-lg text-left transition-colors duration-150 outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring",
-                      "-mx-2 -my-1.5 w-[calc(100%+1rem)] p-2 group-data-[collapsible=icon]:mx-0 group-data-[collapsible=icon]:my-0 group-data-[collapsible=icon]:size-8 group-data-[collapsible=icon]:w-8 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0 group-data-[collapsible=icon]:p-0"
+                      // It takes 36px of the foot, open and in the rail: the
+                      // picture never moves up or down.
+                      "-mx-2 -my-1.5 w-[calc(100%+1rem)] p-2 group-data-[collapsible=icon]:mx-0 group-data-[collapsible=icon]:my-0.5 group-data-[collapsible=icon]:size-8 group-data-[collapsible=icon]:w-8 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0 group-data-[collapsible=icon]:p-0"
                     )}
                   >
                     {avatar}
@@ -262,7 +272,9 @@ export function OperatorBadge({
               : "You will need to sign in again to access this panel."
           }
           action={logoutLabel}
-          onConfirm={resolvedLogout}
+          onConfirm={() => {
+            if (!askBeforeLeaving(resolvedLogout)) return resolvedLogout()
+          }}
           returnFocus={() => triggerRef.current}
         />
       ) : null}

@@ -82,13 +82,13 @@ export function SecretField({
       />
       <InputGroupAddon
         align="inline-end"
-        className="py-0 pr-1 has-[>button]:mr-0 has-[>button]:pr-1 max-sm:gap-1 max-sm:pr-0.5 max-sm:has-[>button]:pr-0.5 pointer-coarse:pr-0.5 pointer-coarse:has-[>button]:pr-0.5 pointer-coarse:has-[>button~button]:gap-1"
+        // In a 40px field a button has 8px at its side, as above it. On touch
+        // the input ends where the first button's 40px hit area starts.
+        className="py-0 has-[>button]:mr-0 max-sm:has-[>button]:pr-[7px] pointer-coarse:pl-2 pointer-coarse:has-[>button]:pr-[7px]"
       >
         <InputGroupButton
           size="icon-xs"
-          className="max-sm:size-9 pointer-coarse:size-9"
           aria-label={shown ? `Hide ${label}` : `Show ${label}`}
-          aria-pressed={shown}
           onClick={() => setShown((value) => !value)}
         >
           {shown ? <EyeOffIcon aria-hidden /> : <EyeIcon aria-hidden />}
@@ -97,7 +97,7 @@ export function SecretField({
           value={value}
           label={label}
           size="icon-xs"
-          className="max-sm:size-9 pointer-coarse:size-9"
+          className="rounded-sm"
         />
       </InputGroupAddon>
     </InputGroup>
@@ -116,7 +116,7 @@ export function SecretField({
       <Button
         type="button"
         variant="outline"
-        className="min-w-24 self-start max-sm:h-10 sm:self-auto pointer-coarse:h-10"
+        className="min-w-24 self-start max-sm:h-10 sm:self-auto"
         onClick={rotated ? onUndo : onRotate}
       >
         <Icon data-icon="inline-start" aria-hidden />

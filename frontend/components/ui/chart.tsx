@@ -12,6 +12,7 @@ import {
 } from "recharts"
 
 import { formatNumber } from "@/lib/format"
+import { DURATION, EASE_OUT } from "@/lib/motion"
 
 // Format: { THEME_NAME: CSS_SELECTOR }
 const THEMES = { light: "", dark: ".dark" } as const
@@ -24,10 +25,9 @@ type ChartAnimationEasing = NonNullable<
 
 // Recharts parses cubic-bezier(...) in both JS easing and tooltip CSS
 // transitions even though its AnimationTiming type only lists keywords.
-const CHART_ANIMATION_EASING =
-  "cubic-bezier(0.22, 1, 0.36, 1)" as ChartAnimationEasing
-const CHART_ANIMATION_DURATION = 400
-const CHART_TOOLTIP_DURATION = 120
+const CHART_ANIMATION_EASING = EASE_OUT as ChartAnimationEasing
+const CHART_ANIMATION_DURATION = DURATION.chart
+const CHART_TOOLTIP_DURATION = DURATION.quick
 // Hover-intent delay on cold entry so sweeping the pointer across a donut or
 // chart never blinks tooltips; moving across adjacent slices within the warm
 // window stays instant.
@@ -167,7 +167,7 @@ function ChartContainer({
         data-slot="chart"
         data-chart={chartId}
         className={cn(
-          "flex aspect-video min-w-0 justify-center overflow-visible text-xs [&_.recharts-cartesian-axis-tick-value]:fill-muted-foreground [&_.recharts-cartesian-axis-tick-value]:tabular-nums [&_.recharts-cartesian-grid_line[stroke='#ccc']]:stroke-border [&_.recharts-curve.recharts-tooltip-cursor]:stroke-(--chart-cursor) [&_.recharts-dot[stroke='#fff']]:stroke-transparent [&_.recharts-layer]:outline-hidden [&_.recharts-polar-grid_[stroke='#ccc']]:stroke-border [&_.recharts-radial-bar-background-sector]:fill-track [&_.recharts-rectangle.recharts-tooltip-cursor]:fill-hover [&_.recharts-reference-line_[stroke='#ccc']]:stroke-border [&_.recharts-area-area]:[fill-opacity:var(--chart-area)] [&_.recharts-sector]:outline-hidden [&_.recharts-sector[stroke='#fff']]:stroke-transparent [&_.recharts-surface]:outline-hidden [&_.recharts-tooltip-wrapper:has([data-slot=chart-tooltip][data-state=pending])]:invisible! [&_.recharts-tooltip-wrapper:has([data-slot=chart-tooltip][data-state=pending])]:transition-none! [&_.recharts-tooltip-wrapper:not(.recharts-tooltip-wrapper-left):not(.recharts-tooltip-wrapper-right)]:invisible! [&_.recharts-tooltip-wrapper:not(.recharts-tooltip-wrapper-left):not(.recharts-tooltip-wrapper-right)]:transition-none!",
+          "flex aspect-video min-w-0 justify-center overflow-visible text-xs [&_.recharts-cartesian-axis-tick-value]:fill-muted-foreground [&_.recharts-cartesian-axis-tick-value]:tabular-nums [&_.recharts-cartesian-grid_line[stroke='#ccc']]:stroke-border [&_.recharts-curve.recharts-tooltip-cursor]:stroke-(--chart-cursor) [&_.recharts-dot[stroke='#fff']]:stroke-transparent [&_.recharts-layer]:outline-hidden [&_.recharts-polar-grid_[stroke='#ccc']]:stroke-border [&_.recharts-radial-bar-background-sector]:fill-track [&_.recharts-rectangle.recharts-tooltip-cursor]:fill-hover [&_.recharts-reference-line_[stroke='#ccc']]:stroke-border [&_.recharts-area-area]:[fill-opacity:var(--chart-area)] [&_.recharts-sector]:outline-hidden [&_.recharts-sector[stroke='#fff']]:stroke-transparent [&_.recharts-surface]:outline-hidden [&_[class^=recharts-zIndex-layer]]:outline-hidden [&_.recharts-tooltip-wrapper:has([data-slot=chart-tooltip][data-state=pending])]:invisible! [&_.recharts-tooltip-wrapper:has([data-slot=chart-tooltip][data-state=pending])]:transition-none! [&_.recharts-tooltip-wrapper:not(.recharts-tooltip-wrapper-left):not(.recharts-tooltip-wrapper-right)]:invisible! [&_.recharts-tooltip-wrapper:not(.recharts-tooltip-wrapper-left):not(.recharts-tooltip-wrapper-right)]:transition-none!",
           className
         )}
         {...props}
@@ -372,7 +372,7 @@ function ChartTooltipContent({
       className={cn(
         "grid min-w-32 items-start gap-1.5 rounded-lg border border-popup-line bg-popover bg-clip-border px-2.5 py-1.5 text-xs text-popover-foreground shadow-popup outline-hidden",
         shown
-          ? "animate-in fade-in-0 zoom-in-95 duration-120 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:animate-none"
+          ? "animate-in fade-in-0 zoom-in-95 duration-100 ease-out motion-reduce:animate-none"
           : "invisible opacity-0",
         className
       )}

@@ -9,7 +9,7 @@ export type { AshyMeta } from "@/lib/ashy-meta"
  * used by the shell.
  */
 export interface KitConfig extends AshyMeta {
-  /** The product's mark (DESIGN.md › Icons): lucide first, else custom SVG. */
+  /** The product's mark (docs: /foundations/icons): lucide first, else custom SVG. */
   icon: ProductIcon
   /** Optional full-bleed brand logo URL (e.g. `"/logo.svg"`) rendered at 32px in the sidebar without the primary tile. */
   logo?: string

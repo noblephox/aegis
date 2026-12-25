@@ -6,7 +6,7 @@ import {
 } from "@/lib/utils"
 
 /*
- * The in-app trail store (DESIGN.md §7 Shell and navigation): keeps a small
+ * The in-app trail store (docs/DESIGN_GUIDELINES.md §2): keeps a small
  * stack of the pages visited in this tab so "← Back to ..." retraces the
  * journey instead of always jumping to the section list.
  *
@@ -24,14 +24,22 @@ let loaded = false
 let knownBasePath = ""
 const listeners = new Set<() => void>()
 
+/** How this document was opened: "navigate", "reload" or "back_forward". */
+export function documentCameBy() {
+  const [entry] = performance.getEntriesByType?.("navigation") ?? []
+  return (entry as PerformanceNavigationTiming | undefined)?.type
+}
+
 function load() {
   if (loaded || typeof window === "undefined") return
   loaded = true
   // A typed URL, a bookmark or a link from another site starts a new
-  // journey: "Back to" then means the parent, not some earlier visit.
-  let sameOrigin = false
+  // journey: "Back to" then means the parent, not some earlier visit. A reload,
+  // or Back from another site, goes on with this one.
+  const how = documentCameBy()
+  let sameOrigin = how === "reload" || how === "back_forward"
   try {
-    sameOrigin =
+    sameOrigin ||=
       !!document.referrer &&
       new URL(document.referrer).origin === window.location.origin
   } catch {
@@ -121,11 +129,7 @@ export function syncTrailUrl(appPathname?: string) {
     appPathname ?? stripBasePath(window.location.pathname, knownBasePath)
   const url = path + window.location.search
   const top = trail[trail.length - 1]
-  if (
-    top &&
-    normalizePath(top.path) === normalizePath(path) &&
-    top.url !== url
-  )
+  if (top && normalizePath(top.path) === normalizePath(path) && top.url !== url)
     save([...trail.slice(0, -1), { ...top, url }])
 }
 
@@ -146,4 +150,18 @@ export function retitleTrail(path: string) {
  */
 export function trailLabel(entry: { path: string; title: string }) {
   return entry.title.split(" · ")[0]?.trim() || "previous page"
+}
+
+/** Clears the in-memory and sessionStorage navigation trail (e.g. on vault lock). */
+export function clearTrail(): void {
+  trail = []
+  loaded = false
+  if (typeof window !== "undefined") {
+    try {
+      window.sessionStorage.removeItem(KEY)
+    } catch {
+      // Ignore storage restrictions.
+    }
+  }
+  for (const listener of listeners) listener()
 }

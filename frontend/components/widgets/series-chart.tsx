@@ -7,8 +7,11 @@ import {
   CartesianGrid,
   ComposedChart,
   Line,
+  Rectangle,
+  usePlotArea,
   XAxis,
   YAxis,
+  ZIndexLayer,
 } from "recharts"
 
 import {
@@ -28,23 +31,133 @@ import {
   type ValueUnit,
 } from "@/components/widgets/chart-card"
 import { useReducedMotion } from "@/components/widgets/sparkline"
-import { valueAxisWidth } from "@/components/kit/time-series"
+import {
+  AXIS_LABEL_LOOK,
+  LINE_DASH,
+  valueAxisWidth,
+} from "@/components/kit/time-series"
+import { useRootFont } from "@/hooks/use-root-font"
 import { seriesCaption } from "@/lib/chart-caption"
 import { compact, num } from "@/lib/format"
+import { textWidth } from "@/lib/text-width"
 import { cn } from "@/lib/utils"
 
 export type SeriesShape = "line" | "dashed" | "area" | "bar"
 
 const BAR_RADIUS: [number, number, number, number] = [4, 4, 0, 0]
 const CHART_MARGIN = { top: 8, right: 4, bottom: 0, left: 0 }
-const BAR_CURSOR = { fill: "var(--state-hover)" }
 const LINE_CURSOR = { stroke: "var(--chart-cursor)", strokeWidth: 1 }
+/** Over the grid and areas, under the bars: Recharts' own layer for a band. */
+const BAND_LAYER = 200
+/** The least room between two labels of the x axis. */
+const LABEL_GAP = 8
+
+/**
+ * The hover band behind a bar. Recharts draws one only in a `BarChart`; a
+ * `ComposedChart` gets a line. Recharts passes the props but `rows`, and
+ * `ChartContainer` colours it.
+ */
+function BarCursor({
+  rows,
+  points,
+  top,
+  width = 0,
+  height,
+  className,
+}: {
+  rows: number
+  points?: readonly { x: number }[]
+  top?: number
+  width?: number
+  height?: number
+  className?: string
+}) {
+  if (!points?.length) return null
+  const band = width / rows
+  return (
+    <ZIndexLayer zIndex={BAND_LAYER}>
+      <Rectangle
+        className={className}
+        x={points[0].x - band / 2}
+        y={top}
+        width={band}
+        height={height}
+      />
+    </ZIndexLayer>
+  )
+}
+
+/**
+ * Which rows the x axis names: every one, every second, every third, whichever
+ * fits `width`. One step, counted back from the newest row, which always has
+ * its name.
+ */
+export function namedRows(
+  names: readonly string[],
+  width: number,
+  hasBars: boolean,
+  rootFontPx = 16
+) {
+  const last = names.length - 1
+  // A row with bars has a band of its own; a line runs from edge to edge.
+  const each = width / (hasBars ? names.length : Math.max(1, last))
+  const half = names.map(
+    (name) => (textWidth(name, AXIS_LABEL_LOOK) * rootFontPx) / 16 / 2
+  )
+  // Recharts keeps the last name inside the chart: it moves to its neighbour.
+  const moved = Math.max(
+    0,
+    half[last] - CHART_MARGIN.right - (hasBars ? each / 2 : 0)
+  )
+  const fits = (step: number) => {
+    for (let i = last; i >= step; i -= step) {
+      const room = step * each - (i === last ? moved : 0)
+      if (room < half[i] + LABEL_GAP + half[i - step]) return false
+    }
+    return true
+  }
+  let step = 1
+  while (!fits(step)) step++
+  return names.flatMap((_, i) => ((last - i) % step ? [] : [i]))
+}
+
+/** The x axis, by row number: two rows may have the same name. */
+function RowAxis({
+  data,
+  xKey,
+  hasBars,
+}: {
+  data: readonly Record<string, string | number>[]
+  xKey: string
+  hasBars: boolean
+}) {
+  const width = usePlotArea()?.width ?? 0
+  const rootFontPx = useRootFont()
+  const axis = useMemo(() => {
+    const names = data.map((row) => String(row[xKey] ?? ""))
+    return {
+      ticks: namedRows(names, width, hasBars, rootFontPx),
+      tickFormatter: (row: number) => names[row],
+    }
+  }, [data, xKey, width, hasBars, rootFontPx])
+  return (
+    <XAxis
+      {...axis}
+      tickLine={false}
+      axisLine={false}
+      tickMargin={8}
+      // The step has seen to the room.
+      minTickGap={0}
+    />
+  )
+}
 
 /**
  * Figures over categories or time: any mix of lines, dashed lines, areas and
  * bars on one axis (a `ComposedChart`). `data` is one row per x position;
  * each series reads its `key` from the row and `xKey` names the label.
  * Bars stack when `stacked`. It draws in on load (not under reduced motion).
+ * `height` is the least it takes: it grows with a card stretched to its neighbour.
  *
  * A screen reader hears `summary` (what the chart is) and then the figures,
  * from the data: the range, and each series' latest, high and low.
@@ -78,6 +191,7 @@ export function SeriesChart({
   className?: string
 }) {
   const reduced = useReducedMotion()
+  const rootFontPx = useRootFont()
   const config = useMemo<ChartConfig>(
     () =>
       Object.fromEntries(
@@ -139,13 +253,16 @@ export function SeriesChart({
     return (
       <figure
         data-slot="series-chart"
-        className={cn("@container/chart min-w-0 overflow-visible", className)}
+        className={cn(
+          "@container/chart flex min-w-0 grow flex-col overflow-visible",
+          className
+        )}
       >
         <figcaption className="sr-only">{caption}</figcaption>
         <div
           aria-hidden
           style={heightStyle}
-          className="flex h-(--chart-h-sm) w-full items-center justify-center rounded-lg border border-dashed text-xs text-muted-foreground @[28rem]/chart:h-(--chart-h)"
+          className="flex h-(--chart-h-sm) w-full grow items-center justify-center rounded-lg border border-dashed text-xs text-muted-foreground @[28rem]/chart:h-(--chart-h)"
         >
           No data
         </div>
@@ -155,13 +272,16 @@ export function SeriesChart({
   return (
     <figure
       data-slot="series-chart"
-      className={cn("@container/chart min-w-0 overflow-visible", className)}
+      className={cn(
+        "@container/chart flex min-w-0 grow flex-col overflow-visible",
+        className
+      )}
     >
       <figcaption className="sr-only">{caption}</figcaption>
       <ChartContainer
         aria-hidden
         config={config}
-        className="aspect-auto h-(--chart-h-sm) w-full @[28rem]/chart:h-(--chart-h)"
+        className="aspect-auto h-(--chart-h-sm) w-full grow @[28rem]/chart:h-(--chart-h)"
         style={heightStyle}
         // Its real height before it is measured, so the legend starts in place.
         initialDimension={initialDimension}
@@ -172,13 +292,7 @@ export function SeriesChart({
           accessibilityLayer={false}
         >
           <CartesianGrid vertical={false} />
-          <XAxis
-            dataKey={xKey}
-            tickLine={false}
-            axisLine={false}
-            tickMargin={8}
-            minTickGap={8}
-          />
+          <RowAxis data={data} xKey={xKey} hasBars={hasBars} />
           <YAxis
             tickLine={false}
             axisLine={false}
@@ -186,16 +300,19 @@ export function SeriesChart({
               data as Record<string, unknown>[],
               series.map((item) => item.key),
               (value) => print(value),
-              { stacked, min: 44 }
+              { stacked, min: 44, rootFontPx }
             )}
             tickFormatter={(value: number) => print(value)}
           />
           <ChartTooltip
-            cursor={hasBars ? BAR_CURSOR : LINE_CURSOR}
+            cursor={hasBars ? <BarCursor rows={data.length} /> : LINE_CURSOR}
             content={
               <ChartTooltipContent
                 indicator="dot"
                 className="min-w-40"
+                labelFormatter={(_, payload) =>
+                  String(payload?.[0]?.payload?.[xKey] ?? "")
+                }
                 valueFormatter={(value, key) =>
                   format && typeof value === "number"
                     ? format(value, key)
@@ -254,7 +371,7 @@ export function SeriesChart({
                 stroke={color}
                 strokeLinecap="round"
                 strokeWidth={1.5}
-                strokeDasharray={shape === "dashed" ? "4 4" : undefined}
+                strokeDasharray={shape === "dashed" ? LINE_DASH : undefined}
                 {...motion}
               />
             )

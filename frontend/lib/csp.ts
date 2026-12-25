@@ -3,7 +3,8 @@ import { NextResponse, type NextRequest } from "next/server"
 import { authConnectOrigins, getAuthConfig } from "@/lib/auth"
 
 /**
- * The Content-Security-Policy, with a fresh nonce per request (DESIGN.md §15).
+ * The Content-Security-Policy, with a fresh nonce per request
+ * (docs/BUILDING_WITH_ASHY.md, "Strict CSP nonces").
  *
  * Scripts run only with this request's nonce (`'strict-dynamic'` lets the
  * scripts Next loads load their own chunks), so an injected <script> or

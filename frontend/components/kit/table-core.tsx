@@ -17,23 +17,32 @@ import { ListChecksIcon } from "lucide-react"
 
 import { BulkBar, tableHome } from "@/components/kit/bulk-bar"
 import { useAshy } from "@/components/kit/ashy-context"
-import { contentWidth, measuringAt } from "@/components/kit/cell-width"
 import {
+  contentWidth,
+  keptWidth,
+  measuringAt,
+} from "@/components/kit/cell-width"
+import {
+  SortSelect,
+  hasOrder,
   ColumnsContextMenu,
   TableFooter,
   TableStrip,
   type ColumnsMenuPoint,
 } from "@/components/kit/columns-menu"
 import { cutTextTitles, titleWhenCut } from "@/components/kit/cut-text"
+import { nodeText } from "@/components/kit/fact-line"
 import { Meter, MeterStack } from "@/components/kit/meter"
 import { NameLine } from "@/components/kit/name-line"
+import { PhoneRow, PhoneRowSkeleton } from "@/components/kit/phone-row"
 import { RowAction, RowLink } from "@/components/kit/row-link"
 import {
   RowSelectContext,
   SelectCell,
+  SelectGlide,
   SelectHead,
   SelectRowCheckbox,
-  useSelectSlide,
+  useSelectColumn,
 } from "@/components/kit/row-select"
 import { SortHead } from "@/components/kit/sort-head"
 import { StatusBadge } from "@/components/kit/status-badge"
@@ -43,6 +52,8 @@ import {
   buildTableBudgetCss,
   columnCellPx,
   columnHeadPx,
+  FIT_WIDTH,
+  MAX_FIT_PX,
   columnHeadStyle,
   columnWrapContentClass,
   parseLegacyResponsiveVisibility,
@@ -54,31 +65,34 @@ import {
   type ColumnLayout,
   type ListColumn,
 } from "@/components/kit/table-columns"
+import { Tag } from "@/components/kit/tag"
 import { Button } from "@/components/ui/button"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
+import { TABLE_CARD } from "@/components/kit/layout"
 import {
   Table,
   TableBody,
   TableCell,
+  TableHead,
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
 import type { ColumnVisibility } from "@/hooks/use-column-visibility"
-import { useColumnWidthsSeen } from "@/hooks/use-column-widths-seen"
+import {
+  useColumnWidthsSeen,
+  useFirstColumnWidths,
+} from "@/hooks/use-column-widths-seen"
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
+import { useKept } from "@/hooks/use-kept"
 import { usePendingPhase } from "@/hooks/use-pending-phase"
 import { useTableColumnBudget } from "@/hooks/use-table-column-budget"
 import type { RowSelection } from "@/hooks/use-row-selection"
-import { num } from "@/lib/format"
+import { num, type Noun } from "@/lib/format"
+import { isListWide, subscribeListTurn } from "@/lib/list-turn"
+import { withMinDuration } from "@/lib/min-duration"
 import { safeHref } from "@/lib/safe-href"
 import { offPage, type BulkContext } from "@/lib/selection"
+import { DEFAULT_SORT, sortOption, type SortOption } from "@/lib/sort-options"
 import { cn } from "@/lib/utils"
 
 /**
@@ -95,7 +109,7 @@ export type TableProps<T> = {
   rowHref?: (row: T) => string
   /** Drawer/dialog row opener (accessible stretched `<button>` sibling to `rowHref`). */
   onRowOpen?: (row: T) => void
-  /** Highlight the currently inspected row (matching the row id). */
+  /** The row whose details are open (matching the row id): `aria-current` on its button, no fill. */
   activeRowId?: string | null
   /** The row link/button's accessible name ("Open invoice 2041"); default "Open row". */
   rowLabel?: (row: T) => string
@@ -103,14 +117,19 @@ export type TableProps<T> = {
   rowEvents?: (
     row: T
   ) => Pick<React.HTMLAttributes<HTMLElement>, "onContextMenu" | "onKeyDown">
-  /** First load: skeleton rows instead of the empty row; with rows, they dim and are marked busy. */
+  /** The request is running (no delay of your own). First load: skeleton rows. After that what stands
+   *  here, rows or the empty message, stays as it is, and dims once the answer takes longer than 150ms. */
   loading?: boolean
+  /** A quiet refresh runs that nobody asked for (`polling` of usePoll, useLive): `aria-busy` only,
+   *  nothing dims. */
+  polling?: boolean
   empty: React.ReactNode
   /**
    * Below `sm`, a list of two-line rows in place of the table. Without it
-   * the kit builds each row from the columns (`PhoneRow`): the name column,
+   * the kit builds each row (a `PhoneRow`) from the columns: the name column,
    * its StatusBadge at the right, the other priority 1-2 columns as one
-   * muted line, the row menu at the end. A table never scrolls sideways.
+   * muted line, the row menu at the end. When the columns do not say it
+   * well, return a `PhoneRow` of your own. A table never scrolls sideways.
    */
   mobileRow?: (row: T) => React.ReactNode
   /**
@@ -166,8 +185,9 @@ export type TableProps<T> = {
   ) => React.ReactNode
   /** A bulk action is running (`useBulkRunner().busy`): the bar is busy. */
   bulkBusy?: boolean
-  /** "3 items selected". */
-  selectionNoun?: { one: string; other: string }
+  /** "3 items selected": "item", or `{ one: "policy", other: "policies" }`
+   *  where an s does not make the plural. `bulkResult` takes the same. */
+  selectionNoun?: Noun
   /** The row checkbox's name ("Select invoice 2041"); default "Select "
    *  and the text of the row's name column (`rowName`), else "Select row". */
   selectLabel?: (row: T) => string
@@ -176,12 +196,11 @@ export type TableProps<T> = {
 
 /** A column as the core draws it: a `ListColumn` over the rows it is handed. */
 export type CoreColumn<R> = ListColumn<R> & {
-  /** The widest-cell measure for one row (px on one line); null: can't be known. Default: `contentWidth` of `cell`. */
-  measure?: (row: R, index: number) => number | null
   /** The head is a sort button (its width counts the arrow). */
   sortable?: boolean
   /** The cell's elements to read, not draw (its StatusBadge, its name's
-   *  text): `cell` when that wraps them in a component. Default: `cell`. */
+   *  text, how wide it is): `cell` when that wraps them in a component.
+   *  undefined: they can't be known. Default: `cell`. */
   read?: (row: R, ctx: { index: number }) => React.ReactNode
 }
 
@@ -197,34 +216,12 @@ export type HeadCell = {
   onSort?: (event: React.MouseEvent<HTMLButtonElement>) => void
 }
 
-const SM_QUERY = "(min-width: 640px)"
-
-function subscribeSm(onChange: () => void) {
-  if (
-    typeof window === "undefined" ||
-    typeof window.matchMedia !== "function"
-  ) {
-    return () => {}
-  }
-  const mql = window.matchMedia(SM_QUERY)
-  mql.addEventListener("change", onChange)
-  return () => mql.removeEventListener("change", onChange)
-}
-
-function getSmSnapshot(): boolean | null {
-  if (
-    typeof window === "undefined" ||
-    typeof window.matchMedia !== "function"
-  ) {
-    return true
-  }
-  return window.matchMedia(SM_QUERY).matches
-}
-
 // On SSR the viewport width is unknown: returning `null` renders both the
 // `max-sm:hidden` desktop table and `sm:hidden` phone rows so mobile SSR paints
 // real rows (matching `SkeletonTable`) with zero hydration mismatch, then
-// immediately unmounts the inactive branch post-hydration.
+// immediately unmounts the inactive branch post-hydration. From then on CSS hides
+// neither: at 640px it would hide the one before React has drawn the other, and
+// a page with no rows for that moment loses its place (lib/list-turn.ts).
 const getSmServerSnapshot = (): boolean | null => null
 
 const HIDDEN_TOKEN = /(^|\s)hidden(\s|$)/
@@ -234,32 +231,13 @@ export function hiddenByWidth(className: string | undefined) {
   return HIDDEN_TOKEN.test(className ?? "")
 }
 
-/** A cell's own words: its text, a NameLine's name, a StatusBadge's label. */
-export function nodeText(node: React.ReactNode): string {
-  if (node === null || node === undefined || typeof node === "boolean")
-    return ""
-  if (typeof node === "string" || typeof node === "number") return String(node)
-  if (Array.isArray(node)) return node.map(nodeText).join("")
-  if (!isValidElement(node)) return ""
-  const props = node.props as {
-    children?: React.ReactNode
-    className?: string
-    look?: { label?: string }
-  }
-  if (node.type === StatusBadge)
-    return props.children ? nodeText(props.children) : (props.look?.label ?? "")
-  if (
-    typeof node.type === "string" &&
-    /\bsr-only\b/.test(props.className ?? "")
-  )
-    return ""
-  return nodeText(props.children)
-}
-
 type NameLineElement = React.ReactElement<React.ComponentProps<typeof NameLine>>
 
 const isStatusCell = (node: React.ReactNode) =>
   isValidElement(node) && node.type === StatusBadge
+
+const isTagCell = (node: React.ReactNode) =>
+  isValidElement(node) && node.type === Tag
 
 const isTimeCell = (node: React.ReactNode): boolean => {
   if (!isValidElement(node)) return false
@@ -274,11 +252,12 @@ const isTimeCell = (node: React.ReactNode): boolean => {
 /**
  * Compact inline summary for `<Meter>` / `<MeterStack>` inside `PhoneRow`'s
  * single-line metadata strip so stacked visual bars never inflate phone rows.
+ * A stack gives a list: each of its meters is a fact of its own.
  */
 function phoneMeterSummary(node: React.ReactNode): React.ReactNode | null {
   if (!isValidElement(node)) return null
   if (node.type === Meter) {
-    const { label, value, max, format, warnAt = 1, dangerAt } =
+    const { label, value, max, format, warnAt, dangerAt } =
       node.props as React.ComponentProps<typeof Meter>
     const inlineValue = format
       ? format(value)
@@ -287,7 +266,7 @@ function phoneMeterSummary(node: React.ReactNode): React.ReactNode | null {
         : `${num(value)}/${num(max)}`
     const ratio = max > 0 ? value / max : 0
     const critical = dangerAt !== undefined && ratio >= dangerAt
-    const hot = !critical && ratio >= warnAt
+    const hot = !critical && warnAt !== undefined && ratio >= warnAt
     return (
       <span className="tabular-nums">
         {label ? <>{label} </> : null}
@@ -302,6 +281,11 @@ function phoneMeterSummary(node: React.ReactNode): React.ReactNode | null {
         >
           {inlineValue}
         </span>
+        {critical || hot ? (
+          <span className="sr-only select-none">
+            {critical ? ", critical" : ", high"}
+          </span>
+        ) : null}
       </span>
     )
   }
@@ -311,12 +295,7 @@ function phoneMeterSummary(node: React.ReactNode): React.ReactNode | null {
       .map((child) => phoneMeterSummary(child))
       .filter((part): part is React.ReactNode => part !== null)
     if (!parts.length) return null
-    return parts.map((part, i) => (
-      <Fragment key={i}>
-        {i > 0 ? " · " : null}
-        {part}
-      </Fragment>
-    ))
+    return parts
   }
   return null
 }
@@ -354,14 +333,14 @@ function nameCell<R>(cells: CellOf<R>[]) {
   return named.find((c) => c.column.hideable === false) ?? named[0]
 }
 
-export type SortOption = { value: string; label: string }
+export type { SortOption }
 
 /**
  * Default phone Sort choices built from a table's sortable columns when a
  * screen passes no `sortOptions`: each column contributes both directions
- * from its header text (`(high)` / `(low)` for numeric or right-aligned
- * figures, `(A–Z)` / `(Z–A)` for text, `(desc)` / `(asc)` when
- * `sortFirst: "desc"` is set on a non-numeric column such as a timestamp).
+ * from its header text, named by what comes first (`sortOption`: a figure's
+ * "(highest)", a time's "(newest)" also when `sortFirst: "desc"` is set on a
+ * column that is not a number).
  */
 export function defaultSortOptions<R>(
   columns: readonly CoreColumn<R>[],
@@ -397,29 +376,18 @@ export function defaultSortOptions<R>(
     const numeric = column.numeric ?? (column.align === "end" && !isTimeColumn)
     const descFirst =
       column.sortFirst === "desc" || (numeric && column.sortFirst !== "asc")
-    const asc: SortOption = {
-      value: field,
-      label: numeric
-        ? `${label} (low)`
-        : column.sortFirst === "desc" || isTimeColumn
-          ? `${label} (asc)`
-          : `${label} (A–Z)`,
-    }
-    const desc: SortOption = {
-      value: `-${field}`,
-      label: numeric
-        ? `${label} (high)`
-        : column.sortFirst === "desc" || isTimeColumn
-          ? `${label} (desc)`
-          : `${label} (Z–A)`,
-    }
+    const kind = numeric
+      ? "number"
+      : column.sortFirst === "desc" || isTimeColumn
+        ? "time"
+        : "text"
+    const asc = sortOption(field, label, kind)
+    const desc = sortOption(`-${field}`, label, kind)
     if (descFirst) built.push(desc, asc)
     else built.push(asc, desc)
   }
   if (built.length === 0) return []
-  return options.includeDefault
-    ? [{ value: "none", label: "Default" }, ...built]
-    : built
+  return options.includeDefault ? [DEFAULT_SORT, ...built] : built
 }
 
 /** "Select alert-router": the checkbox named after the row's name column. */
@@ -432,10 +400,13 @@ export function rowName<R>(columns: CoreColumn<R>[], row: R, index: number) {
  * The phone row a table without `mobileRow` gets, from its columns: the
  * name, its StatusBadge at the right; under them, one muted line of the
  * other columns that show from a narrow table (priority 1-2, the most
- * needed first; a figure carries its head: "Health 99.2%"); the row menu
- * at the end. Columns hidden by the reader or by width stay out.
+ * needed first; a figure carries its head: "Health 99.2%"). A fact that
+ * does not fit on that line is left out whole; only the first is ever cut.
+ * The row menu is at the end. Columns hidden by the reader or by width stay out. Beside a
+ * status, a narrow row (28rem, as in EntityRow) drops the name's descriptive
+ * tag; a dashed one ("Paused") says something the status doesn't and stays.
  */
-function PhoneRow<R>({
+function ColumnsPhoneRow<R>({
   columns,
   row,
   index,
@@ -465,61 +436,67 @@ function PhoneRow<R>({
         c.content !== ""
     )
     .sort((a, b) => (a.column.priority ?? 1) - (b.column.priority ?? 1))
+  const facts = rest.flatMap((c): React.ReactNode[] => {
+    const meters = phoneMeterSummary(c.read)
+    if (meters) return Children.toArray(meters)
+    const head =
+      c.column.align === "end" && typeof c.column.header === "string"
+        ? c.column.header
+        : ""
+    if (!head) return [isTagCell(c.read) ? c.read : c.content]
+    return [
+      <Fragment key={c.column.id}>
+        <span>{head} </span>
+        {c.content}
+      </Fragment>,
+    ]
+  })
   const nameText = name ? nodeText(name.read) || undefined : undefined
   return (
-    <div data-slot="phone-row" className="flex min-w-0 items-center gap-2">
-      <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] gap-1">
-        <div className="flex min-w-0 items-center justify-between gap-2">
-          <div className="flex min-w-0 [&>*]:min-w-0">
-            {name ? (
-              isValidElement(name.read) && name.read.type === NameLine ? (
-                // One line on a phone: a name that wraps in a wide table
-                // truncates here (the row's height stays the list's).
-                cloneElement(name.read as NameLineElement, { wrap: false })
-              ) : (
-                <div
-                  data-cut-text={nameText}
-                  onPointerEnter={titleWhenCut(nameText)}
-                  className="min-w-0 truncate [&_.cell-line>*:not([data-slot=badge]):not([data-slot=tag]):not([data-slot=row-menu])]:min-w-0 [&_.cell-line>*:not([data-slot=badge]):not([data-slot=tag]):not([data-slot=row-menu])]:truncate"
-                >
-                  {name.content}
-                </div>
-              )
-            ) : null}
-          </div>
-          {status ? <div className="shrink-0">{status.content}</div> : null}
+    <PhoneRow
+      name={
+        <div
+          className={cn(
+            "flex min-w-0 [&>*]:min-w-0",
+            // As high as its text, like the name a `mobileRow` gives.
+            "[&_.cell-line]:min-h-5 [&_.cell-line]:leading-5 [&_.cell-line>span>.h-6]:h-5",
+            status &&
+              "@max-[28rem]/row:[&_[data-slot=name-line]>[data-slot=tag]:not(.border-transparent)]:hidden"
+          )}
+        >
+          {name ? (
+            isValidElement(name.read) && name.read.type === NameLine ? (
+              // One line on a phone: a name that wraps in a wide table
+              // truncates here (the row's height stays the list's).
+              cloneElement(name.read as NameLineElement, { wrap: false })
+            ) : (
+              <div
+                data-cut-text={nameText}
+                onPointerEnter={titleWhenCut(nameText)}
+                className="min-w-0 truncate [&_.cell-line>*:not([data-slot=badge]):not([data-slot=tag]):not([data-slot=row-menu])]:min-w-0 [&_.cell-line>*:not([data-slot=badge]):not([data-slot=tag]):not([data-slot=row-menu])]:truncate"
+              >
+                {name.content}
+              </div>
+            )
+          ) : null}
         </div>
-        {rest.length ? (
-          // Cut sideways only: a chip's 40px touch area reaches over and under.
-          <div className="min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap text-xs text-muted-foreground tabular-nums [&>div]:inline-flex [&>div]:min-h-0 [&>div]:items-center [&>div]:align-baseline [&>div]:leading-[inherit]">
-            {rest.map((c, at) => {
-              const meterSummary = phoneMeterSummary(c.read)
-              return (
-                <Fragment key={c.column.id}>
-                  {at > 0 ? " · " : null}
-                  {meterSummary ?? (
-                    <>
-                      {c.column.align === "end" &&
-                      typeof c.column.header === "string" &&
-                      c.column.header ? (
-                        <span>{c.column.header} </span>
-                      ) : null}
-                      {c.content}
-                    </>
-                  )}
-                </Fragment>
-              )
-            })}
-          </div>
-        ) : null}
-      </div>
-      {menu ? (
-        // The menu keeps the row at its height (one line: 44px) with consistent -mr-2 (8px) right inset.
-        <div className="-my-1.5 -mr-2 shrink-0">{menu.content}</div>
-      ) : null}
-    </div>
+      }
+      badge={status?.content}
+      facts={facts}
+      menu={menu?.content}
+    />
   )
 }
+
+/** The ring of the focused table, inside its card's rounded edge and over the
+ *  rows, as the phone list draws its own. */
+const TABLE_RING =
+  "relative has-[table[data-table-home]:focus-visible]:before:pointer-events-none has-[table[data-table-home]:focus-visible]:before:absolute has-[table[data-table-home]:focus-visible]:before:inset-0 has-[table[data-table-home]:focus-visible]:before:z-1 has-[table[data-table-home]:focus-visible]:before:rounded-[inherit] has-[table[data-table-home]:focus-visible]:before:ring-2 has-[table[data-table-home]:focus-visible]:before:ring-ring has-[table[data-table-home]:focus-visible]:before:content-[''] has-[table[data-table-home]:focus-visible]:before:ring-inset"
+
+/** What stands while its replacement is asked for. The fade is only on the way
+ *  in: with the class gone, the new rows are there in full at once. */
+export const DIMMED =
+  "opacity-60 transition-opacity duration-150 ease-out dark:opacity-50"
 
 /**
  * The one table under `ListTable` and `DataTable`. The wrappers hand it the
@@ -560,6 +537,8 @@ export function TableCore<T, R>({
   heads,
   rows,
   measureRows = rows,
+  total = rows.length,
+  searched,
   rowKey,
   original,
   visibility,
@@ -569,10 +548,12 @@ export function TableCore<T, R>({
   rowLabel,
   rowEvents,
   loading = false,
+  polling = false,
   empty,
   mobileRow,
   sortOptions,
   sort,
+  defaultSort = "none",
   onSortChange,
   density = "default",
   multiline = false,
@@ -606,11 +587,17 @@ export function TableCore<T, R>({
   rows: R[]
   /** The rows the column widths are worked out from (default: `rows`). */
   measureRows?: R[]
+  /** Rows on every page (default: this page's). */
+  total?: number
+  /** The wrapper's own search text is set (`DataTable` `globalFilter`). */
+  searched?: boolean
   rowKey: (row: R) => string
   original: (row: R) => T
   visibility: ColumnVisibility
   /** The current sort, for the phone Sort select. */
   sort?: string
+  /** The order the list opens with; nobody chose it, so nothing shows it as set. */
+  defaultSort?: string
   onSortChange?: (sort: string) => void
   skeletonRows: number
   pager?: React.ReactNode
@@ -629,8 +616,8 @@ export function TableCore<T, R>({
     (ColumnsMenuPoint & { fromFooter?: boolean }) | null
   >(null)
   const viewport = useSyncExternalStore(
-    subscribeSm,
-    getSmSnapshot,
+    subscribeListTurn,
+    isListWide,
     getSmServerSnapshot
   )
   // Below `sm` every table is a list of phone rows (its own `mobileRow`,
@@ -653,7 +640,7 @@ export function TableCore<T, R>({
     [isSelectModeControlled, onSelectModeChange]
   )
 
-  const select = useSelectSlide(
+  const select = useSelectColumn(
     Boolean(selection && (selectionMode === "always" || selectModeActive)),
     selectionMode === "toggle"
   )
@@ -669,11 +656,15 @@ export function TableCore<T, R>({
     seq: number
     controller: AbortController | null
   }>({ seq: 0, controller: null })
+  // The ids of "Select all N" are on their way: the bar shows it, and its
+  // actions wait, so none runs on the selection from before.
+  const [selectingAll, setSelectingAll] = useState(false)
 
   const cancelSelectAll = useCallback(() => {
     selectAllReqRef.current.seq += 1
     selectAllReqRef.current.controller?.abort()
     selectAllReqRef.current.controller = null
+    setSelectingAll(false)
   }, [])
 
   const selectionVersion = selection?.version
@@ -715,8 +706,7 @@ export function TableCore<T, R>({
         : null
     const hadFocusInTable = Boolean(
       prev &&
-        (root.current?.contains(prev) ||
-          prev.closest('[data-slot="bulk-bar"]'))
+      (root.current?.contains(prev) || prev.closest('[data-slot="bulk-bar"]'))
     )
     selection?.clear()
     setSelectMode(false)
@@ -837,21 +827,31 @@ export function TableCore<T, R>({
   )
   // Hold initial skeleton once revealed (>= 150ms) so responses landing right
   // after reveal dwell calmly instead of flashing for a few frames.
-  const initialLoading = loading && rows.length === 0
+  // `measureRows` are there before the browser's own filters: with some of
+  // them the message is about those filters, and waits for no answer.
+  const waiting = loading && rows.length === 0 && measureRows.length === 0
+  // The message belongs to the answer on screen: it stays, word for word, until
+  // the next one. None yet, or rows taken away: a list's first load.
+  const message = useKept<React.ReactNode>(
+    rows.length > 0 || waiting ? null : (empty ?? ""),
+    waiting
+  )
+  const initialLoading = waiting && message === null
   const skeletonHold = usePendingPhase(initialLoading, {
     delayMs: 150,
     minVisibleMs: 400,
     fadeOutMs: 0,
   }).show
   const showSkeleton = initialLoading || skeletonHold
-  // Stale rows under a pending answer: dimmed with hysteresis so fast (<150ms)
-  // refreshes never flash, while aria-busy stays immediate for Pager anchoring.
-  const refreshing = loading && rows.length > 0
-  const refreshDim = usePendingPhase(refreshing, {
+  // What an answer will replace is dimmed once that takes longer than 150ms, and
+  // only until then: the new rows stand in full at once, with no hold and no
+  // fade. aria-busy tells of the request from its first moment.
+  const refreshing = loading && !showSkeleton
+  const refreshSlow = usePendingPhase(refreshing, {
     delayMs: 150,
-    minVisibleMs: 300,
-    fadeOutMs: 0,
+    minVisibleMs: 0,
   }).show
+  const dim = refreshing && refreshSlow && DIMMED
   // An empty result is a message, not a table with no rows under a header.
   const showHeader = showSkeleton || rows.length > 0
   const useFixedLayout =
@@ -885,36 +885,56 @@ export function TableCore<T, R>({
               Boolean(c.wrap) ||
               (!c.width && parseWidthClassPx(c.className) === null)
           )
-          .map((c) => c.id)
+          .flatMap((c) => [c.id, `keep:${c.id}`])
       ),
     [shown]
   )
-  const cellPx = useColumnWidthsSeen(
-    useMemo(() => {
-      const widest: Record<string, number> = {}
-      if (!useFixedLayout) return widest
-      measuringAt(panelNow, () =>
-        shown.forEach((c, at) => {
-          if (!measureRows.length || c.cellKind === "menu") return
-          let width = 0
-          for (let index = 0; index < measureRows.length; index++) {
-            const row = measureRows[index]
-            const cell = c.measure
-              ? c.measure(row, index)
-              : contentWidth(c.cell(row, { index }))
-            if (cell === null) return
-            width = Math.max(width, cell)
-          }
-          widest[c.id] = columnCellPx(width, {
-            left: at === 0 && !alwaysSelectColumn,
-            right: at === shown.length - 1,
-          })
-        })
-      )
-      return widest
-    }, [measureRows, shown, useFixedLayout, panelNow, alwaysSelectColumn]),
-    lockedWidthIds
-  )
+  // `<id>` is a column's widest cell, `keep:<id>` its widest identifier or chip.
+  const widestNow = useMemo(() => {
+    const widest: Record<string, number> = {}
+    if (!useFixedLayout) return widest
+    measuringAt(panelNow, () =>
+      shown.forEach((c, at) => {
+        if (!measureRows.length || c.cellKind === "menu") return
+        const mayCut = lockedWidthIds.has(c.id)
+        const edge = {
+          left: at === 0 && !alwaysSelectColumn,
+          right: at === shown.length - 1,
+        }
+        let width = 0
+        let kept = 0
+        for (let index = 0; index < measureRows.length; index++) {
+          const row = measureRows[index]
+          const node = (c.read ?? c.cell)(row, { index })
+          const cell = node === undefined ? null : contentWidth(node)
+          if (cell === null) return
+          width = Math.max(width, cell)
+          if (!mayCut) continue
+          const whole = c.width === FIT_WIDTH ? cell : keptWidth(node)
+          if (whole > kept && columnCellPx(whole, edge) <= MAX_FIT_PX)
+            kept = whole
+        }
+        widest[c.id] = columnCellPx(width, edge)
+        if (kept > 0) widest[`keep:${c.id}`] = columnCellPx(kept, edge)
+      })
+    )
+    return widest
+  }, [
+    measureRows,
+    shown,
+    useFixedLayout,
+    panelNow,
+    alwaysSelectColumn,
+    lockedWidthIds,
+  ])
+  const cellPx = useColumnWidthsSeen(widestNow, lockedWidthIds)
+  // Which columns show is settled with the first rows: a page, a filter or a
+  // live row that is wider may widen a column, never drop one.
+  const settledPx = useFirstColumnWidths(widestNow)
+  // Until the first rows, which columns fit is a guess: the head stays an empty
+  // line, as in SkeletonTable, so none is shown and taken away.
+  const noRowsYet =
+    useFixedLayout && !measureRows.length && !Object.keys(cellPx).length
   const budgetItems = useMemo<ColumnBudgetItem[]>(
     () =>
       shown.map((c, at) => {
@@ -934,16 +954,25 @@ export function TableCore<T, R>({
               ? undefined
               : columnHeadPx(headWidth, {
                   sortable: c.sortable,
-                  leftEdge: at === 0 && !alwaysSelectColumn,
+                  leftEdge: at === 0,
                   rightEdge: at === shown.length - 1,
                 }),
           cellPx: cellPx[c.id],
+          settledPx: settledPx[c.id],
+          settledKeepPx:
+            settledPx[c.id] === undefined
+              ? undefined
+              : (settledPx[`keep:${c.id}`] ?? 0),
+          blind: !useFixedLayout,
+          keepPx: cellPx[`keep:${c.id}`],
         }
       }),
-    [shown, cellPx, alwaysSelectColumn]
+    [shown, cellPx, settledPx, useFixedLayout]
   )
   const budgetScopeId = useId()
+  const selectColumn = Boolean(selection)
   const budget = useTableColumnBudget(surfaceRef, budgetItems, {
+    selectColumn,
     enabled: hasBudgetRules && showDesktopTable,
   })
   const hiddenIds = budget.measured ? budget.hiddenIds : undefined
@@ -952,11 +981,12 @@ export function TableCore<T, R>({
       (useFixedLayout
         ? buildColumnWidthCss(budgetScopeId, budgetItems, {
             rootFontPx: budget.rootFontPx,
+            selectColumn,
             hiddenIds,
           })
         : "") +
       (hasBudgetRules && !hiddenIds
-        ? buildTableBudgetCss(budgetScopeId, budgetItems)
+        ? buildTableBudgetCss(budgetScopeId, budgetItems, { selectColumn })
         : ""),
     [
       useFixedLayout,
@@ -965,6 +995,7 @@ export function TableCore<T, R>({
       budget.rootFontPx,
       budgetScopeId,
       budgetItems,
+      selectColumn,
     ]
   )
   // The columns the table has no room for stay out of the DOM.
@@ -974,7 +1005,7 @@ export function TableCore<T, R>({
     () => (hiddenIds ? shown.filter((c) => !hiddenIds.has(c.id)) : shown),
     [hiddenIds, shown]
   )
-  const selectClampActive = inSelectMode || select.slide === "out"
+  const selectClampActive = inSelectMode || select.leaving
   const preSelectRef = useRef<{
     width: number
     rows: Map<HTMLElement, { lines: number; height: number }>
@@ -1057,26 +1088,35 @@ export function TableCore<T, R>({
         return
       }
       const snapshot = () => {
-        if (surface.closest('[data-sidebar-transitioning="true"]')) return
-        const rowsMap = new Map<HTMLElement, { lines: number; height: number }>()
+        if (surface.closest('[data-sidebar-transitioning="true"]')) {
+          preSelectRef.current = null
+          return
+        }
+        const rowsMap = new Map<
+          HTMLElement,
+          { lines: number; height: number }
+        >()
         for (const m of measureCurrent()) {
           rowsMap.set(m.el, { lines: m.lines, height: m.height })
         }
         preSelectRef.current = { width: surface.clientWidth, rows: rowsMap }
       }
-      snapshot()
+      // The observer's first call comes after this commit's own layout and
+      // before its paint; measuring here would force a layout of the table.
       const ro =
         typeof ResizeObserver !== "undefined"
           ? new ResizeObserver(snapshot)
           : null
-      ro?.observe(surface)
+      // The cells too: a column that gets its measured width moves their lines
+      // without a change of the table's own.
+      if (ro) for (const el of [surface, ...wraps]) ro.observe(el)
+      else snapshot()
       window.addEventListener("ashy:sidebar-settled", snapshot)
-      let cancelled = false
-      void document.fonts?.ready.then(() => {
-        if (!cancelled) snapshot()
-      })
+      // An event, not `fonts.ready`: before the first layout has asked for a
+      // font, that says ready.
+      document.fonts?.addEventListener?.("loadingdone", snapshot)
       return () => {
-        cancelled = true
+        document.fonts?.removeEventListener?.("loadingdone", snapshot)
         ro?.disconnect()
         window.removeEventListener("ashy:sidebar-settled", snapshot)
       }
@@ -1085,18 +1125,14 @@ export function TableCore<T, R>({
 
     let lastWidth = -1
 
-    // Measure each wrapped cell at its normal-mode width (--select-col = 4px
-    // matches the 16px -> 12px edge padding swap on the first column) so
+    // Measure each wrapped cell at its normal-mode width (no --select-col) so
     // single-line rows tighten to 1 line without growing while already-wrapped
     // rows keep their exact line count and height without collapsing or shifting text.
     const applyClamp = (preferSnapshot = false) => {
       const snap = preSelectRef.current
-      if (
-        preferSnapshot &&
-        snap &&
-        Math.abs(surface.clientWidth - snap.width) <= 20 &&
-        wraps.every((el) => snap.rows.has(el))
-      ) {
+      // No width is read here: it would force a layout, and the snapshot is
+      // renewed (or dropped) whenever the width changes.
+      if (preferSnapshot && snap && wraps.every((el) => snap.rows.has(el))) {
         lastWidth = snap.width
         applyMeasurements(
           wraps.map((el) => {
@@ -1115,7 +1151,7 @@ export function TableCore<T, R>({
         el.style.removeProperty("--select-clamp-lines")
         clampTarget(el).style.removeProperty("min-height")
       }
-      table.style.setProperty("--select-col", "0.5rem", "important")
+      table.style.setProperty("--select-col", "0px", "important")
 
       const measurements = measureCurrent()
 
@@ -1189,8 +1225,6 @@ export function TableCore<T, R>({
         )
     )
   )
-  // Only a table that marks a current row animates it in and out.
-  const marksActive = activeRowId !== undefined
   const canToggleSelect = Boolean(selection && selectionMode === "toggle")
 
   const openColumnsAtElement = useCallback(
@@ -1323,7 +1357,7 @@ export function TableCore<T, R>({
     ) : null
 
   // The count and the pager belong to rows (or steady empty filtered results).
-  const showView = rows.length > 0 || loading || inSelectMode || steady
+  const showView = rows.length > 0 || showSkeleton || inSelectMode || steady
   const canToggleNow = canToggleSelect && (rows.length > 0 || inSelectMode)
   const toggleSelect = () => {
     pendingSelectFocusRowRef.current = null
@@ -1332,9 +1366,9 @@ export function TableCore<T, R>({
   }
   // A phone's Sort row: the Sort select, and Select at its end (not after
   // a page of rows in the footer; a long-press on a row is a link preview).
-  // Both ListTable and DataTable share the 3-state sort cycle ending in
-  // "none", so every sortable table's phone Sort select offers "Default"
-  // unless sorting is explicitly hidden (`sortOptions={[]}`).
+  // It always offers the order the list opens with, by its own name where it
+  // has one ("Updated (newest)") and else as "Default", unless sorting is
+  // hidden (`sortOptions={[]}`).
   const fallbackSortOptions = useMemo(
     () =>
       onSortChange
@@ -1346,21 +1380,36 @@ export function TableCore<T, R>({
     [onSortChange, columns, rows, measureRows]
   )
   const resolvedSortOptions = useMemo(() => {
-    const base = sortOptions ?? fallbackSortOptions
-    if (base.length === 0 || base.some((option) => option.value === "none")) {
+    const base = (sortOptions ?? fallbackSortOptions).filter(
+      (option) => option.value !== "none" || defaultSort === "none"
+    )
+    if (
+      base.length === 0 ||
+      base.some((option) => option.value === defaultSort)
+    ) {
       return base
     }
-    return [{ value: "none", label: "Default" }, ...base]
-  }, [sortOptions, fallbackSortOptions])
-  const hasMobileSort = Boolean(resolvedSortOptions.length > 0 && onSortChange)
+    const named = fallbackSortOptions.find(
+      (option) => option.value === defaultSort
+    )
+    return [named ?? { ...DEFAULT_SORT, value: defaultSort }, ...base]
+  }, [sortOptions, fallbackSortOptions, defaultSort])
+  const hasRowOrder = useKept(
+    hasOrder({ total, loading: showSkeleton, filters, steady, searched }),
+    refreshing
+  )
+  const hasMobileSort = Boolean(
+    resolvedSortOptions.length > 0 && onSortChange && hasRowOrder
+  )
   const mobileView =
     showMobileList && (hasMobileSort || canToggleNow) ? (
       <>
         {hasMobileSort && onSortChange ? (
-          <MobileSort
+          <SortSelect
             options={resolvedSortOptions}
             fallbackOptions={fallbackSortOptions}
             value={sort}
+            defaultValue={defaultSort}
             onChange={onSortChange}
           />
         ) : null}
@@ -1372,10 +1421,13 @@ export function TableCore<T, R>({
             aria-pressed={inSelectMode}
             aria-label={inSelectMode ? "Exit select mode" : undefined}
             onClick={toggleSelect}
-            className="ml-auto min-w-[5.25rem] pointer-coarse:h-10"
+            // Under 352px its icon alone, so the longest Sort label stays whole.
+            className="ml-auto min-w-[5.25rem] max-[22rem]:min-w-8 pointer-coarse:max-[22rem]:min-w-10"
           >
             <ListChecksIcon className="text-muted-foreground" aria-hidden />
-            {inSelectMode ? "Done" : (selectToggleLabel ?? "Select")}
+            <span className="max-[22rem]:sr-only">
+              {inSelectMode ? "Done" : (selectToggleLabel ?? "Select")}
+            </span>
           </Button>
         ) : null}
       </>
@@ -1388,13 +1440,20 @@ export function TableCore<T, R>({
       data-slot={slot}
       data-density={density === "compact" ? "compact" : undefined}
       data-select-mode={inSelectMode ? "true" : undefined}
-      className={cn("grid min-w-0 gap-2", className)}
+      className={cn("flex min-w-0 flex-col gap-2", className)}
     >
+      <SelectGlide root={root} on={inSelectMode} />
       <TableStrip filters={filters} view={mobileView} />
-      <div className="grid min-w-0 gap-2">
+      <div className="flex min-w-0 grow flex-col gap-2">
         <div
           className={cn(
             "min-w-0 overflow-clip surface",
+            TABLE_RING,
+            // The message stands in the middle of the card, also of one that
+            // grew to the foot of its neighbour (MainAside).
+            showHeader
+              ? TABLE_CARD
+              : "flex shrink-0 grow flex-col justify-center",
             density === "compact" && "table-dense"
           )}
         >
@@ -1402,20 +1461,24 @@ export function TableCore<T, R>({
             <div
               ref={surfaceRef}
               data-table-budget={budgetCss ? budgetScopeId : undefined}
-              className="@container/table min-w-0 max-sm:hidden"
+              className={cn(
+                "@container/table min-w-0",
+                viewport === null && "max-sm:hidden"
+              )}
             >
               {budgetCss ? <style>{budgetCss}</style> : null}
               <Table
                 aria-label={label}
-                aria-busy={loading || undefined}
+                aria-busy={loading || polling || undefined}
+                data-polling={(polling && !loading) || undefined}
                 tabIndex={-1}
                 data-table-home=""
                 // Until the checkboxes have slid out: text tightened to one line
                 // for them must not wrap again before they are gone.
                 data-select-mode={
-                  inSelectMode || select.slide === "out" ? "true" : undefined
+                  inSelectMode || select.leaving ? "true" : undefined
                 }
-                data-select-slide={select.slide}
+                data-select-leaving={select.leaving || undefined}
                 data-overflow-fallback={
                   useFixedLayout && budget.overflowFallback ? "true" : undefined
                 }
@@ -1423,18 +1486,30 @@ export function TableCore<T, R>({
                   useFixedLayout &&
                   budget.overflowFallback &&
                   budget.minTableWidth
-                    ? ({
+                    ? {
                         minWidth: `calc(${budget.minTableWidth}px + var(--select-col))`,
-                        "--table-w": `calc(${budget.minTableWidth}px + var(--select-col))`,
-                      } as React.CSSProperties)
+                      }
                     : undefined
                 }
                 className={cn(
-                  "outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+                  // Its ring is the card's (TABLE_RING): round, and as high as it.
+                  "outline-none",
                   useFixedLayout && "table-fixed"
                 )}
               >
-                <colgroup>
+                <colgroup
+                  // On the columns, which read it, not on the table: it slides
+                  // with --select-col, and every cell would inherit it.
+                  style={
+                    useFixedLayout &&
+                    budget.overflowFallback &&
+                    budget.minTableWidth
+                      ? ({
+                          "--table-w": `calc(${budget.minTableWidth}px + var(--select-col))`,
+                        } as React.CSSProperties)
+                      : undefined
+                  }
+                >
                   {showSelectColumn && selection ? (
                     <col data-cell="select" className="w-(--select-col)" />
                   ) : null}
@@ -1503,14 +1578,24 @@ export function TableCore<T, R>({
                       ) {
                         return null
                       }
+                      if (noRowsYet) {
+                        return (
+                          <TableRow key={depth} aria-hidden>
+                            <TableHead colSpan={span} />
+                          </TableRow>
+                        )
+                      }
                       return (
                         <TableRow key={depth}>
-                          {showSelectColumn && selection ? <SelectHead /> : null}
+                          {showSelectColumn && selection ? (
+                            <SelectHead />
+                          ) : null}
                           {visibleHeads.map(({ head, colSpan }) => (
                             <SortHead
                               key={head.key}
                               colId={head.colId}
                               sorted={head.sorted}
+                              isDefault={sort === defaultSort}
                               align={head.layout.align}
                               className={tableHeadClass({
                                 ...head.layout,
@@ -1527,13 +1612,7 @@ export function TableCore<T, R>({
                     })}
                   </TableHeader>
                 ) : null}
-                <TableBody
-                  {...cutTextTitles}
-                  className={cn(
-                    "transition-opacity duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
-                    refreshDim && "opacity-60 dark:opacity-50"
-                  )}
-                >
+                <TableBody {...cutTextTitles} className={cn(dim)}>
                   {showSkeleton ? (
                     Array.from({ length: skeletonRows }, (_, index) => (
                       <TableRow key={index} className="animate-skeleton-in">
@@ -1571,8 +1650,6 @@ export function TableCore<T, R>({
                             data-multiline={multiline || alignTop || undefined}
                             className={cn(
                               interactive && "row-host",
-                              marksActive &&
-                                "transition-[background-color,box-shadow] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] [&>td:first-child]:transition-[box-shadow] [&>td:first-child]:duration-150 [&>td:first-child]:ease-[cubic-bezier(0.22,1,0.36,1)] data-[active=true]:[&>td:first-child]:shadow-[inset_2px_0_0_var(--primary-edge)]",
                               (multiline || alignTop) && "[&>td]:leading-6",
                               alignTop && "[&>td]:align-top"
                             )}
@@ -1583,11 +1660,21 @@ export function TableCore<T, R>({
                                 id={rowId}
                                 order={pageIds}
                                 label={checkboxLabel(row, index)}
-                                leaving={select.slide === "out"}
+                                leaving={select.leaving}
                               />
                             ) : null}
                             {renderedColumns.map((column, at) => {
-                              const content = column.cell(row, { index })
+                              const value = column.cell(row, { index })
+                              const isText =
+                                typeof value === "string" ||
+                                typeof value === "number"
+                              // Plain text needs an element of its own to glide.
+                              const content =
+                                isText && canToggleSelect ? (
+                                  <span>{value}</span>
+                                ) : (
+                                  value
+                                )
                               const isFlexible =
                                 !column.width &&
                                 parseWidthClassPx(column.className) === null &&
@@ -1634,10 +1721,7 @@ export function TableCore<T, R>({
                                   }
                                   data-cell={
                                     column.cellKind ??
-                                    (typeof content === "string" ||
-                                    typeof content === "number"
-                                      ? "text"
-                                      : undefined)
+                                    (isText ? "text" : undefined)
                                   }
                                   className={cn(
                                     multiline &&
@@ -1668,7 +1752,7 @@ export function TableCore<T, R>({
                         colSpan={span}
                         className="h-28 text-center whitespace-normal text-muted-foreground has-data-[slot=empty]:h-auto has-data-[slot=empty]:p-0 has-data-[slot=empty]:first:pl-0 has-data-[slot=empty]:last:pr-0"
                       >
-                        {empty}
+                        {message}
                       </TableCell>
                     </TableRow>
                   )}
@@ -1677,10 +1761,10 @@ export function TableCore<T, R>({
             </div>
           ) : null}
           {showMobileList ? (
-            <div className="min-w-0 sm:hidden">
+            <div className={cn("min-w-0", viewport === null && "sm:hidden")}>
               {showSkeleton ? (
                 <div
-                  className="animate-skeleton-in divide-y"
+                  className="animate-skeleton-in divide-y divide-(--divider)"
                   aria-busy="true"
                 >
                   {Array.from({ length: skeletonRows }, (_, i) => (
@@ -1688,28 +1772,11 @@ export function TableCore<T, R>({
                       key={i}
                       data-slot="skeleton-phone-row"
                       className={cn(
-                        "grid gap-1 px-4 in-[.table-dense]:py-2",
+                        "grid gap-1 px-(--surface-pad) in-[.table-dense]:py-2",
                         density === "compact" ? "py-2" : "py-2.5"
                       )}
                     >
-                      {Array.from(
-                        { length: Math.max(1, mobileSkeletonLines) },
-                        (_, line) => (
-                          <div
-                            key={line}
-                            className={cn(
-                              "flex items-center",
-                              line === 0 ? "h-5" : "h-4"
-                            )}
-                          >
-                            <Skeleton
-                              className={cn(
-                                line === 0 ? "h-3.5 w-1/2" : "h-3 w-4/5"
-                              )}
-                            />
-                          </div>
-                        )
-                      )}
+                      <PhoneRowSkeleton lines={mobileSkeletonLines} />
                     </div>
                   ))}
                 </div>
@@ -1717,14 +1784,14 @@ export function TableCore<T, R>({
                 <ul
                   {...cutTextTitles}
                   aria-label={label}
-                  aria-busy={refreshing || undefined}
+                  aria-busy={refreshing || polling || undefined}
                   data-badge-size="compact"
-                  data-select-slide={select.slide}
+                  data-select-leaving={select.leaving || undefined}
                   tabIndex={-1}
                   data-table-home=""
                   className={cn(
-                    "divide-y transition-opacity duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                    refreshDim && "opacity-60 dark:opacity-50"
+                    "relative divide-y outline-none after:pointer-events-none after:absolute after:inset-0 after:z-1 after:rounded-xl focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset",
+                    dim
                   )}
                 >
                   {rows.map((row, index) => {
@@ -1752,13 +1819,13 @@ export function TableCore<T, R>({
                           className={cn(
                             // minmax(0,1fr): a long name truncates instead of widening
                             // the track past the card (counts stay on screen).
-                            "grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1 px-4 text-sm transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] has-[[aria-expanded=true]]:bg-table-hover in-[.table-dense]:py-2",
+                            "@container/row grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1 px-(--surface-pad) text-sm transition-colors duration-150 ease-out in-[.table-dense]:py-2 has-[[aria-expanded=true]]:bg-table-hover",
                             density === "compact" ? "py-2" : "py-2.5",
                             showSelectColumn &&
-                              "grid-cols-[auto_minmax(0,1fr)] gap-x-3",
-                            interactive && "row-host",
-                            marksActive &&
-                              "transition-[background-color,box-shadow] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] data-[active=true]:shadow-[inset_2px_0_0_var(--primary-edge)]"
+                              (select.leaving
+                                ? "grid-cols-[0_minmax(0,1fr)] gap-x-0"
+                                : "grid-cols-[auto_minmax(0,1fr)] gap-x-0"),
+                            interactive && "row-host"
                           )}
                         >
                           {showSelectColumn && selection ? (
@@ -1766,7 +1833,7 @@ export function TableCore<T, R>({
                             // every line of the row.
                             <span
                               data-select-box=""
-                              inert={select.slide === "out" || undefined}
+                              inert={select.leaving || undefined}
                               className="row-span-full flex items-start pt-0.5"
                             >
                               <SelectRowCheckbox
@@ -1781,6 +1848,7 @@ export function TableCore<T, R>({
                           {/* One wrapper in both modes, so the row's own menu isn't
                           remounted as it closes. */}
                           <div
+                            data-select-beside=""
                             inert={inSelectMode || undefined}
                             className={
                               showSelectColumn
@@ -1791,7 +1859,7 @@ export function TableCore<T, R>({
                             {mobileRow ? (
                               mobileRow(original(row))
                             ) : (
-                              <PhoneRow
+                              <ColumnsPhoneRow
                                 columns={shown}
                                 row={row}
                                 index={index}
@@ -1807,9 +1875,13 @@ export function TableCore<T, R>({
                 <div
                   tabIndex={-1}
                   data-table-home=""
-                  className="flex min-h-44 items-center justify-center p-4 text-center text-sm text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset has-data-[slot=empty]:p-0"
+                  aria-busy={refreshing || polling || undefined}
+                  className={cn(
+                    "flex min-h-28 items-center justify-center p-4 text-center text-sm text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset has-data-[slot=empty]:p-0",
+                    dim
+                  )}
                 >
-                  {empty}
+                  {message}
                 </div>
               )}
             </div>
@@ -1862,6 +1934,7 @@ export function TableCore<T, R>({
             selectAll
               ? {
                   count: selectAll.count,
+                  busy: selectingAll,
                   onSelect: () => {
                     cancelSelectAll()
                     const seq = selectAllReqRef.current.seq
@@ -1872,22 +1945,20 @@ export function TableCore<T, R>({
                     try {
                       const ids = selectAll.ids(controller.signal)
                       if ("then" in ids) {
-                        void ids.then(
+                        setSelectingAll(true)
+                        const settled = () => {
+                          if (selectAllReqRef.current.seq !== seq) return false
+                          selectAllReqRef.current.controller = null
+                          setSelectingAll(false)
+                          return true
+                        }
+                        // A failure ends the wait at once, with its toast.
+                        void ids.then(undefined, settled)
+                        void withMinDuration(() => ids).then(
                           (resolved) => {
-                            if (
-                              selectAllReqRef.current.seq !== seq ||
-                              controller.signal.aborted
-                            ) {
-                              return
-                            }
-                            selectAllReqRef.current.controller = null
-                            selection.set(resolved)
+                            if (settled()) selection.set(resolved)
                           },
-                          () => {
-                            if (selectAllReqRef.current.seq === seq) {
-                              selectAllReqRef.current.controller = null
-                            }
-                          }
+                          () => {}
                         )
                       } else {
                         selectAllReqRef.current.controller = null
@@ -1927,64 +1998,9 @@ export function TableCore<T, R>({
           open={headerMenu}
           onClose={() => setHeaderMenu(null)}
           visibility={visibility}
+          noRoom={hiddenIds}
         />
       ) : null}
-    </div>
-  )
-}
-
-/** The phone Sort select (no column headers to click below `sm`). */
-function MobileSort({
-  options,
-  fallbackOptions,
-  value,
-  onChange,
-}: {
-  options: { value: string; label: string }[]
-  fallbackOptions?: { value: string; label: string }[]
-  value: string | undefined
-  onChange: (value: string) => void
-}) {
-  const labelId = useId()
-  const hasNone = options.some((o) => o.value === "none")
-  const normalizedValue = !value && hasNone ? "none" : (value ?? "")
-  const current =
-    options.find((o) => o.value === normalizedValue) ??
-    fallbackOptions?.find((o) => o.value === normalizedValue)
-  return (
-    <div className="flex min-w-0 items-center gap-2">
-      <span id={labelId} className="text-xs text-muted-foreground">
-        Sort
-      </span>
-      <Select
-        value={normalizedValue}
-        onValueChange={(next) => {
-          if (next) onChange(String(next))
-        }}
-      >
-        <SelectTrigger
-          aria-labelledby={labelId}
-          className="h-8 w-40 max-w-full pointer-coarse:h-10!"
-        >
-          <SelectValue>
-            <span className="truncate">{current?.label ?? "Custom"}</span>
-          </SelectValue>
-        </SelectTrigger>
-        <SelectContent
-          align="start"
-          className="w-max min-w-40 max-w-[calc(100vw-2rem)]"
-        >
-          {options.map((option) => (
-            <SelectItem
-              key={option.value}
-              value={option.value}
-              label={option.label}
-            >
-              {option.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
     </div>
   )
 }

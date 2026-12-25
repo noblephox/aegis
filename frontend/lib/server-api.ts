@@ -1,7 +1,7 @@
 // No `server-only` import: next/headers and node:crypto (via lib/operator)
 // already keep this out of client bundles, and backend() stays unit-testable.
 
-import { notFound } from "next/navigation"
+import { notFound, unstable_rethrow } from "next/navigation"
 
 import {
   ApiError,
@@ -131,6 +131,29 @@ export async function withReadTime<T>(
 ): Promise<{ data: T; at: number }> {
   const data = await read
   return { data, at: Date.now() }
+}
+
+/**
+ * A read the page can do without: null when it failed, and the reason in the
+ * server's log. For what the frame reads in `layout.tsx` (the bell, the counts
+ * in the sidebar): no error.tsx catches its own layout, so one failed count
+ * would take the whole panel away. A 401 is null too: the browser asks again
+ * and AshyProvider leads to the sign-in. Next's own signals (`redirect`,
+ * `notFound`) go through.
+ *
+ *   const [notices, totals] = await Promise.all([
+ *     orNull(api.notifications()),
+ *     orNull(api.totals()),
+ *   ])
+ */
+export async function orNull<T>(read: Promise<T>): Promise<T | null> {
+  try {
+    return await read
+  } catch (caught) {
+    unstable_rethrow(caught)
+    console.error("A read of the frame failed:", caught)
+    return null
+  }
 }
 
 /**

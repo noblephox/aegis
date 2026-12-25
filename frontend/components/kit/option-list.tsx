@@ -26,7 +26,8 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover"
 import { WidgetScroll } from "@/components/ui/scroll-area"
-import { num } from "@/lib/format"
+import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
+import { inSentence, num } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
 /**
@@ -34,10 +35,9 @@ import { cn } from "@/lib/utils"
  * the option rows and the keyboard, shared by `SelectField` (its popup form)
  * and `MultiSelect`. Not a public component: use those two.
  *
- * - Keyboard: ArrowDown on the trigger opens; in the list ArrowUp/ArrowDown
- * move, Home/End jump, ArrowUp past the first row goes back to the search
- * box; Enter/Space pick; Escape and Tab close and focus returns to the
- * trigger (Base UI Popover).
+ * - Keyboard: ArrowDown on the trigger opens; ArrowUp/ArrowDown move from the
+ * lit row and Enter picks it (`optionListKeys`); Escape and Tab close and
+ * focus returns to the trigger (Base UI Popover).
  * - Width: in a `FilterField` the list fits its longest option, never
  * narrower than its pill, 208px at least with a search box, 352px at most.
  * As a form field the caller gives its width (`formWidth`). `holdWidth`
@@ -118,11 +118,27 @@ export function useOptionList({ holdWidth = false } = {}) {
 export type OptionListState = ReturnType<typeof useOptionList>
 
 const TRIGGER =
-  "touch-hit relative flex w-fit cursor-pointer items-center justify-between gap-1.5 rounded-lg border border-input bg-control bg-clip-padding py-0 pr-2 pl-2.5 text-sm whitespace-nowrap shadow-control transition-[color,background-color,border-color,box-shadow] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-halo disabled:cursor-not-allowed disabled:opacity-(--disabled-opacity) data-disabled:cursor-not-allowed data-disabled:opacity-(--disabled-opacity) aria-disabled:cursor-not-allowed aria-disabled:opacity-(--disabled-opacity) aria-expanded:text-foreground aria-invalid:border-danger-line not-disabled:not-data-disabled:not-aria-disabled:hover:bg-control-hover not-disabled:not-data-disabled:not-aria-disabled:aria-expanded:bg-control-hover data-[size=sm]:[&_svg:not([class*='size-'])]:size-3.5"
+  "touch-hit relative flex w-fit cursor-pointer items-center justify-between gap-1.5 rounded-lg border border-input bg-control bg-clip-border py-0 pr-2 pl-2.5 text-sm whitespace-nowrap shadow-control transition-[color,background-color,border-color,box-shadow] duration-150 ease-out outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-halo disabled:cursor-not-allowed disabled:opacity-(--disabled-opacity) data-disabled:cursor-not-allowed data-disabled:opacity-(--disabled-opacity) aria-disabled:cursor-not-allowed aria-disabled:opacity-(--disabled-opacity) aria-expanded:text-foreground aria-invalid:border-danger-line not-disabled:not-data-disabled:not-aria-disabled:hover:bg-control-hover not-disabled:not-data-disabled:not-aria-disabled:aria-expanded:bg-control-hover data-[size=sm]:[&_svg:not([class*='size-'])]:size-3.5"
 
-const RULE = <li role="separator" className="-mx-1 my-1 h-px bg-border" />
+// 4px to the rows, as in menus: 2 of its own and the list's gap.
+const RULE = <li role="separator" className="-mx-1 my-0.5 h-px bg-border" />
 
 const ReserveTickContext = createContext<boolean>(true)
+
+/**
+ * A pill at the right end of its card or page: its list lines up with the
+ * pill's right edge, or it would reach past the page's.
+ */
+function endsItsRow(pill: HTMLElement | null | undefined) {
+  const home = pill?.closest(
+    '[data-slot="card"], [data-slot="card-list"], [data-slot="page"]'
+  )
+  if (!pill || !home) return false
+  const box = pill.getBoundingClientRect()
+  const edge = home.getBoundingClientRect()
+  // 24px: the page's own margin, the widest there is.
+  return edge.right - box.right <= 24 && box.left - edge.left > 24
+}
 
 export function OptionList({
   list,
@@ -211,58 +227,21 @@ export function OptionList({
     triggerRef,
     anchorRef: field?.anchorRef,
   })
-  const fieldLabel = field?.label?.toLowerCase()
+  const [align, setAlign] = useState<"start" | "end">("start")
+  const place = () => {
+    syncOnOpen()
+    setAlign(endsItsRow(field?.anchorRef?.current) ? "end" : "start")
+  }
+  const fieldLabel = field?.label ? inSentence(field.label) : undefined
   const explicitNoun = noun && noun !== "options" ? noun : undefined
   const named = Boolean(field?.active && summary)
-
-  const onKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
-    const ul = document.getElementById(listId)
-    if (!ul) return
-    if (search && event.target === searchRef.current && event.key === "Enter") {
-      const first = ul.querySelector<HTMLButtonElement>("button:not([disabled])")
-      event.preventDefault()
-      first?.click()
-      return
-    }
-    if (
-      event.key !== "ArrowDown" &&
-      event.key !== "ArrowUp" &&
-      event.key !== "Home" &&
-      event.key !== "End"
-    )
-      return
-    const all = Array.from(
-      ul.querySelectorAll<HTMLButtonElement>("button:not([disabled])")
-    )
-    if (!all.length) return
-    const at = document.activeElement as HTMLElement | null
-    const inList = at instanceof HTMLButtonElement && ul.contains(at)
-    if (!inList && (event.key === "Home" || event.key === "End")) return
-    event.preventDefault()
-    delete ul.dataset.ptr
-    ul.dataset.kbd = "true"
-    const index = inList ? all.indexOf(at) : -1
-    const next =
-      event.key === "Home"
-        ? all[0]
-        : event.key === "End"
-          ? all[all.length - 1]
-          : event.key === "ArrowDown"
-            ? all[Math.min(all.length - 1, index + 1)]
-            : index > 0
-              ? all[index - 1]
-              : search
-                ? searchRef.current
-                : all[0]
-    next?.focus()
-  }
 
   return (
     <Popover
       open={open}
       onOpenChange={(next) => {
         if (disabled) return
-        if (next) syncOnOpen()
+        if (next) place()
         setOpen(next)
       }}
       onOpenChangeComplete={(next) => {
@@ -288,7 +267,7 @@ export function OptionList({
         onKeyDown={(event) => {
           if (event.key === "ArrowDown" && !open && !disabled) {
             event.preventDefault()
-            syncOnOpen()
+            place()
             setOpen(true)
           }
         }}
@@ -303,14 +282,13 @@ export function OptionList({
           {icon ? (
             <span
               className={cn(
-                "inline-flex shrink-0 transition-colors duration-150 [&>svg]:size-3.5",
-                field
-                  ? "text-current"
-                  : cn(
-                      "text-muted-foreground",
-                      !disabled && "group-hover/select-trigger:text-foreground",
-                      (iconLit || open) && "text-foreground"
-                    )
+                "inline-flex shrink-0 [&>svg]:size-3.5",
+                !field &&
+                  cn(
+                    "text-muted-foreground transition-colors duration-150",
+                    !disabled && "group-hover/select-trigger:text-foreground",
+                    (iconLit || open) && "text-foreground"
+                  )
               )}
               aria-hidden
             >
@@ -322,11 +300,11 @@ export function OptionList({
         {/* Last child: a FilterField with its own × hides it. */}
         <ChevronDownIcon
           className={cn(
-            "pointer-events-none size-4 shrink-0 transition-[color,rotate] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] group-data-[size=sm]/select-trigger:size-3.5",
+            "pointer-events-none size-4 shrink-0 duration-150 ease-out group-data-[size=sm]/select-trigger:size-3.5",
             field
-              ? "text-current"
+              ? "transition-[rotate]"
               : cn(
-                  "text-muted-foreground",
+                  "text-muted-foreground transition-[color,rotate]",
                   !disabled && "group-hover/select-trigger:text-foreground",
                   open && "text-foreground"
                 ),
@@ -338,7 +316,7 @@ export function OptionList({
       <PopoverContent
         ref={popupRef}
         anchor={field?.anchorRef}
-        align="start"
+        align={align}
         sideOffset={6}
         collisionPadding={collisionPadding}
         finalFocus={finalFocus}
@@ -373,7 +351,7 @@ export function OptionList({
             : formWidth,
           popupClassName
         )}
-        onKeyDown={onKeyDown}
+        onKeyDown={optionListKeys}
       >
         {search ? (
           <div
@@ -423,7 +401,7 @@ export function OptionList({
                   searchRef.current?.focus()
                 }}
                 className={cn(
-                  "absolute top-1/2 right-[3px] -translate-y-1/2 pointer-coarse:right-[5px] pointer-coarse:size-7",
+                  "absolute top-1/2 right-1 -translate-y-1/2 pointer-coarse:right-1.5 pointer-coarse:size-7",
                   query
                     ? "scale-100 opacity-100"
                     : "pointer-events-none scale-75 opacity-0"
@@ -433,18 +411,17 @@ export function OptionList({
           </div>
         ) : null}
         <WidgetScroll scrollable={count > 8}>
-          <ul
+          <OptionListbox
             id={listId}
-            role="listbox"
+            query={search ? query : undefined}
             aria-multiselectable={multiselectable || undefined}
             aria-labelledby={labelledBy}
             aria-label={
               labelledBy ? undefined : (ariaLabel ?? field?.label ?? listLabel)
             }
-            className="grid gap-0.5"
           >
             <ReserveTickContext value={reserveTick}>{rows}</ReserveTickContext>
-          </ul>
+          </OptionListbox>
           {empty ? (
             <p className="px-3 py-5 text-center text-sm leading-5 text-muted-foreground">
               No matches
@@ -454,6 +431,111 @@ export function OptionList({
       </PopoverContent>
     </Popover>
   )
+}
+
+const OPTION = 'button[role="option"]:not([disabled])'
+
+/**
+ * Lights this row of the list and no other (`data-lit`), and names it to a
+ * screen reader while the cursor is in the search box.
+ */
+function light(list: Element | null, row: Element | null | undefined) {
+  if (!list) return
+  for (const old of list.querySelectorAll("[data-lit]"))
+    if (old !== row) old.removeAttribute("data-lit")
+  row?.setAttribute("data-lit", "")
+  if (!list.id) return
+  const search = document.querySelector(`input[aria-controls="${list.id}"]`)
+  if (row) search?.setAttribute("aria-activedescendant", row.id)
+  else search?.removeAttribute("aria-activedescendant")
+}
+
+/** The cursor is in this list's search box. */
+const inSearchOf = (list: Element | null) =>
+  document.activeElement?.getAttribute("aria-controls") === list?.id
+
+/**
+ * The `<ul>` of `OptionRow`s. With a search box above it (`query`), a row is
+ * lit from the start: the first, and the first match at every letter.
+ */
+export function OptionListbox({
+  query,
+  ...props
+}: Omit<React.ComponentProps<"ul">, "role" | "className"> & {
+  /** What the search box holds; none without a search box. */
+  query?: string
+}) {
+  const ref = useRef<HTMLUListElement>(null)
+  useIsomorphicLayoutEffect(() => {
+    if (query === undefined) return
+    const first = ref.current?.querySelector(OPTION)
+    light(ref.current, first)
+    // Typing on after the arrows scrolled the list. Not as it opens: the
+    // popup has no place yet, and the page would scroll.
+    if (inSearchOf(ref.current))
+      first?.scrollIntoView?.({ block: "nearest" })
+  }, [query])
+  // The lit row can go or be disabled under the cursor (new counts).
+  useIsomorphicLayoutEffect(() => {
+    const list = ref.current
+    if (!list || !inSearchOf(list)) return
+    if (!list.querySelector(`${OPTION}[data-lit]`))
+      light(list, list.querySelector(OPTION))
+  })
+  return <ul ref={ref} role="listbox" className="grid gap-0.5" {...props} />
+}
+
+/**
+ * The keys of a popup list (search + options), on the popup's root.
+ * ArrowUp / ArrowDown go on from the lit row, whoever lit it, over the
+ * enabled options, and Enter picks it. Under a search box the cursor stays in
+ * the box, so typing goes on, Home / End are the text's, and the arrows go
+ * round at the ends, as in `SearchSelect` and the command palette. Without
+ * one the focus moves along the rows and stops at the ends, Home / End jump,
+ * and Space picks too. Escape and Tab are Base UI Popover's.
+ */
+export function optionListKeys(event: React.KeyboardEvent<HTMLElement>) {
+  if (event.nativeEvent.isComposing) return
+  const popup = event.currentTarget
+  const target = event.target as HTMLElement
+  const list = popup.querySelector('[role="listbox"]')
+  if (!list) return
+  const all = Array.from(list.querySelectorAll<HTMLElement>(OPTION))
+  const search = popup.querySelector<HTMLInputElement>('input[type="search"]')
+  const lit = all.findIndex((row) => row.hasAttribute("data-lit"))
+  const at =
+    lit === -1 ? all.indexOf(document.activeElement as HTMLElement) : lit
+  if (event.key === "Enter") {
+    // A focused button (a row, the search's cross) presses itself.
+    if (target.closest("button")) return
+    event.preventDefault()
+    all[at]?.click()
+    return
+  }
+  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return
+  const jump = event.key === "Home" || event.key === "End"
+  if (jump && search && !list.contains(target)) return
+  if (!all.length) return
+  event.preventDefault()
+  const last = all.length - 1
+  const step =
+    event.key === "Home"
+      ? 0
+      : event.key === "End"
+        ? last
+        : event.key === "ArrowDown"
+          ? at + 1
+          : at - 1
+  if (search) {
+    const next = all[step > last ? 0 : step < 0 ? last : step]
+    search.focus()
+    light(list, next)
+    next.scrollIntoView?.({ block: "nearest" })
+  } else {
+    const next = all[Math.min(last, Math.max(0, step))]
+    light(list, next)
+    next.focus()
+  }
 }
 
 /** Rows with a rule wherever the group changes. */
@@ -485,6 +567,9 @@ let lastOptionPointer = { x: -1, y: -1 }
  * The tick keeps its place while a selection is active (`reserveTick`), so
  * every hint ends in one column; when nothing is selected and `reserveTick`
  * is `false`, counts sit flush-right with no empty gutter.
+ *
+ * One row is lit (`data-lit`), the one Enter picks: the last that the keyboard
+ * or a moving mouse went to, or after a letter in the search box the first match.
  */
 export function OptionRow({
   selected,
@@ -514,6 +599,7 @@ export function OptionRow({
   /** Reserve the trailing tick gutter when unselected (defaults to context or `true`). */
   reserveTick?: boolean
 }) {
+  const id = useId()
   const tick = mark === "tick"
   const inheritedReserveTick = useContext(ReserveTickContext)
   const shouldReserveTick = reserveTick ?? inheritedReserveTick
@@ -523,6 +609,7 @@ export function OptionRow({
       <button
         type="button"
         role="option"
+        id={id}
         tabIndex={-1}
         aria-selected={selected}
         aria-label={ariaLabel}
@@ -531,47 +618,37 @@ export function OptionRow({
         disabled={disabled}
         onClick={onSelect}
         onPointerMove={(event) => {
-          if (disabled) return
+          if (disabled || event.pointerType === "touch") return
+          // A resting mouse: the list moved under it.
           if (
             event.clientX === lastOptionPointer.x &&
             event.clientY === lastOptionPointer.y
           )
             return
           lastOptionPointer = { x: event.clientX, y: event.clientY }
-          const list = event.currentTarget.closest<HTMLElement>(
-            '[role="listbox"]'
-          )
-          if (!list) return
-          delete list.dataset.kbd
-          list.dataset.ptr = "true"
+          const row = event.currentTarget
+          const list = row.closest('[role="listbox"]')
+          light(list, row)
           const active = document.activeElement
           if (
-            active instanceof HTMLElement &&
-            active !== event.currentTarget &&
-            active.getAttribute("role") === "option" &&
-            list.contains(active)
-          ) {
-            event.currentTarget.focus({ preventScroll: true })
-          }
+            active !== row &&
+            active?.getAttribute("role") === "option" &&
+            list?.contains(active)
+          )
+            row.focus({ preventScroll: true })
         }}
-        onKeyDown={(event) => {
+        onFocus={(event) => {
+          // A short list opened by a click has the focus and no light.
+          const row = event.currentTarget
+          const list = row.closest('[role="listbox"]')
           if (
-            event.key === "ArrowDown" ||
-            event.key === "ArrowUp" ||
-            event.key === "Home" ||
-            event.key === "End"
-          ) {
-            const list = event.currentTarget.closest<HTMLElement>(
-              '[role="listbox"]'
-            )
-            if (list) {
-              delete list.dataset.ptr
-              list.dataset.kbd = "true"
-            }
-          }
+            row.matches(":focus-visible") ||
+            list?.querySelector("[data-lit]")
+          )
+            light(list, row)
         }}
         className={cn(
-          "group/option flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm leading-5 outline-hidden select-none [[role=listbox]:not([data-kbd])_&]:not-disabled:hover:bg-accent [[role=listbox]:not([data-kbd])_&]:not-disabled:hover:text-accent-foreground [[role=listbox]:not([data-ptr])_&]:focus-visible:bg-accent [[role=listbox]:not([data-ptr])_&]:focus-visible:text-accent-foreground disabled:cursor-not-allowed disabled:opacity-(--disabled-opacity)",
+          "group/option flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm leading-5 outline-hidden select-none disabled:cursor-not-allowed disabled:opacity-(--disabled-opacity) not-disabled:data-lit:bg-accent not-disabled:data-lit:text-accent-foreground",
           quiet && "text-muted-foreground",
           mono && "font-mono text-xs leading-5",
           selected && "text-accent-foreground"
@@ -583,7 +660,7 @@ export function OptionRow({
             data-checked={selected ? "true" : undefined}
             aria-hidden
             className={cn(
-              "bg-control flex size-4 shrink-0 items-center justify-center rounded-(--radius-checkbox) border border-box-line transition-[color,background-color,border-color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
+              "flex size-4 shrink-0 items-center justify-center rounded-(--radius-checkbox) border border-box-line bg-control transition-[color,background-color,border-color] duration-150 ease-out",
               selected
                 ? "border-transparent bg-primary text-primary-foreground"
                 : "group-disabled/option:bg-transparent"
@@ -591,7 +668,7 @@ export function OptionRow({
           >
             <CheckIcon
               className={cn(
-                "size-3.5 transition-[scale,opacity] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
+                "size-3.5 transition-[scale,opacity] duration-150 ease-out",
                 selected ? "scale-100 opacity-100" : "scale-50 opacity-0"
               )}
             />
@@ -609,7 +686,7 @@ export function OptionRow({
           // stands clear of the label.
           <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-3">
             {hint !== undefined ? (
-              <span className="font-sans text-xs leading-4 text-muted-foreground tabular-nums [[role=listbox]:not([data-kbd])_&]:group-not-disabled/option:group-hover/option:text-accent-foreground [[role=listbox]:not([data-ptr])_&]:group-focus-visible/option:text-accent-foreground">
+              <span className="font-sans text-xs leading-4 text-muted-foreground tabular-nums group-not-disabled/option:group-data-lit/option:text-accent-foreground">
                 {typeof hint === "number" ? num(hint) : hint}
               </span>
             ) : null}

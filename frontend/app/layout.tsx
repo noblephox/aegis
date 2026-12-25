@@ -10,7 +10,10 @@ import { Toaster } from "@/components/ui/toast"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { COLUMN_PREFS_COOKIE, parseColumnPrefsCookie } from "@/lib/column-prefs"
 import { NONCE_HEADER } from "@/lib/csp"
+import { filterOrderBeforePaintScript } from "@/lib/filter-order"
 import { foldBeforePaintScript } from "@/lib/fold"
+import { navInViewBeforePaintScript } from "@/lib/nav-in-view"
+import { scrollBeforePaintScript } from "@/lib/scroll-before-paint"
 import {
   PAGE_SIZE_COOKIE_SANITY_BOUNDS,
   PAGE_SIZE_PREFS_COOKIE,
@@ -35,7 +38,8 @@ import {
   resolveDefaultTheme,
   schemeOf,
 } from "@/lib/themes"
-import { cn } from "@/lib/utils"
+import { MOD_KEY_SCRIPT } from "@/lib/shortcuts"
+import { ashyStorageKey, cn } from "@/lib/utils"
 
 // Cyrillic is loaded alongside Latin for international names, logs, and notes.
 const fontInter = Inter({
@@ -141,12 +145,15 @@ export default async function RootLayout({
         "font-sans"
       )}
     >
-      <body>
-        {/* A first visit on a device set to dark: Dark before first paint. */}
+      <head>
+        {/* A first visit on a device set to dark: Dark before first paint. Not
+            in the body: a slow line paints that before a script in it runs. */}
         <script
           nonce={nonce}
           dangerouslySetInnerHTML={{ __html: MODE_SCRIPT }}
         />
+      </head>
+      <body>
         {/* Marks narrow-desktop viewports (768..1279px) before first paint so
             auto-collapsing sidebars start at rail width and foldBeforePaint
             measures against the real content column width. */}
@@ -154,12 +161,39 @@ export default async function RootLayout({
           nonce={nonce}
           dangerouslySetInnerHTML={{ __html: SIDEBAR_AUTO_FOLD_SCRIPT }}
         />
+        {/* The palette's key hint says Ctrl off a Mac
+            (components/kit/command-palette.tsx), so Search never moves. */}
+        <script
+          nonce={nonce}
+          dangerouslySetInnerHTML={{ __html: MOD_KEY_SCRIPT }}
+        />
         {/* Folds server-rendered chip lists before their first paint
             (components/kit/overflow-list.tsx), so they never collapse
             when the scripts arrive. */}
         <script
           nonce={nonce}
           dangerouslySetInnerHTML={{ __html: foldBeforePaintScript() }}
+        />
+        {/* Keeps a FilterBar's Reset on the first row from the first paint
+            (components/kit/filter-bar.tsx), so it never starts on row 2 and
+            jumps up when the scripts arrive. */}
+        <script
+          nonce={nonce}
+          dangerouslySetInnerHTML={{ __html: filterOrderBeforePaintScript() }}
+        />
+        {/* A long sidebar is first painted with the current item in view
+            (components/kit/shell-nav.tsx). */}
+        <script
+          nonce={nonce}
+          dangerouslySetInnerHTML={{ __html: navInViewBeforePaintScript() }}
+        />
+        {/* Back that loads a new document: the page is first painted where it
+            was left (components/kit/nav-trail.tsx keeps the places). */}
+        <script
+          nonce={nonce}
+          dangerouslySetInnerHTML={{
+            __html: scrollBeforePaintScript(ashyStorageKey("scroll")),
+          }}
         />
         <CSPProvider nonce={nonce}>
           <ThemeProvider

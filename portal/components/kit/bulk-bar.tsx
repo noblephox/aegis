@@ -8,10 +8,15 @@ import {
   useRef,
   useState,
 } from "react"
-import { createPortal } from "react-dom"
+import { createPortal, flushSync } from "react-dom"
 import { ChevronDownIcon, XIcon } from "lucide-react"
 
 import { titleWhenCut } from "@/components/kit/cut-text"
+import {
+  activeBulkBars,
+  syncFootRoom,
+  useFocusClearOf,
+} from "@/components/kit/foot-room"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -25,22 +30,40 @@ import { toast } from "@/components/ui/toast"
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
 import { useMinimumBusy } from "@/hooks/use-pending-phase"
 import { describeError } from "@/lib/api"
-import { num } from "@/lib/format"
+import { nounFor, num, plural, type Noun } from "@/lib/format"
 import { MIN_ACTION_MS, withMinDuration } from "@/lib/min-duration"
+import { afterMotion, DURATION } from "@/lib/motion"
 import { offPageCount } from "@/lib/selection"
 import { cn } from "@/lib/utils"
 
-const EXIT_MS = 150
+const EXIT_MS = DURATION.fold
 
 /**
- * The selection chip is the button: Button's `label` variant (the label
- * wash at rest, one label step up when hovered or open). Its fills live in
- * the variant, never here: a className hover written on another variant
- * chain does not replace the variant's own and loses on CSS order (the
- * chip went darker on hover three times that way; e2e/hover-direction).
+ * How many are selected is a value with a menu, not an action: a quiet fill
+ * without an edge (`secondary`) beside the outlined buttons. Its fills live in
+ * the variant, never here: a className hover written on another variant chain
+ * does not replace the variant's own and loses on CSS order (e2e/hover-direction).
  */
 const CHIP =
-  "max-w-full min-w-0 shrink gap-1 pr-2 pl-2.5 font-medium tabular-nums max-sm:col-start-1 max-sm:row-start-1 max-sm:justify-self-start sm:min-w-[9.5rem] sm:justify-between"
+  "max-w-full min-w-0 shrink justify-between tabular-nums col-start-1 row-start-1 justify-self-start"
+
+/** The chip's own width with the note about other pages, and without it, however it is cut or hidden now. */
+function chipWidths(chip: HTMLElement | null) {
+  if (!chip) return { full: 0, bare: 0 }
+  const notes = chip.querySelectorAll<HTMLElement>("[data-note]")
+  const widthWith = (display: string) => {
+    for (const note of notes) note.style.display = display
+    return chip.offsetWidth
+  }
+  chip.style.width = "max-content"
+  chip.style.maxWidth = "none"
+  chip.style.flexShrink = "0"
+  const widths = { full: widthWith("inline"), bare: widthWith("none") }
+  for (const name of ["width", "max-width", "flex-shrink"])
+    chip.style.removeProperty(name)
+  for (const note of notes) note.style.removeProperty("display")
+  return widths
+}
 
 /** Between the bar's groups: the same space on both sides. */
 function Line({ hidden }: { hidden?: boolean }) {
@@ -55,39 +78,14 @@ function Line({ hidden }: { hidden?: boolean }) {
     />
   )
 }
-const activeBulkBars = new Map<symbol, { height: number; inBand: boolean }>()
-
-function syncBulkBarClearance() {
-  if (typeof document === "undefined") return
-  if (activeBulkBars.size === 0) {
-    delete document.body.dataset.hasBulkBar
-    delete document.body.dataset.bulkBarInBand
-    document.body.style.removeProperty("--bulk-bar-height")
-    return
-  }
-  document.body.dataset.hasBulkBar = "true"
-  let maxHeight = 0
-  let anyInBand = false
-  for (const entry of activeBulkBars.values()) {
-    if (entry.height > maxHeight) maxHeight = entry.height
-    if (entry.inBand) anyInBand = true
-  }
-  if (anyInBand) {
-    document.body.dataset.bulkBarInBand = "true"
-  } else {
-    delete document.body.dataset.bulkBarInBand
-  }
-  if (maxHeight > 0) {
-    document.body.style.setProperty("--bulk-bar-height", `${maxHeight}px`)
-  } else {
-    document.body.style.removeProperty("--bulk-bar-height")
-  }
-}
+const hasResizeObserver = () => typeof ResizeObserver !== "undefined"
 
 /** Which bar a BulkButton sits in: it is a ghost button in the inline one. */
 const BulkBarVariant = createContext<"sticky" | "inline" | "footer">("sticky")
 /** True while Select Mode is open with zero rows selected yet. */
 const BulkBarIdle = createContext(false)
+/** True while "Select all N" fetches its ids: an action would miss them. */
+const BulkBarWaiting = createContext(false)
 
 /**
  * The bulk-action bar (docs/DESIGN_GUIDELINES.md §7 Tables).
@@ -108,15 +106,15 @@ const BulkBarIdle = createContext(false)
  *   is `sticky`.
  * - `variant="sticky"` (default for standalone usage outside a table): sticks
  *   to the bottom of its scroller.
- * - `variant="inline"`: a tinted 32px row in the page flow ("N selected",
+ * - `variant="inline"`: a tinted row in the page flow ("N selected",
  *   the actions, Clear).
- * - Both floating bars lift toasts via `body[data-has-bulk-bar]`, keep an
+ * - Both floating bars lift toasts (`data-has-bulk-bar`), keep an
  *   always-mounted live region (`role="status"`) so selections and resets
  *   are announced, and restore focus to `tableHome` when emptied.
  */
 export function BulkBar({
   count,
-  noun = { one: "row", other: "rows" },
+  noun = "row",
   onClear,
   offPage = 0,
   busy = false,
@@ -132,7 +130,8 @@ export function BulkBar({
   count: number
   /** Selected rows not on the page shown (DataTable / ListTable pass it). */
   offPage?: number
-  noun?: { one: string; other: string }
+  /** What a row is: "rule", or `{ one: "policy", other: "policies" }`. */
+  noun?: Noun
   onClear: () => void
   /** An action is running (`useBulkRunner().busy`): the bar is aria-busy. */
   busy?: boolean
@@ -147,8 +146,11 @@ export function BulkBar({
    * exactly this page already, so there is nothing left for it to do.
    */
   page?: { count: number; only: boolean; onSelect: () => void }
-  /** "Select all N" in the chip's menu: every row the filter matches. */
-  all?: { count: number; onSelect: () => void }
+  /**
+   * "Select all N" in the chip's menu: every row the filter matches. `busy`:
+   * their ids are on their way, so the chip spins and the actions wait.
+   */
+  all?: { count: number; busy?: boolean; onSelect: () => void }
   /** Optional trailing control (e.g. Select Mode `Done` button). */
   trailing?: React.ReactNode
   /** The actions: `BulkButton`s, destructive last. */
@@ -165,15 +167,20 @@ export function BulkBar({
   const onPageSelected = count - clampedOffPage
   const everything = Boolean(
     all &&
-      all.count > 0 &&
-      count >= all.count &&
-      (!page || onPageSelected >= page.count)
+    all.count > 0 &&
+    count >= all.count &&
+    (!page || onPageSelected >= page.count)
   )
   const selected =
     count > 0
-      ? `${everything ? "All " : ""}${num(count)} ${count === 1 ? noun.one : noun.other} selected`
-      : `Select ${noun.other}`
+      ? `${everything ? "All " : ""}${plural(count, noun)} selected`
+      : `Select ${nounFor(0, noun)}`
+  // The widest the count can say here: its room is kept, so that no tick moves
+  // the bar's edges or its buttons.
+  const most = Math.max(all?.count ?? page?.count ?? 99, count)
+  const widest = `${all ? "All " : ""}${plural(most, noun)} selected`
   const what = off ? `${selected} · ${off}` : selected
+  const waiting = open && Boolean(all?.busy)
 
   const isInline = variant === "inline"
   const isFooter = variant === "footer"
@@ -196,13 +203,10 @@ export function BulkBar({
   const hasTrailing = Boolean(trailing)
   const [rendered, setRendered] = useState(open)
   const [wasOpen, setWasOpen] = useState(open)
-  const [dotAnimated, setDotAnimated] = useState(false)
-  const [prevCount, setPrevCount] = useState(count)
-  const [wrapped, setWrapped] = useState(false)
-  if (count !== prevCount) {
-    setPrevCount(count)
-    setDotAnimated(prevCount === 0 && count > 0)
-  }
+  // Two rows (always on a phone), and whether the off-page note has room.
+  const [stacked, setStacked] = useState(false)
+  const measured = useRef(false)
+  const [noteFits, setNoteFits] = useState(true)
   const [snapshot, setSnapshot] = useState({
     selected,
     off,
@@ -240,19 +244,17 @@ export function BulkBar({
     const reduced =
       typeof window !== "undefined" &&
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
-    const timer = window.setTimeout(
-      () => setRendered(false),
-      reduced ? 0 : EXIT_MS
-    )
-    return () => window.clearTimeout(timer)
+    // Counted as the table's checkbox column is (row-select.tsx), so both go
+    // in one restyle of the page.
+    return afterMotion(reduced ? 0 : EXIT_MS, () => setRendered(false))
   }, [open, isInline, rendered])
 
-  // Toggle body[data-has-bulk-bar] and sync --bulk-bar-height for floating
+  // Mark data-has-bulk-bar and sync --bulk-bar-height (foot-room.ts) for floating
   // bars so toasts clear the active bar whether it sits on 1 row or wraps onto
   // 2+ rows at mid widths. Only shell-foot (`inBand`) bars set
-  // `body[data-bulk-bar-in-band]` so `#main` adds bottom scroll clearance;
+  // `data-bulk-bar-in-band` so `#main` adds bottom scroll clearance;
   // in-flow `sticky` bars already occupy space. Keyed on `open` rather than
-  // `rendered` so clearance and toasts glide back during the 150ms exit
+  // `rendered` so clearance and toasts glide back during the exit
   // animation. Never shift page layout/toasts from docs examples.
   useIsomorphicLayoutEffect(() => {
     if (isInline || !open || anchor.current?.closest("[data-slot=example]"))
@@ -265,15 +267,17 @@ export function BulkBar({
       const prev = activeBulkBars.get(token)
       if (prev && prev.height === next && prev.inBand === inBand) return
       activeBulkBars.set(token, { height: next, inBand })
-      syncBulkBarClearance()
+      syncFootRoom()
     }
+    // The observer calls once after this commit's own layout, before its
+    // paint: reading the height here would force a layout of the whole page.
     activeBulkBars.set(token, {
-      height: bar ? Math.ceil(bar.offsetHeight) : 0,
+      height: bar && !hasResizeObserver() ? Math.ceil(bar.offsetHeight) : 0,
       inBand,
     })
-    syncBulkBarClearance()
+    syncFootRoom()
     let observer: ResizeObserver | undefined
-    if (bar && typeof ResizeObserver !== "undefined") {
+    if (bar && hasResizeObserver()) {
       observer = new ResizeObserver(updateHeight)
       observer.observe(bar)
     }
@@ -281,7 +285,7 @@ export function BulkBar({
       observer?.disconnect()
       clearanceToken.current = null
       activeBulkBars.delete(token)
-      syncBulkBarClearance()
+      syncFootRoom()
     }
   }, [open, isInline, inBand])
 
@@ -289,27 +293,35 @@ export function BulkBar({
   // even in environments without ResizeObserver.
   useIsomorphicLayoutEffect(() => {
     const token = clearanceToken.current
-    if (!token || !activeBulkBars.has(token)) return
+    if (!token || !activeBulkBars.has(token) || hasResizeObserver()) return
     const bar = barRef.current
     const next = bar ? Math.ceil(bar.offsetHeight) : 0
     const prev = activeBulkBars.get(token)
     if (prev && prev.height === next && prev.inBand === inBand) return
     activeBulkBars.set(token, { height: next, inBand })
-    syncBulkBarClearance()
+    syncFootRoom()
   }, [open, isInline, inBand, selected, off, hasTrailing])
 
-  // Hide vertical dividers whenever the floating bar cannot fit on one row so
-  // a `|` never hangs orphaned at narrow/mid widths (e.g. 640-850px). Measure
-  // each group's intrinsic width independently of `<Line />` to avoid any
-  // toggle oscillation.
+  // What gives way when the floating bar is too wide: first the note about
+  // other pages, whole; only then does it take two rows, the chip and Done
+  // above the actions. Measured from each group's own width, never from how
+  // it is laid out now, so the bar cannot flip back and forth.
   useIsomorphicLayoutEffect(() => {
-    if (isInline || !rendered) return
+    if (isInline || !open) {
+      measured.current = false
+      return
+    }
     const bar = barRef.current
     const parent = bar?.parentElement
     if (!bar || !parent) return
     const check = () => {
-      const parentW = parent.clientWidth
-      const sideMargin = window.innerWidth >= 640 ? 48 : 32
+      const { paddingLeft, paddingRight } = getComputedStyle(parent)
+      const parentW =
+        parent.clientWidth -
+        (parseFloat(paddingLeft) || 0) -
+        (parseFloat(paddingRight) || 0)
+      const phone = window.innerWidth < 640
+      const sideMargin = phone ? 32 : 48
       const avail = inBand ? parentW - sideMargin : parentW
       if (avail <= 0) return
       const chipEl = bar.querySelector<HTMLElement>('[data-slot="bulk-select"]')
@@ -319,7 +331,6 @@ export function BulkBar({
       const trailingEl = bar.querySelector<HTMLElement>(
         '[data-slot="bulk-trailing"]'
       )
-      const chipW = chipEl?.offsetWidth ?? 0
       const actionChildren = actionsRow ? Array.from(actionsRow.children) : []
       const actionsW =
         actionChildren.reduce(
@@ -329,63 +340,52 @@ export function BulkBar({
         ) +
         Math.max(0, actionChildren.length - 1) * 8
       const trailingW = trailingEl?.offsetWidth ?? 0
-      const dividers = (trailingEl ? 2 : 1) * 25
-      const needed = chipW + actionsW + trailingW + dividers + 26
-      setWrapped(needed > avail + 1)
+      // Borders and padding (18px), and 2px for widths rounded down.
+      const room = avail - 20
+      const chip = chipWidths(chipEl)
+      const others = actionsW + trailingW
+      const gaps = trailingEl ? 2 : 1
+      // Below 768px the lines go and 12px gaps are left. The note does not
+      // come back into that room: narrower never shows more.
+      const gap = window.innerWidth >= 768 ? 25 : 12
+      const oneRow = !phone && chip.bare + others + gaps * gap <= room
+      const besideNote = oneRow
+        ? others + gaps * 25
+        : trailingEl
+          ? trailingW + 12
+          : 0
+      setStacked(!oneRow)
+      setNoteFits(chip.full + besideNote <= room)
     }
-    check()
-    if (typeof ResizeObserver === "undefined") return
-    const observer = new ResizeObserver(check)
+    // As it opens, the whole page is about to be laid out anyway: the observer
+    // measures after that and before the paint. A new count while it is open
+    // is measured here, so the note never shows for a frame too many.
+    if (measured.current || !hasResizeObserver()) check()
+    measured.current = true
+    if (!hasResizeObserver()) return
+    const observer = new ResizeObserver(() => flushSync(check))
     observer.observe(parent)
     observer.observe(bar)
     return () => observer.disconnect()
-  }, [isInline, rendered, inBand, selected, off, hasTrailing])
+  }, [isInline, open, inBand, selected, off, hasTrailing])
 
-  // No Tab stop hides under the floating bar: whatever takes focus behind
-  // it (the pager, the last rows) scrolls clear of it, 8px above.
-  useEffect(() => {
-    if (isInline || !open) return
-    let frame = 0
-    const onFocusIn = (event: FocusEvent) => {
-      const target = event.target
-      if (!(target instanceof HTMLElement)) return
-      cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(() => {
-        const bar = barRef.current
-        if (!bar || bar.contains(target) || !target.isConnected) return
-        const b = bar.getBoundingClientRect()
-        const r = target.getBoundingClientRect()
-        const over = r.bottom - (b.top - 8)
-        if (
-          over <= 0 ||
-          r.top >= b.bottom ||
-          r.right <= b.left ||
-          r.left >= b.right
-        )
-          return
-        scrollerOf(target)?.scrollBy({ top: over })
-      })
-    }
-    document.addEventListener("focusin", onFocusIn)
-    return () => {
-      cancelAnimationFrame(frame)
-      document.removeEventListener("focusin", onFocusIn)
-    }
-  }, [isInline, open])
+  useFocusClearOf(barRef, open && !isInline)
 
-  // The bar closes with its buttons: if focus was in it, hand it to the
-  // table instead of dropping it to <body>.
+  // Nothing is selected any more (the action took the rows out of the list):
+  // the bar closes with its buttons, or in Select Mode turns them off. If focus
+  // was on one, hand it to the table instead of dropping it to <body>.
   useEffect(() => {
-    if (open || !hadFocus.current) return
-    hadFocus.current = false
+    if (count > 0 || !hadFocus.current) return
+    if (!open) hadFocus.current = false
     const active = document.activeElement
     const insideOrLost =
       !active ||
       active === document.body ||
       !active.isConnected ||
-      Boolean(barRef.current?.contains(active))
-    if (insideOrLost)
-      tableHome(status.current)?.focus({ preventScroll: true })
+      (open
+        ? active.matches(":disabled")
+        : Boolean(barRef.current?.contains(active)))
+    if (insideOrLost) tableHome(status.current)?.focus({ preventScroll: true })
   }, [open, count])
 
   const shownSelected = open ? selected : snapshot.selected
@@ -419,19 +419,20 @@ export function BulkBar({
   // the uniform disabled look without compounding opacities.
   const actions = (
     <BulkBarIdle.Provider value={shownIdle}>
-      <fieldset
-        disabled={shownIdle || undefined}
-        className="m-0 flex min-w-0 flex-wrap items-center gap-2 border-0 p-0"
-      >
-        {shownChildren}
-      </fieldset>
+      <BulkBarWaiting.Provider value={waiting}>
+        <fieldset
+          disabled={shownIdle || undefined}
+          className="m-0 flex min-w-0 flex-wrap items-center gap-2 border-0 p-0"
+        >
+          {shownChildren}
+        </fieldset>
+      </BulkBarWaiting.Provider>
     </BulkBarIdle.Provider>
   )
   const clear = !shownIdle ? (
     <Button
       type="button"
       variant="ghost"
-      size="sm"
       aria-label="Clear selection"
       onClick={onClear}
       className="px-2 font-normal text-muted-foreground has-data-[icon=inline-start]:pl-2 has-[>svg:first-child:not(:last-child)]:pl-2"
@@ -448,37 +449,54 @@ export function BulkBar({
         render={
           <Button
             type="button"
-            variant="label"
+            variant="secondary"
             data-slot="bulk-select"
             className={cn(CHIP, shownIdle && "text-muted-foreground")}
           />
         }
       >
-        <span className="flex min-w-0 items-center gap-1.5 truncate">
-          {!shownIdle ? (
-            <span
-              aria-hidden
-              className={cn(
-                "size-1.5 shrink-0 rounded-full bg-foreground",
-                dotAnimated &&
-                  "animate-in fade-in-0 zoom-in-50 duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]"
-              )}
-            />
-          ) : null}
+        <span className="grid min-w-0 grid-cols-[minmax(0,1fr)] truncate text-left">
           <span
             onPointerEnter={titleWhenCut(shownTitle)}
             className="min-w-0 truncate"
           >
             {shownSelected}
             {shownOff ? (
-              <span className="font-normal text-muted-foreground group-hover/button:text-foreground group-aria-expanded/button:text-foreground">{` · ${shownOff}`}</span>
+              <span
+                data-slot="bulk-note"
+                data-note
+                className={cn(
+                  "font-normal text-muted-foreground transition-colors duration-150 ease-out group-hover/button:text-foreground group-aria-expanded/button:text-foreground",
+                  !noteFits && "hidden"
+                )}
+              >{` · ${shownOff}`}</span>
+            ) : null}
+          </span>
+          <span
+            aria-hidden
+            data-text={widest}
+            className="invisible h-0 before:content-[attr(data-text)]"
+          >
+            {shownOff ? (
+              <span
+                data-note
+                data-text={` · ${shownOff}`}
+                className={cn(
+                  "font-normal before:content-[attr(data-text)]",
+                  !noteFits && "hidden"
+                )}
+              />
             ) : null}
           </span>
         </span>
-        <ChevronDownIcon
-          aria-hidden
-          className="text-muted-foreground transition-[color,rotate] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] group-not-disabled/button:group-not-aria-disabled/button:group-hover/button:text-foreground group-not-disabled/button:group-not-aria-disabled/button:group-aria-expanded/button:text-foreground group-aria-expanded/button:rotate-180"
-        />
+        {waiting ? (
+          <Spinner aria-hidden className="text-muted-foreground" />
+        ) : (
+          <ChevronDownIcon
+            aria-hidden
+            className="text-muted-foreground transition-[color,rotate] duration-150 ease-out group-not-disabled/button:group-not-aria-disabled/button:group-hover/button:text-foreground group-aria-expanded/button:rotate-180 group-not-disabled/button:group-not-aria-disabled/button:group-aria-expanded/button:text-foreground"
+          />
+        )}
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" side="top" sideOffset={10}>
         {page ? (
@@ -514,7 +532,7 @@ export function BulkBar({
       data-badge-size="regular"
       role={open ? "region" : undefined}
       aria-label={open ? "Bulk actions" : undefined}
-      aria-busy={open && busy ? true : undefined}
+      aria-busy={(open && busy) || waiting || undefined}
       aria-hidden={!open || undefined}
       inert={!open || undefined}
       onFocus={() => {
@@ -529,23 +547,21 @@ export function BulkBar({
       }}
       className={cn(
         isInline
-          ? "flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-muted py-0.5 pr-1 pl-3 text-sm text-foreground animate-in fade-in-0 duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:animate-none"
+          ? "flex animate-in flex-wrap items-center gap-x-3 gap-y-1 rounded-xl bg-muted p-1 pl-3 text-sm text-foreground duration-150 ease-out fade-in-0 motion-reduce:animate-none"
           : cn(
-              "mx-auto flex min-h-12 w-max flex-wrap items-center gap-y-2 rounded-xl border border-popup-line bg-floating-bar bg-clip-border px-3 py-1.5 text-sm text-popover-foreground shadow-popup outline-hidden backdrop-blur-md duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:animate-none motion-reduce:transition-none max-md:gap-x-3 max-sm:grid",
-              shownTrailing
-                ? "max-sm:grid-cols-[minmax(0,1fr)_auto]"
-                : "max-sm:grid-cols-1",
-              wrapped && "gap-x-3",
+              "mx-auto flex w-max items-center gap-y-2 rounded-xl border border-popup-line bg-floating-bar bg-clip-border p-2 text-sm text-popover-foreground shadow-popup outline-hidden backdrop-blur-md transition-[opacity,translate,scale] duration-200 ease-drawer motion-reduce:transition-none max-md:gap-x-3 max-sm:grid starting:translate-y-3 starting:scale-[0.98] starting:opacity-0",
+              shownTrailing ? "grid-cols-[minmax(0,1fr)_auto]" : "grid-cols-1",
+              stacked && "grid gap-x-3",
               inBand
                 ? "absolute inset-x-0 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-30 max-w-[calc(100%-2*var(--page-px))] max-sm:w-[calc(100%-2*var(--page-px))]"
                 : "sticky bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-20 max-w-full max-sm:w-full",
-              open
-                ? "animate-in fade-in-0 zoom-in-[0.98] slide-in-from-bottom-3"
-                : "pointer-events-none animate-out fade-out-0 zoom-out-[0.98] fill-mode-forwards slide-out-to-bottom-3"
+              // A transition, not keyframes: it turns round where it is.
+              !open &&
+                "pointer-events-none translate-y-3 scale-[0.98] opacity-0"
             ),
-        // Touch: match FormBar's 40px buttons & links (the chip and Done carry
-        // their own data-slot, so match both native buttons and [data-slot=button]).
-        "pointer-coarse:[&_:is(button,[data-slot=button])]:h-10 pointer-coarse:[&_:is(button,[data-slot=button]):not([data-size^=icon]):not([class~=size-6]):not([class~=size-7]):not([class~=size-8]):not([class~=size-9])]:px-4",
+        // Touch: FormBar's wider buttons & links (the chip and Done carry their
+        // own data-slot, so match both native buttons and [data-slot=button]).
+        "pointer-coarse:[&_:is(button,[data-slot=button]):not([data-size^=icon]):not([class~=size-6]):not([class~=size-7]):not([class~=size-8]):not([class~=size-9])]:px-4",
         className
       )}
     >
@@ -564,22 +580,26 @@ export function BulkBar({
             </div>
           </>
         ) : (
-          // Phone: the chip and Done share the first line, the actions wrap under.
+          // On a phone, and when one row is too narrow (a grid): the chip and
+          // Done share the first line, the actions wrap under.
           <>
             {chip}
-            <Line hidden={wrapped} />
+            <Line hidden={stacked} />
             <div
               data-slot="bulk-actions"
-              className="flex min-w-0 max-sm:col-span-full max-sm:row-start-2"
+              className={cn(
+                "col-span-full row-start-2 flex min-w-0",
+                !stacked && "sm:shrink-0"
+              )}
             >
               {actions}
             </div>
             {shownTrailing ? (
               <>
-                <Line hidden={wrapped} />
+                <Line hidden={stacked} />
                 <div
                   data-slot="bulk-trailing"
-                  className="flex items-center gap-2 sm:ml-auto max-sm:col-start-2 max-sm:row-start-1 max-sm:justify-self-end"
+                  className="col-start-2 row-start-1 ml-auto flex shrink-0 items-center gap-2"
                 >
                   {shownTrailing}
                 </div>
@@ -595,7 +615,11 @@ export function BulkBar({
     <>
       <span ref={anchor} hidden />
       <span ref={status} className="sr-only" role="status">
-        {count ? what : notice}
+        {waiting && all
+          ? `Selecting all ${plural(all.count, noun)}`
+          : count
+            ? what
+            : notice}
       </span>
       {inBand && band && bar ? createPortal(bar, band) : bar}
     </>
@@ -666,7 +690,8 @@ export function BulkButton({
 }) {
   const shownBusy = useMinimumBusy(Boolean(busy), MIN_ACTION_MS)
   const idle = useContext(BulkBarIdle)
-  const inert = shownBusy || blocked || idle
+  const waiting = useContext(BulkBarWaiting)
+  const inert = shownBusy || blocked || idle || waiting
   const inline = useContext(BulkBarVariant) === "inline"
   return (
     <Button
@@ -680,7 +705,6 @@ export function BulkButton({
             ? "ghost"
             : "outline"
       }
-      size={inline ? "sm" : "default"}
       disabled={idle || undefined}
       aria-disabled={inert || undefined}
       aria-busy={shownBusy || undefined}
@@ -692,19 +716,6 @@ export function BulkButton({
       {children}
     </Button>
   )
-}
-
-/** The nearest ancestor of `el` that scrolls vertically (else the page). */
-function scrollerOf(el: HTMLElement): Element | null {
-  for (let node = el.parentElement; node; node = node.parentElement) {
-    const { overflowY } = getComputedStyle(node)
-    if (
-      (overflowY === "auto" || overflowY === "scroll") &&
-      node.scrollHeight > node.clientHeight
-    )
-      return node
-  }
-  return document.scrollingElement
 }
 
 /**

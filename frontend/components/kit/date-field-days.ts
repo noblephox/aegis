@@ -133,14 +133,17 @@ export function defaultSinglePresets(
   ]
 }
 
-/** Default date-range quick actions (`ops-full` + `Today` & `Last 14d` to balance the rail). */
+/**
+ * Default date-range quick actions (`ops-full` + `Today` & `Last 14d` to balance the rail).
+ * The field holds whole days, so a label counts days, today among them: "Last 2d" is yesterday and today.
+ */
 export function defaultRangePresets(
   direction: DateDirection = "any"
 ): readonly DateRangePreset[] {
   if (direction === "future") {
     return [
       { label: "Today", range: (t) => [t, t] },
-      { label: "Next 24h", range: (t) => [t, addDays(t, 1)] },
+      { label: "Next 2d", range: (t) => [t, addDays(t, 1)] },
       { label: "Next 7d", range: (t) => [t, addDays(t, 6)] },
       { label: "Next 14d", range: (t) => [t, addDays(t, 13)] },
       { label: "Next 30d", range: (t) => [t, addDays(t, 29)] },
@@ -152,7 +155,7 @@ export function defaultRangePresets(
   }
   return [
     { label: "Today", range: (t) => [t, t] },
-    { label: "Last 24h", range: (t) => [addDays(t, -1), t] },
+    { label: "Last 2d", range: (t) => [addDays(t, -1), t] },
     { label: "Last 7d", range: (t) => [addDays(t, -6), t] },
     { label: "Last 14d", range: (t) => [addDays(t, -13), t] },
     { label: "Last 30d", range: (t) => [addDays(t, -29), t] },

@@ -910,6 +910,11 @@ export function UserDetailScreen({
                   />
                 </Field>
                 <Field orientation="horizontal">
+                  <Switch
+                    id="dlg-mtls-pwless"
+                    checked={mtlsPasswordless}
+                    onCheckedChange={setMtlsPasswordless}
+                  />
                   <FieldContent>
                     <FieldLabel htmlFor="dlg-mtls-pwless">
                       Passwordless .p12
@@ -918,11 +923,6 @@ export function UserDetailScreen({
                       Omit the import passphrase on the PKCS#12 bundle.
                     </FieldDescription>
                   </FieldContent>
-                  <Switch
-                    id="dlg-mtls-pwless"
-                    checked={mtlsPasswordless}
-                    onCheckedChange={setMtlsPasswordless}
-                  />
                 </Field>
               </DialogBody>
               <DialogFooter>

@@ -1,17 +1,10 @@
 import type { LucideIcon } from "lucide-react"
 
 import { LinkButton } from "@/components/kit/link-button"
+import { TONE_CLASS, type Tone } from "@/components/kit/status-badge"
 import { num } from "@/lib/format"
 import { safeHref } from "@/lib/safe-href"
 import { cn } from "@/lib/utils"
-
-const TONE = {
-  neutral: "border-border bg-pill bg-clip-border text-label-fg",
-  ok: "border-ok-edge bg-ok-bg bg-clip-border text-ok-fg",
-  warn: "border-warn-edge bg-warn-bg bg-clip-border text-warn-fg",
-  danger: "border-danger-edge bg-danger-bg bg-clip-border text-danger-fg",
-  info: "border-info-edge bg-info-bg bg-clip-border text-info-fg",
-} as const
 
 /**
  * What happened, newest first: an icon on a line, the event, a 12px line of
@@ -38,7 +31,9 @@ export function ActivityFeed({
     detail?: React.ReactNode
     /** Already formatted (a `<Time>` or "2h ago"). */
     when?: React.ReactNode
-    tone?: keyof typeof TONE
+    tone?: Tone
+    /** The state in a word ("Warning"), read aloud where the icon is seen. */
+    level?: string
   }[]
   /** Maximum entries rendered before slicing. */
   cap?: number
@@ -79,14 +74,21 @@ export function ActivityFeed({
             aria-hidden
             className={cn(
               "relative grid size-7 shrink-0 place-items-center rounded-full border",
-              TONE[item.tone ?? "neutral"]
+              TONE_CLASS[item.tone ?? "neutral"]
             )}
           >
             <item.icon className="size-3.5" />
           </span>
-          <div className="grid min-w-0 flex-1 gap-0.5 pt-0.5">
+          {/* 4px down: the title's 20px line is centred on the 28px icon. */}
+          <div className="grid min-w-0 flex-1 gap-0.5 pt-1">
             <div className="flex items-baseline justify-between gap-3">
-              <div className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">
+              <div
+                data-slot="activity-title"
+                className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]"
+              >
+                {item.level ? (
+                  <span className="sr-only">{item.level}: </span>
+                ) : null}
                 {item.title}
               </div>
               {item.when ? (
@@ -113,7 +115,7 @@ export function ActivityFeed({
         <LinkButton
           href={safeMore}
           variant="outline"
-          className="w-fit pointer-coarse:h-10"
+          className="w-fit"
         >
           {moreLabel ?? `View all ${num(items.length)}`}
         </LinkButton>

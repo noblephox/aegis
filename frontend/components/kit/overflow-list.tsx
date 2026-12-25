@@ -26,7 +26,7 @@ import {
 } from "@/components/ui/popover"
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
 import { measureFold } from "@/lib/fold"
-import { num } from "@/lib/format"
+import { listNoun, num, type NounForms } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
 /** Gap between items (`gap-1`), in px (the fold maths is in lib/fold.ts). */
@@ -51,7 +51,8 @@ function extractNodeText(node: React.ReactNode): string {
 /**
  * THE chip / badge list (docs/DESIGN_GUIDELINES.md §6): items wrap to at most
  * `lines` lines (default 2), then one "+N more" control whose popover lists
- * **all** of them (searchable past `searchAt`, default 20).
+ * **all** of them (searchable past `searchAt`, default 20). An item is whole
+ * or folded, never cut: with no room for the first, the control says "3 tags".
  * 100 chips never grow a row or a field past two lines.
  *
  * The control looks like what it folds, so a reader can tell text from
@@ -92,15 +93,18 @@ export function OverflowList({
   children: React.ReactNode
   /** Each item's text, in order, for the popover search. */
   texts?: readonly string[]
-  /** Plural noun for the button's name and the popover title ("tags"). */
-  noun?: string
+  /** For the button's name and the popover title: plural ("tags"), or both
+   *  forms (`{ one: "policy", other: "policies" }`), so that one alone that
+   *  has no room reads "1 policy". */
+  noun?: string | NounForms
   /** Lines before folding (1 in table cells, 2 elsewhere). */
   lines?: number
   /** A hard cap on visible items as well (never folds just one: with max+1 all show). */
   max?: number
   /** The popover gets a search box past this many items. */
   searchAt?: number
-  /** One line's height in px (auto-derived: 20 for compact tags/badges, 24 for chips/buttons). */
+  /** One line's height in px. Left out, it is read from the items: a tag or badge is as high
+   *  as its place makes it (`--tag-h`), a chip or button 24. */
   itemHeight?: number
   /** Shown when there are no items. */
   empty?: React.ReactNode
@@ -119,9 +123,6 @@ export function OverflowList({
     probed.map((item) => (isValidElement(item) ? item.key : "")).join("|") +
     (texts ? `#${texts.slice(0, probeLimit).join("|")}` : "")
   const [fit, setFit] = useState(probeLimit)
-  // When even one item plus "+N more" can't share the last line, the first
-  // item is squeezed (its chip truncates) instead of hiding every item.
-  const [squeeze, setSqueeze] = useState<number | null>(null)
   const [measured, setMeasured] = useState(false)
   // Whether the items are things to click (links, buttons) or to read.
   const [clickable, setClickable] = useState(false)
@@ -142,7 +143,6 @@ export function OverflowList({
       const fold = measureFold(host, list, lines, cap, n)
       setClickable(fold.clickable)
       setFit(fold.fit)
-      setSqueeze(fold.squeeze)
       setMeasured(true)
     }
     measure()
@@ -157,21 +157,22 @@ export function OverflowList({
 
   if (!n) return empty ? <>{empty}</> : null
   const first = items[0]
-  const resolvedItemHeight =
-    itemHeight ??
-    (isValidElement(first) &&
+  // A label's height is its place's (`--tag-h`: 21px in rows, 24 beside
+  // titles and in details), so the list is as high before it is measured.
+  const sizedByPlace =
+    itemHeight === undefined &&
+    isValidElement(first) &&
     (first.type === Tag ||
       first.type === Badge ||
       first.type === StatusBadge) &&
     (first.props as { size?: string }).size !== "regular"
-      ? 20
-      : 24)
+  const lineHeight = sizedByPlace ? "var(--tag-h)" : `${itemHeight ?? 24}px`
   const visibleFit = Math.min(fit, probeLimit)
   const rest = n - visibleFit
   // "+N more" shares its line's height: 28px items (filter chips) get `sm`.
-  const moreSize = resolvedItemHeight >= 28 ? "sm" : "xs"
+  const moreSize = (itemHeight ?? 24) >= 28 ? "sm" : "xs"
   const kind = clickable ? "button" : "label"
-  const clip = lines * resolvedItemHeight + (lines - 1) * GAP
+  const clip = `calc(${lines} * ${lineHeight} + ${(lines - 1) * GAP}px)`
   return (
     <div
       ref={wrap}
@@ -181,7 +182,7 @@ export function OverflowList({
       data-fold-lines={lines}
       data-fold-cap={cap}
       data-fold-n={n}
-      data-fold-noun={noun}
+      data-fold-noun={listNoun(noun, n)}
       data-folded={measured ? "" : undefined}
       suppressHydrationWarning
       className={cn("relative w-full min-w-0", className)}
@@ -216,7 +217,7 @@ export function OverflowList({
       <ul
         data-slot="overflow-list"
         data-lines={lines}
-        aria-label={ariaLabel ?? noun}
+        aria-label={ariaLabel ?? listNoun(noun)}
         // The first-paint script folds this list before React is here.
         suppressHydrationWarning
         // One line (a table cell) never wraps once measured: if the cell
@@ -231,7 +232,9 @@ export function OverflowList({
           !measured
             ? { maxHeight: clip, overflow: "clip" }
             : lines === 1
-              ? { overflowX: "clip", overflowClipMargin: 3 }
+              ? // The clip stands 3px outside the chips, or it would cut their
+                // focus ring (a clip margin needs both axes clipped).
+                { overflowX: "clip", marginInline: -3, paddingInline: 3 }
               : undefined
         }
       >
@@ -243,9 +246,6 @@ export function OverflowList({
               "flex max-w-full min-w-0",
               measured && lines === 1 && "shrink-0"
             )}
-            style={
-              i === 0 && squeeze !== null ? { maxWidth: squeeze } : undefined
-            }
           >
             {item}
           </li>
@@ -364,7 +364,7 @@ function AllPopover({
   size: "xs" | "sm"
   items: React.ReactNode[]
   texts?: readonly string[]
-  noun: string
+  noun: string | NounForms
   rest: number
   /** No item fits beside the button: it reads "50 tags" instead of "+50 more". */
   summary?: boolean
@@ -382,6 +382,7 @@ function AllPopover({
   const hasSearchText =
     Boolean(texts) ||
     Boolean(searchTexts?.some((text) => text.trim().length > 0))
+  const counted = `${num(items.length)} ${listNoun(noun, items.length)}`
   const searchable = items.length > searchAt && hasSearchText
   const q = deferredQuery.trim().toLowerCase()
   const shown = useMemo(() => {
@@ -420,11 +421,11 @@ function AllPopover({
             size={size}
             aria-label={
               summary
-                ? `Show all ${num(items.length)} ${noun}`
-                : `Show all ${num(items.length)} ${noun} (${num(rest)} more)`
+                ? `Show all ${counted}`
+                : `Show all ${counted} (${num(rest)} more)`
             }
           >
-            {summary ? `${num(items.length)} ${noun}` : undefined}
+            {summary ? counted : undefined}
           </MoreControl>
         }
       />
@@ -446,7 +447,7 @@ function AllPopover({
             id={`${id}-title`}
             className="text-xs leading-4 text-muted-foreground tabular-nums"
           >
-            All {num(items.length)} {noun}
+            All {counted}
           </p>
           {searchable ? (
             <div className="relative">
@@ -459,8 +460,8 @@ function AllPopover({
                 type="text"
                 autoComplete="off"
                 spellCheck={false}
-                aria-label={`Search ${noun}`}
-                placeholder={`Search ${noun}...`}
+                aria-label={`Search ${listNoun(noun)}`}
+                placeholder={`Search ${listNoun(noun)}...`}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 className={cn(
@@ -478,7 +479,7 @@ function AllPopover({
                   searchInputRef.current?.focus()
                 }}
                 className={cn(
-                  "absolute top-1/2 right-[3px] -translate-y-1/2 pointer-coarse:right-[5px] pointer-coarse:size-7",
+                  "absolute top-1/2 right-1 -translate-y-1/2 pointer-coarse:right-1.5 pointer-coarse:size-7",
                   query
                     ? "scale-100 opacity-100"
                     : "pointer-events-none scale-75 opacity-0"
@@ -487,7 +488,15 @@ function AllPopover({
             </div>
           ) : null}
         </div>
-        <FadeScroll contain className="max-h-72" label={`All ${noun}`}>
+        {/* Over the popup's own padding: a chip is cut at its edge. */}
+        <FadeScroll
+          contain
+          className={cn(
+            "-mx-2 -mt-1.5 max-h-73 rounded-none px-2 pt-1.5",
+            truncated ? "-mb-1.5 pb-1.5" : "-mb-2 pb-2"
+          )}
+          label={`All ${listNoun(noun)}`}
+        >
           {visible.length ? (
             // One item per row: long names read in full width,
             // no ragged two-per-line wrap.
@@ -506,7 +515,7 @@ function AllPopover({
             </ul>
           ) : (
             <p className="px-3 py-5 text-center text-sm leading-5 text-muted-foreground">
-              No {noun} match
+              No {listNoun(noun)} match
             </p>
           )}
         </FadeScroll>
@@ -516,7 +525,7 @@ function AllPopover({
             className="-mx-2 border-t border-border px-2 pt-1.5 text-xs text-muted-foreground tabular-nums"
           >
             Showing first {num(MAX_POPOVER_ITEMS)} of {num(shown.length)}{" "}
-            {searchable ? "matching — refine search to narrow" : noun}
+            {searchable ? "matching — refine search to narrow" : listNoun(noun)}
           </p>
         ) : null}
       </PopoverContent>

@@ -14,11 +14,9 @@ export function measureFold(
   lines: number,
   cap: number,
   n: number
-): { fit: number; squeeze: number | null; clickable: boolean } {
+): { fit: number; clickable: boolean } {
   /** Gap between items (`gap-1`), in px. */
   const GAP = 4
-  /** Below this a squeezed first chip says nothing: one summary control instead. */
-  const MIN_SQUEEZE = 96
   // Sub-pixel widths: measure with rects and keep 1px of slack, or a
   // rounded-down width lets "+N more" wrap onto a line of its own.
   const width = host.getBoundingClientRect().width - 1
@@ -56,19 +54,10 @@ export function measureFold(
     }
     while (fit > 0 && !room(fit)) fit--
   }
-  let squeeze: number | null = null
-  if (fit === 0 && n > 0) {
-    // Keep the first item and let it shrink so "+N more" fits beside it;
-    // when that leaves it unreadable, show one summary control ("50 tags",
-    // same popover) instead of a chip reading "Stre...".
-    fit = 1
-    const room = Math.floor(width - GAP - buttonWidth)
-    if (n > 1 && w(chips[0]) > room) {
-      if (room >= MIN_SQUEEZE) squeeze = room
-      else fit = 0
-    }
-  }
-  return { fit, squeeze, clickable }
+  // Not even the first item is whole beside "+N more": one summary control
+  // ("50 tags", same popover), never a chip reading "Stre...".
+  if (n === 1) fit = 1
+  return { fit, clickable }
 }
 
 /**
@@ -111,15 +100,15 @@ function foldBeforePaint(measure: typeof measureFold) {
         if (c >= fold.fit) items[c].style.display = "none"
         if (lines === 1) items[c].classList.add("shrink-0")
       }
-      if (fold.squeeze !== null && items[0])
-        items[0].style.maxWidth = fold.squeeze + "px"
       list.style.maxHeight = ""
       list.style.overflow = ""
       if (lines === 1) {
         list.classList.remove("flex-wrap")
         list.classList.add("flex-nowrap")
         list.style.overflowX = "clip"
-        list.style.setProperty("overflow-clip-margin", "3px")
+        // Room for the focus ring, as the component gives it.
+        list.style.marginInline = "-3px"
+        list.style.paddingInline = "3px"
       }
       const rest = n - fold.fit
       if (rest > 0) {

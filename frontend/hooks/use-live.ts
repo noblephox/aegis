@@ -6,8 +6,8 @@ import { usePoll, type PollState } from "@/hooks/use-poll"
 
 /**
  * usePoll seeded with the payload the Server Component already fetched, so
- * first paint has data and a refresh never shows a skeleton. The seed is used
- * only while `key` is still the key it was fetched for (`initialKey`,
+ * first paint has data and a refresh never shows a skeleton; reading a seed
+ * again is a quiet poll (`polling`). The seed is used only while `key` is still the key it was fetched for (`initialKey`,
  * defaults to the first key), and only until the first answer has arrived:
  * a filter change waits for its own answer, and switching back to the first
  * key later never brings the page-load data back as if it were current.
@@ -68,10 +68,18 @@ export function useLive<T>(
         : readAt
       : (mountedAt ?? 0)
 
+  const [firstKey] = useState(key)
+  const seedKey = initialKey ?? firstKey
+  // Only a seed that matched the mounted key is ever valid as initial or
+  // kept-previous data; a mismatched initialKey on mount must not leak.
+  const [seedMatchedOnMount] = useState(
+    initial !== undefined && key === seedKey
+  )
   const poll = usePoll(fetcher, {
     every,
     key,
     keepPreviousData,
+    seeded: seedMatchedOnMount,
     // Only a young seed that fits the current key stands in for the first read.
     // Evaluated in usePoll's mount effect so render never calls Date.now().
     delayFirst:
@@ -84,13 +92,6 @@ export function useLive<T>(
           }
         : false,
   })
-  const [firstKey] = useState(key)
-  const seedKey = initialKey ?? firstKey
-  // Only a seed that matched the mounted key is ever valid as initial or
-  // kept-previous data; a mismatched initialKey on mount must not leak.
-  const [seedMatchedOnMount] = useState(
-    initial !== undefined && key === seedKey
-  )
   // Once any answer has landed the seed is stale for good. State adjusted
   // during render (not a ref, which render must not read): React re-renders
   // at once with the new value.

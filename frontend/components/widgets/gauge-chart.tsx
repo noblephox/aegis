@@ -28,6 +28,7 @@ import {
 } from "@/components/widgets/donut-chart"
 import { useReducedMotion } from "@/components/widgets/sparkline"
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
+import { useRootFont } from "@/hooks/use-root-font"
 import { partsCaption } from "@/lib/chart-caption"
 import { compact, isCompacted, num, share } from "@/lib/format"
 import { cn } from "@/lib/utils"
@@ -55,6 +56,7 @@ export function GaugeChart({
   className?: string
 }) {
   const reduced = useReducedMotion()
+  const scale = useRootFont() / 16
   const wrapRef = useRef<HTMLDivElement>(null)
   const [boxWidth, setBoxWidth] = useState(280)
 
@@ -93,7 +95,7 @@ export function GaugeChart({
     [rows]
   )
   const shouldAnimate = useChartAnimateOnce(signature, reduced)
-  const outerRadius = Math.max(56, Math.min(108, Math.floor((boxWidth - 8) / 2)))
+  const outerRadius = Math.max(56, Math.min(108 * scale, Math.floor((boxWidth - 8) / 2)))
   const innerRadius = Math.round(outerRadius * 0.78)
   const cy = outerRadius + 4
   const chartHeight = outerRadius + 8
@@ -170,19 +172,19 @@ export function GaugeChart({
                     return null
                   const centerY = viewBox.cy ?? cy
                   const totalText = print(total)
-                  const offsets = ringFigureOffsets(totalText, outerRadius)
+                  const offsets = ringFigureOffsets(totalText, outerRadius / scale)
                   return (
                     <text x={viewBox.cx} y={centerY} textAnchor="middle">
                       <tspan
                         x={viewBox.cx}
-                        y={centerY + offsets.gaugeFigure}
-                        className={ringFigure(totalText, outerRadius)}
+                        y={centerY + offsets.gaugeFigure * scale}
+                        className={ringFigure(totalText, outerRadius / scale)}
                       >
                         {totalText}
                       </tspan>
                       <tspan
                         x={viewBox.cx}
-                        y={centerY + offsets.gaugeLabel}
+                        y={centerY + offsets.gaugeLabel * scale}
                         className="fill-muted-foreground text-xs"
                       >
                         {caption}

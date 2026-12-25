@@ -2,6 +2,11 @@
 
 import * as React from "react"
 
+import {
+  createValueStore,
+  useStoredValue,
+  useValueStore,
+} from "@/hooks/use-value-store"
 import { hasOpenModalOverlay, isTypingTarget } from "@/lib/shortcuts"
 import {
   CONTRAST_COOKIE,
@@ -63,7 +68,7 @@ type ColorThemeContextValue = {
   contrasts: readonly ContrastMeta[]
 }
 
-const ColorThemeContext = React.createContext<ColorThemeContextValue>({
+const NO_PROVIDER: ColorThemeContextValue = {
   mode: DEFAULT_MODE,
   setMode: () => {},
   modes: MODES,
@@ -78,7 +83,11 @@ const ColorThemeContext = React.createContext<ColorThemeContextValue>({
   colorContrast: DEFAULT_CONTRAST,
   setColorContrast: () => {},
   contrasts: CONTRASTS,
-})
+}
+
+/** A store, not the value: a dark device turns the mode before the page under
+ *  the provider is hydrated (hooks/use-value-store.ts). */
+const ColorThemeContext = React.createContext(createValueStore(NO_PROVIDER))
 
 let switchFrame1 = 0
 let switchFrame2 = 0
@@ -193,12 +202,13 @@ function ThemeProvider({
     (name: string, value: string) => writeThemeCookie(name, value, cookieScope),
     [cookieScope]
   )
+  const readMode = React.useCallback(() => {
+    const current = document.documentElement.dataset.mode
+    return isModeId(current) ? current : initialMode
+  }, [initialMode])
   const mode = React.useSyncExternalStore(
     subscribeMode,
-    () => {
-      const current = document.documentElement.dataset.mode
-      return isModeId(current) ? current : initialMode
-    },
+    readMode,
     () => initialMode
   )
   const setMode = React.useCallback((next: ModeId) => {
@@ -207,8 +217,8 @@ function ThemeProvider({
     store(MODE_STORAGE_KEY, next)
   }, [writeCookie])
   const toggleDark = React.useCallback(() => {
-    setMode(mode === "dark" ? "light" : "dark")
-  }, [mode, setMode])
+    setMode(readMode() === "dark" ? "light" : "dark")
+  }, [readMode, setMode])
 
   const [colorTheme, setColorThemeState] = React.useState<ThemeId>(initialTheme)
   const [colorGray, setColorGrayState] = React.useState<GrayId>(initialGray)
@@ -360,8 +370,10 @@ function ThemeProvider({
     ]
   )
 
+  const valueStore = useValueStore(contextValue)
+
   return (
-    <ColorThemeContext.Provider value={contextValue}>
+    <ColorThemeContext.Provider value={valueStore}>
       <ThemeEffects />
       {children}
     </ColorThemeContext.Provider>
@@ -396,7 +408,7 @@ function ThemeEffects() {
 }
 
 function useColorTheme(): ColorThemeContextValue {
-  return React.useContext(ColorThemeContext)
+  return useStoredValue(React.useContext(ColorThemeContext))
 }
 
 export { ThemeProvider, useColorTheme, withInstantThemeSwitch }

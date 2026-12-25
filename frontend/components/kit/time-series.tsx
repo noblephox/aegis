@@ -22,6 +22,7 @@ import {
   type ChartConfig,
 } from "@/components/ui/chart"
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
+import { useRootFont } from "@/hooks/use-root-font"
 import { seriesCaption } from "@/lib/chart-caption"
 import { compact, day, fullStamp, hhmm, num } from "@/lib/format"
 import { textWidth } from "@/lib/text-width"
@@ -30,7 +31,8 @@ const MINUTE = 60_000
 const HOUR = 3_600_000
 const DAY = 86_400_000
 const CHART_MARGIN = { top: 8, right: 4, bottom: 0, left: 0 }
-const Y_AXIS_TICK_LOOK = { size: 12 } as const
+/** The text of an axis label, at a 16px root (`text-xs`). */
+export const AXIS_LABEL_LOOK = { size: 12 } as const
 // Recharts left YAxis places right-aligned tick labels at
 // `width - (tickSize + tickMargin)` = `width - 8` even when `tickLine={false}`;
 // 4px extra covers font/subpixel variance so labels never clip at x = 0.
@@ -41,13 +43,18 @@ const Y_AXIS_TICK_INSET = 12
  * chart draws (no shift): Recharts computes ticks from the data's domain and
  * offsets right-aligned labels 8px inside `width`, so fixed or character-count
  * widths clip wide glyphs and units ("280 ms", "750,000"). `rows` are the
- * points; `keys` the plotted fields (summed per row when stacked).
+ * points; `keys` the plotted fields (summed per row when stacked);
+ * `rootFontPx` is `useRootFont()`, so larger letters get more room.
  */
 export function valueAxisWidth(
   rows: readonly Record<string, unknown>[],
   keys: readonly string[],
   print: (value: number) => string,
-  { stacked = false, min = 44 }: { stacked?: boolean; min?: number } = {}
+  {
+    stacked = false,
+    min = 44,
+    rootFontPx = 16,
+  }: { stacked?: boolean; min?: number; rootFontPx?: number } = {}
 ) {
   let low = 0
   let high = 0
@@ -77,13 +84,27 @@ export function valueAxisWidth(
   for (const tick of ticks) {
     // Measure NBSP at regular space width; textWidth otherwise uses fallback width.
     const label = print(tick).replaceAll("\u00a0", " ")
-    const width = textWidth(label, Y_AXIS_TICK_LOOK)
+    const width = textWidth(label, AXIS_LABEL_LOOK)
     if (width > widest) widest = width
   }
-  return Math.max(min, Math.ceil(widest) + Y_AXIS_TICK_INSET)
+  return Math.max(min, Math.ceil((widest * rootFontPx) / 16) + Y_AXIS_TICK_INSET)
 }
 const X_DOMAIN: [string, string] = ["dataMin", "dataMax"]
 const ACTIVE_DOT = { r: 3.5 }
+/** The dash of a second line, in every chart. */
+export const LINE_DASH = "4 4"
+/** Greys differ in kind, not by shade alone: solid, dashed, dotted. */
+const LINE_KINDS = [undefined, LINE_DASH, "1 4"]
+/** A status line stays solid: a dashed one means a threshold (the stream report). */
+const STATUS_COLOR = /^var\(--chart-(?:ok|warn|info|danger)\)$/
+
+/** Each series' dash, by its order among the neutral ones. */
+function lineDashes(series: readonly { color: string }[]) {
+  let neutral = 0
+  return series.map(({ color }) =>
+    STATUS_COLOR.test(color) ? undefined : LINE_KINDS[neutral++]
+  )
+}
 
 /**
  * Time-axis ticks for a range in epoch ms: evenly spaced, on round UTC
@@ -167,7 +188,11 @@ export function useTickBudget(
  * For categorical/labelled or mixed line/area/bar series use `<SeriesChart>`.
  *
  * Colour rule: the series that matters is `var(--chart-value)`; context series are
- * greys from the chart scale. More than three series is a table.
+ * greys from the chart scale. The first grey line is solid, the second dashed,
+ * the third dotted; a status line is solid. More than three series is a table.
+ *
+ * `height` is the least it takes: in a card stretched to its neighbour's height
+ * it grows, so its legend stands at the card's foot.
  */
 export function TimeSeries<T extends { at: string }>({
   data,
@@ -197,7 +222,8 @@ export function TimeSeries<T extends { at: string }>({
   labelFormat?: (at: string) => string
 }) {
   const box = useRef<HTMLElement>(null)
-  const most = useTickBudget(box, 64)
+  const rootFontPx = useRootFont()
+  const most = useTickBudget(box, 4 * rootFontPx)
   const chartData = useMemo(
     () =>
       data
@@ -240,6 +266,7 @@ export function TimeSeries<T extends { at: string }>({
     return `${stacked ? 1 : 0};${keys};${points}`
   }, [chartData, series, stacked])
   const shouldAnimate = useChartAnimateOnce(signature)
+  const dashes = lineDashes(series)
   const caption = `${summary} ${seriesCaption(
     chartData,
     "at",
@@ -260,12 +287,12 @@ export function TimeSeries<T extends { at: string }>({
 
   if (!axis) {
     return (
-      <figure ref={box} className="@container/chart min-w-0">
+      <figure ref={box} className="@container/chart flex min-w-0 grow flex-col">
         <figcaption className="sr-only">{caption}</figcaption>
         <div
           aria-hidden
           style={heightStyle}
-          className="flex h-(--chart-h-sm) w-full items-center justify-center rounded-lg border border-dashed text-xs text-muted-foreground @[28rem]/chart:h-(--chart-h)"
+          className="flex h-(--chart-h-sm) w-full grow items-center justify-center rounded-lg border border-dashed text-xs text-muted-foreground @[28rem]/chart:h-(--chart-h)"
         >
           No data
         </div>
@@ -274,12 +301,15 @@ export function TimeSeries<T extends { at: string }>({
   }
 
   return (
-    <figure ref={box} className="@container/chart min-w-0 overflow-visible">
+    <figure
+      ref={box}
+      className="@container/chart flex min-w-0 grow flex-col overflow-visible"
+    >
       <figcaption className="sr-only">{caption}</figcaption>
       <ChartContainer
         aria-hidden
         config={config}
-        className="aspect-auto h-(--chart-h-sm) w-full @[28rem]/chart:h-(--chart-h)"
+        className="aspect-auto h-(--chart-h-sm) w-full grow @[28rem]/chart:h-(--chart-h)"
         style={heightStyle}
         // Its real height before it is measured, so the legend starts in place.
         initialDimension={initialDimension}
@@ -316,7 +346,7 @@ export function TimeSeries<T extends { at: string }>({
               chartData,
               series.map((item) => item.key),
               (value) => compact(value),
-              { stacked }
+              { stacked, rootFontPx }
             )}
             tickFormatter={(value: number) => compact(value)}
           />
@@ -332,7 +362,7 @@ export function TimeSeries<T extends { at: string }>({
               />
             }
           />
-          {series.map((item) => {
+          {series.map((item, index) => {
             const color = `var(--color-${item.key})`
             return (
               <Area
@@ -348,6 +378,8 @@ export function TimeSeries<T extends { at: string }>({
                 stroke={color}
                 fill={color}
                 strokeWidth={1.5}
+                strokeLinecap={dashes[index] ? "round" : undefined}
+                strokeDasharray={dashes[index]}
                 activeDot={ACTIVE_DOT}
                 isAnimationActive={shouldAnimate}
                 animationDuration={CHART_ANIMATION_DURATION}

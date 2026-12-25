@@ -18,8 +18,9 @@ function ItemGroup({
       <div
         role="list"
         data-slot="item-group"
+        // Row sizes set the default gap through a variable, so a caller's gap-* always wins.
         className={cn(
-          "group/item-group flex w-full flex-col gap-4 has-data-[size=sm]:gap-2.5 has-data-[size=xs]:gap-2",
+          "group/item-group flex w-full flex-col gap-(--item-gap) [--item-gap:1rem] has-data-[size=sm]:[--item-gap:0.625rem] has-data-[size=xs]:[--item-gap:0.5rem]",
           className
         )}
         {...props}
@@ -39,24 +40,24 @@ function ItemSeparator({
       data-slot="item-separator"
       // Local edit: plain decorative divider (no aria-orientation) so ItemGroup role="list" stays ARIA-valid.
       role="none"
-      className={cn("my-2 h-px w-full shrink-0 bg-border", className)}
+      className={cn("my-2 h-px w-full shrink-0 bg-(--divider)", className)}
       {...props}
     />
   )
 }
 
 const itemVariants = cva(
-  "group/item flex w-full flex-wrap items-center rounded-lg border text-sm transition-colors duration-100 outline-hidden focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-halo disabled:cursor-not-allowed disabled:opacity-(--disabled-opacity) aria-disabled:cursor-not-allowed aria-disabled:opacity-(--disabled-opacity) data-disabled:cursor-not-allowed data-disabled:opacity-(--disabled-opacity) [a]:transition-colors [a]:not-aria-disabled:not-data-disabled:cursor-pointer [button]:transition-colors [button]:not-disabled:not-aria-disabled:not-data-disabled:cursor-pointer",
+  "group/item flex w-full flex-wrap items-center rounded-lg border text-sm transition-colors duration-150 outline-hidden focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-halo disabled:cursor-not-allowed disabled:opacity-(--disabled-opacity) aria-disabled:cursor-not-allowed aria-disabled:opacity-(--disabled-opacity) data-disabled:cursor-not-allowed data-disabled:opacity-(--disabled-opacity) [a]:transition-colors [a]:not-aria-disabled:not-data-disabled:cursor-pointer [button]:transition-colors [button]:not-disabled:not-aria-disabled:not-data-disabled:cursor-pointer",
   {
     variants: {
       variant: {
         default:
           "border-transparent [a]:not-aria-disabled:not-data-disabled:hover:bg-hover [button]:not-disabled:not-aria-disabled:not-data-disabled:hover:bg-hover",
         outline:
-          "border-border bg-control bg-clip-padding [a]:not-aria-disabled:not-data-disabled:hover:bg-control-hover [button]:not-disabled:not-aria-disabled:not-data-disabled:hover:bg-control-hover",
+          "border-border bg-control bg-clip-border [a]:not-aria-disabled:not-data-disabled:hover:bg-control-hover [button]:not-disabled:not-aria-disabled:not-data-disabled:hover:bg-control-hover",
         muted:
           "border-transparent bg-subtle [a]:not-aria-disabled:not-data-disabled:hover:bg-secondary-hover [button]:not-disabled:not-aria-disabled:not-data-disabled:hover:bg-secondary-hover",
-        row: "rounded-none border-0 duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset [a]:not-aria-disabled:not-data-disabled:hover:bg-table-hover [button]:not-disabled:not-aria-disabled:not-data-disabled:hover:bg-table-hover",
+        row: "rounded-none border-0 duration-150 ease-out focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset [a]:not-aria-disabled:not-data-disabled:hover:bg-table-hover [button]:not-disabled:not-aria-disabled:not-data-disabled:hover:bg-table-hover",
       },
       size: {
         default: "gap-2.5 px-3 py-2.5",
@@ -69,17 +70,17 @@ const itemVariants = cva(
       {
         variant: "row",
         size: "default",
-        className: "px-4 py-3",
+        className: "px-(--surface-pad) py-3",
       },
       {
         variant: "row",
         size: "sm",
-        className: "px-4 py-2.5",
+        className: "px-(--surface-pad) py-2.5",
       },
       {
         variant: "row",
         size: "xs",
-        className: "px-4 py-2",
+        className: "px-(--surface-pad) py-2",
       },
     ],
     defaultVariants: {

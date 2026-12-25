@@ -13,7 +13,7 @@ const badgeVariants = cva(
         secondary:
           "border-border bg-pill bg-clip-border text-label-fg [a]:not-aria-disabled:not-data-disabled:hover:bg-hover [a]:not-aria-disabled:not-data-disabled:hover:text-foreground [button]:not-disabled:not-aria-disabled:not-data-disabled:hover:bg-hover [button]:not-disabled:not-aria-disabled:not-data-disabled:hover:text-foreground",
         destructive:
-          "border-danger-edge bg-danger-bg bg-clip-border text-danger-fg focus-visible:border-danger-line focus-visible:ring-danger-ring [a]:not-aria-disabled:not-data-disabled:hover:bg-danger-bg-hover [button]:not-disabled:not-aria-disabled:not-data-disabled:hover:bg-danger-bg-hover",
+          "border-danger-edge bg-danger-pill bg-clip-border text-danger-fg focus-visible:border-danger-line focus-visible:ring-danger-ring [a]:not-aria-disabled:not-data-disabled:hover:bg-danger-bg-hover [button]:not-disabled:not-aria-disabled:not-data-disabled:hover:bg-danger-bg-hover",
         outline:
           "border-input bg-transparent text-foreground [a]:not-aria-disabled:not-data-disabled:hover:bg-hover [a]:not-aria-disabled:not-data-disabled:hover:text-foreground [button]:not-disabled:not-aria-disabled:not-data-disabled:hover:bg-hover [button]:not-disabled:not-aria-disabled:not-data-disabled:hover:text-foreground",
         ghost:

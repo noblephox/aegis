@@ -28,3 +28,22 @@ export function useColumnWidthsSeen(
   setSeen(next)
   return next
 }
+
+/**
+ * The widths of the first rows a table had, for good: what decides which
+ * columns show. A `keep:<id>` counts only when it came with its column's own
+ * width; one that turns up later is not of the first rows.
+ */
+export function useFirstColumnWidths(
+  now: Readonly<Record<string, number>>
+): Readonly<Record<string, number>> {
+  const [first, setFirst] = useState(now)
+  if (now === first) return first
+  const added = Object.entries(now).filter(
+    ([id]) => first[id.replace(/^keep:/, "")] === undefined
+  )
+  if (!added.length) return first
+  const next = { ...first, ...Object.fromEntries(added) }
+  setFirst(next)
+  return next
+}

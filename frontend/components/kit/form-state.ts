@@ -16,6 +16,7 @@ import type { Change } from "@/components/kit/change-list"
 import { focusFormBarStatus } from "@/components/kit/form-bar"
 import { useFormErrors } from "@/components/kit/form-errors"
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
+import { handOver, readEarlyText, type EarlyText } from "@/lib/early-text"
 import { num } from "@/lib/format"
 
 type ControlCheck = () => string | null | undefined
@@ -26,7 +27,10 @@ type FieldControlBridge = {
   registerCheck: RegisterControlCheck
   registerReset: RegisterControlReset
   setDirty: (dirty: boolean) => void
+  setSaid?: (said: ControlNote | null) => void
 }
+/** What a control says about the last text: refused, or made to fit. */
+export type ControlNote = { text: string; refused: boolean }
 
 const FieldCheckContext = createContext<FieldControlBridge | null>(null)
 
@@ -36,6 +40,7 @@ export function FormFieldCheckScope<K extends string>({
   registerReset,
   setControlError,
   setControlDirty,
+  setControlSaid,
   error,
   name,
   children,
@@ -44,6 +49,7 @@ export function FormFieldCheckScope<K extends string>({
   registerReset?: (name: K, reset: ControlReset | null) => void
   setControlError?: (name: K, error: string | null) => void
   setControlDirty?: (name: K, dirty: boolean) => void
+  setControlSaid?: (name: K, said: ControlNote | null) => void
   error?: string | null
   name: K
   children: ReactNode
@@ -53,8 +59,9 @@ export function FormFieldCheckScope<K extends string>({
       registerCheck: (check) => registerCheck(name, check),
       registerReset: (reset) => registerReset?.(name, reset),
       setDirty: (dirty) => setControlDirty?.(name, dirty),
+      setSaid: setControlSaid && ((said) => setControlSaid(name, said)),
     }),
-    [registerCheck, registerReset, setControlDirty, name]
+    [registerCheck, registerReset, setControlDirty, setControlSaid, name]
   )
   useEffect(() => {
     setControlError?.(name, error ?? null)
@@ -93,6 +100,17 @@ export function useFormFieldReset(reset: ControlReset) {
   }, [bridge])
 }
 
+/** Hand a control's note to its FormField, whose line shows it. False without one. */
+export function useFormFieldSaid(said: ControlNote | null): boolean {
+  const setSaid = useContext(FieldCheckContext)?.setSaid
+  useIsomorphicLayoutEffect(() => {
+    if (!setSaid) return
+    setSaid(said)
+    return () => setSaid(null)
+  }, [setSaid, said])
+  return Boolean(setSaid)
+}
+
 /** Report whether a control holds an uncommitted local draft (e.g. unblurred DateTimeField time). */
 export function useFormFieldDirty(dirty: boolean) {
   const bridge = useContext(FieldCheckContext)
@@ -123,11 +141,81 @@ function same(a: unknown, b: unknown): boolean {
     : Object.is(a, b)
 }
 
+declare const WHOLE: unique symbol
+
+/** A form's whole draft: a `T`, except where only `Edits<T>` will do. */
+export type Draft<T> = T & { readonly [WHOLE]?: true }
+
+/**
+ * Some of a record's fields: what a save of an existing one sends. Give your
+ * update call this type (`update(id, edits: Edits<Item>)`) and handing it
+ * `form.draft` no longer compiles.
+ */
+export type Edits<T> = Partial<T> & { readonly [WHOLE]?: never }
+
+/**
+ * The fields of a draft that differ from what is saved. `form.edits` is this;
+ * on its own it is for a dialog that keeps its draft itself.
+ */
+export function editsOf<T extends object>(
+  draft: T,
+  saved: { [K in keyof T]: unknown }
+): Edits<T> {
+  const names = Object.keys(draft) as (keyof T)[]
+  return Object.fromEntries(
+    names
+      .filter((name) => !same(draft[name], saved[name]))
+      .map((name) => [name, draft[name]])
+  ) as Edits<T>
+}
+
 function say(value: unknown): string {
   if (typeof value === "boolean") return value ? "on" : "off"
   if (typeof value === "number") return num(value)
   const text = Array.isArray(value) ? value.join(", ") : String(value ?? "")
   return text.trim() || "empty"
+}
+
+const TYPED_IN = [
+  "textarea",
+  ...["text", "search", "email", "url", "tel", "password", "number"].map(
+    (type) => `input[type=${type}]`
+  ),
+  "input:not([type])",
+]
+  // Not typed into, or (a combobox) text that is no value until it is picked.
+  .map((field) => `${field}:not([readonly], [aria-hidden=true], [role=combobox])`)
+  .join()
+
+type EarlyAreas = WeakMap<HTMLTextAreaElement, EarlyText>
+
+/** Kept outside the form: React may start hydrating it more than once. */
+const earlyAreas: EarlyAreas = new WeakMap()
+
+/**
+ * Hydration puts a textarea back to its served text, so what was typed before
+ * is read in the first render. On a client-side navigation these are the old
+ * page's fields: none of them is in the new form.
+ */
+function readEarlyAreas() {
+  if (typeof document !== "undefined")
+    for (const field of document.querySelectorAll("textarea")) {
+      const typed = readEarlyText(field)
+      if (typed) earlyAreas.set(field, typed)
+    }
+  return earlyAreas
+}
+
+/** The form's fields holding text typed before hydration. */
+function typedFields(form: HTMLFormElement, early: EarlyAreas) {
+  return [
+    ...form.querySelectorAll<EarlyText["field"]>(TYPED_IN),
+  ].flatMap(
+    (field) =>
+      readEarlyText(field) ??
+      (field instanceof HTMLTextAreaElement ? early.get(field) : null) ??
+      []
+  )
 }
 
 /**
@@ -139,15 +227,18 @@ function say(value: unknown): string {
  *     name: { label: "Name", check: nameIssue },
  *     timeoutMs: { label: "Timeout", show: (v) => `${num(v)} ms` },
  *   })
- *   <form ref={formRef} noValidate onSubmit={(e) => {
+ *   <form ref={formRef} method="dialog" noValidate onSubmit={(e) => {
  *     e.preventDefault()
  *     if (!form.check()) return       // marks EVERY wrong field, in one go
- *     try { await save(form.draft) } catch (error) { form.fail(error) }
+ *     try { await save(form.edits) } catch (error) { form.fail(error) }
  *   }}>
  *     <FormGrid left={...} right={...} />
  *     <FormBar form={form}>...</FormBar>
  *
  * - `isNew`: a New page. Nothing is saved yet, so no field says "Was".
+ * - `edits`: what a save sends, the changed fields by name; on a New page all
+ *   of them. The whole `draft` would also put back what someone else changed
+ *   since the form was opened.
  * - `changes`: `{ label, from, to }` for each edited value; their labels go
  *   to `LeaveGuardDialog`, the list itself to a confirm.
  * - `check()`: runs every field's check; `fail(error)`: a refused save (a
@@ -211,8 +302,25 @@ export function useFormState<T extends object>(
       return { ...prev, [name]: true }
     })
   }, [])
+  const [said, setSaid] = useState<Partial<Record<K, ControlNote>>>({})
+  const setControlSaid = useCallback((name: K, next: ControlNote | null) => {
+    setSaid((prev) => {
+      if ((prev[name] ?? null) === next) return prev
+      return { ...prev, [name]: next ?? undefined }
+    })
+  }, [])
   const { formRef, errors, otherErrors, refuse, fail, clear, reset } =
     useFormErrors(names)
+
+  const [early] = useState(readEarlyAreas)
+  useEffect(() => {
+    if (!formRef.current) return
+    const typed = typedFields(formRef.current, early)
+    // Once each: a later run of this effect must not bring the text back.
+    for (const { field } of typed)
+      if (field instanceof HTMLTextAreaElement) early.delete(field)
+    handOver(typed)
+  }, [formRef, early])
 
   // Discard disables its own trigger: hand focus to the save bar's status line
   // after the reset commits instead of letting focus drop to <body>.
@@ -261,8 +369,9 @@ export function useFormState<T extends object>(
   const form = {
     fields,
     isNew,
-    draft,
+    draft: draft as Draft<T>,
     saved,
+    edits: isNew ? (draft as Edits<T>) : editsOf(draft, saved),
     resetSeq,
     errors,
     otherErrors,
@@ -309,6 +418,9 @@ export function useFormState<T extends object>(
     registerReset,
     setControlError,
     setControlDirty,
+    setControlSaid,
+    /** What a control said of its last text; its value is right all the same. */
+    said,
     refuse: (fields: Partial<Record<K, string>>, other?: string[]) => {
       setCheckedFields([])
       refuse(fields, other)

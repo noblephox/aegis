@@ -23,7 +23,7 @@ import { cutTextTitles, titleWhenCut } from "@/components/kit/cut-text"
 import { LinkButton } from "@/components/kit/link-button"
 import { LoadingGate } from "@/components/kit/loading-gate"
 import { RowLink } from "@/components/kit/row-link"
-import type { Tone } from "@/components/kit/status-badge"
+import { TONE_CLASS, type Tone } from "@/components/kit/status-badge"
 import { Button } from "@/components/ui/button"
 import {
   Popover,
@@ -38,7 +38,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
-import { ago, fullStamp, num } from "@/lib/format"
+import { ago, fullStamp, inSentence, num } from "@/lib/format"
 import { MIN_ACTION_MS, withMinDuration } from "@/lib/min-duration"
 import { safeHref } from "@/lib/safe-href"
 import { dismissShellOverlays } from "@/lib/shortcuts"
@@ -60,13 +60,6 @@ export type Notification = {
   href?: string
   /** The verb in the link's name, "Open item: <title>"; default "Open". */
   hrefLabel?: string
-}
-
-const TONE_CHIP: Record<Exclude<Tone, "neutral">, string> = {
-  danger: "border-danger-edge bg-danger-bg bg-clip-border text-danger-fg",
-  warn: "border-warn-edge bg-warn-bg bg-clip-border text-warn-fg",
-  ok: "border-ok-edge bg-ok-bg bg-clip-border text-ok-fg",
-  info: "border-info-edge bg-info-bg bg-clip-border text-info-fg",
 }
 
 const TONE_ICON: Record<Exclude<Tone, "neutral">, LucideIcon> = {
@@ -115,11 +108,12 @@ export function NotificationsBell({
   empty = "Nothing yet.",
   now,
 }: {
-  /** null while the first load runs. */
+  /** null while the first load runs, and when it failed (`error`). */
   items: readonly Notification[] | null
   unread: number
+  /** Why there is no list; shown, with Retry, while `items` is null or empty. */
   error?: string | null
-  onRetry?: () => void
+  onRetry?: () => Promise<unknown> | void
   onMarkRead?: (item: Notification, read: boolean) => Promise<void> | void
   /**
    * Offer "Mark unread" on read rows (default). False when the backend can
@@ -149,6 +143,7 @@ export function NotificationsBell({
     prevPathRef.current = pathname
     if (pathname !== null) dismissShellOverlays("route")
   }, [pathname])
+  const failed = Boolean(error) && !items?.length
   const [open, setOpen] = useState(false)
   const [markingAll, setMarkingAll] = useState(false)
   const [pendingIds, setPendingIds] = useState<ReadonlySet<Notification["id"]>>(
@@ -159,6 +154,7 @@ export function NotificationsBell({
   const unreadRef = useRef(unread)
   const openRef = useRef(open)
   const markAllHadFocusRef = useRef(false)
+  const retryHadFocusRef = useRef(false)
   const focusedRowIdRef = useRef<Notification["id"] | null>(null)
   // Only animate the unread dot when transitioning 0 -> >0 after initial mount
   // so SSR / hard reloads with existing unread items never pop on paint.
@@ -173,11 +169,17 @@ export function NotificationsBell({
     openRef.current = open
     if (!open) {
       markAllHadFocusRef.current = false
+      retryHadFocusRef.current = false
       focusedRowIdRef.current = null
       return
     }
     const popover = popoverRef.current
     if (!popover) return
+    if (!failed && retryHadFocusRef.current) {
+      retryHadFocusRef.current = false
+      if (!popover.contains(document.activeElement))
+        focusPopoverFallback(popover)
+    }
     if (!unread && !markingAll && markAllHadFocusRef.current) {
       markAllHadFocusRef.current = false
       if (
@@ -199,7 +201,7 @@ export function NotificationsBell({
         focusPopoverFallback(popover)
       }
     }
-  }, [open, unread, markingAll, items, pendingIds, onOpenChange])
+  }, [open, unread, failed, markingAll, items, pendingIds, onOpenChange])
   const change = (next: boolean) => {
     setOpen(next)
     onOpenChange?.(next)
@@ -243,6 +245,16 @@ export function NotificationsBell({
   const sorted = items
     ? items.toSorted((a, b) => Number(a.read) - Number(b.read))
     : null
+  // The list says that there is nothing (or why it failed); the head does not
+  // say it again.
+  const nothing = !unread && (failed || sorted?.length === 0)
+  const state = unread
+    ? `: ${num(unread)} unread`
+    : failed
+      ? ": could not be loaded"
+      : items
+        ? ": nothing unread"
+        : ""
   const safeAllHref = safeHref(allHref)
 
   return (
@@ -256,11 +268,7 @@ export function NotificationsBell({
                   variant="ghost"
                   size="icon"
                   className="relative"
-                  aria-label={
-                    unread
-                      ? `${label}: ${num(unread)} unread`
-                      : `${label}: nothing unread`
-                  }
+                  aria-label={`${label}${state}`}
                 />
               }
             />
@@ -275,13 +283,13 @@ export function NotificationsBell({
               className={cn(
                 "absolute top-1.5 right-1.5 size-2 rounded-full bg-foreground ring-2 ring-(--surface)",
                 animateDot &&
-                  "animate-in duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] fade-in-0 zoom-in-50"
+                  "animate-in duration-150 ease-out fade-in-0 zoom-in-50"
               )}
             />
           ) : null}
         </TooltipTrigger>
         <TooltipContent side="bottom" align="end">
-          {label}
+          {failed ? `${label}${state}` : label}
         </TooltipContent>
       </Tooltip>
       <PopoverContent
@@ -298,7 +306,7 @@ export function NotificationsBell({
         }}
         className="w-[min(24rem,calc(100vw-2rem))] gap-0 overflow-clip p-0"
       >
-        <div className="flex items-center justify-between gap-2 border-b px-3 py-2.5">
+        <div className="flex items-center justify-between gap-2 border-b p-3">
           <div className="flex min-w-0 items-center gap-2">
             <p className="text-sm font-medium">{label}</p>
             {unread > 0 ? (
@@ -306,17 +314,16 @@ export function NotificationsBell({
                 {num(unread)}
                 <span className="sr-only"> unread</span>
               </span>
-            ) : sorted === null ? null : (
-              <span className="text-xs text-muted-foreground">
-                {sorted.length === 0 ? "No notifications" : "All read"}
-              </span>
-            )}
+            ) : sorted?.length ? (
+              <span className="text-xs text-muted-foreground">All read</span>
+            ) : null}
           </div>
           {onMarkAllRead ? (
             <Button
               ref={markAllRef}
               variant="outline"
-              size="sm"
+              // Unseen, unread and out of Tab, but the head keeps its height.
+              className={cn(nothing && "invisible")}
               onClick={() => void handleMarkAllRead()}
               onFocus={() => {
                 markAllHadFocusRef.current = true
@@ -337,17 +344,17 @@ export function NotificationsBell({
             </Button>
           ) : null}
         </div>
-        {/* Bounded, focusable, named; fades the edge where more is hidden. */}
+        {/* Bounded, focusable, named. */}
         <FadeScroll
           contain
-          label={`Latest ${label.toLowerCase()}`}
+          label={`Latest ${inSentence(label)}`}
           className={cn(
             "max-h-[min(26rem,60dvh)] min-w-0 rounded-none",
-            sorted === null && "min-h-48"
+            sorted === null && !failed && "min-h-48"
           )}
         >
           <LoadingGate
-            loading={sorted === null}
+            loading={sorted === null && !failed}
             delayMs={150}
             minVisibleMs={350}
             fadeOutMs={150}
@@ -356,7 +363,7 @@ export function NotificationsBell({
                 className="grid gap-2 p-3"
                 role="status"
                 aria-busy="true"
-                aria-label={`Loading ${label.toLowerCase()}...`}
+                aria-label={`Loading ${inSentence(label)}...`}
               >
                 {Array.from({ length: 3 }, (_, i) => (
                   <Skeleton key={i} className="h-14 w-full" />
@@ -364,8 +371,17 @@ export function NotificationsBell({
               </div>
             }
           >
-            {sorted === null ? null : error && !sorted.length ? (
-              <div role="alert" className="grid justify-items-start gap-2 p-3">
+            {failed ? (
+              <div
+                role="alert"
+                className="grid justify-items-start gap-2 p-3"
+                onFocus={() => {
+                  retryHadFocusRef.current = true
+                }}
+                onBlur={(event) => {
+                  if (event.relatedTarget) retryHadFocusRef.current = false
+                }}
+              >
                 <p className="flex items-start gap-2 text-sm text-danger-fg">
                   <CircleAlertIcon
                     className="mt-0.5 size-4 shrink-0"
@@ -376,7 +392,6 @@ export function NotificationsBell({
                 {onRetry ? (
                   <ActionButton
                     variant="outline"
-                    size="sm"
                     icon={<RefreshCwIcon />}
                     onAction={onRetry}
                   >
@@ -384,7 +399,7 @@ export function NotificationsBell({
                   </ActionButton>
                 ) : null}
               </div>
-            ) : !sorted.length ? (
+            ) : sorted === null ? null : !sorted.length ? (
               <div className="px-3 py-6 text-sm text-muted-foreground">
                 {empty}
               </div>
@@ -443,19 +458,18 @@ export function NotificationsBell({
                         data-slot="notification-icon"
                         className={cn(
                           "flex size-6 shrink-0 items-center justify-center rounded-full border transition-colors duration-150",
-                          isUnread && tone
-                            ? TONE_CHIP[tone]
-                            : "border-border bg-pill bg-clip-border text-label-fg"
+                          TONE_CLASS[isUnread && tone ? tone : "neutral"]
                         )}
                       >
                         <Icon className="size-3.5" />
                       </span>
-                      <div className="grid min-w-0 flex-1 justify-items-start gap-1">
+                      {/* 2px down: the title's 20px line is centred on the 24px icon and tick. */}
+                      <div className="grid min-w-0 flex-1 justify-items-start gap-1 pt-0.5">
                         <div className="flex w-full min-w-0 items-start gap-1.5">
                           {isUnread ? (
                             <span
                               aria-hidden
-                              className="mt-1.5 size-1.5 shrink-0 rounded-full bg-foreground"
+                              className="mt-1.75 size-1.5 shrink-0 rounded-full bg-foreground"
                             />
                           ) : null}
                           <p
@@ -469,7 +483,7 @@ export function NotificationsBell({
                               }
                             }}
                             className={cn(
-                              "line-clamp-3 min-w-0 text-sm leading-snug [overflow-wrap:anywhere]",
+                              "line-clamp-3 min-w-0 text-sm leading-5 [overflow-wrap:anywhere]",
                               isUnread ? "font-medium" : "text-muted-foreground"
                             )}
                           >
@@ -561,11 +575,10 @@ export function NotificationsBell({
           </LoadingGate>
         </FadeScroll>
         {safeAllHref ? (
-          <div className="border-t bg-overlay-band px-3 py-2.5">
+          <div className="border-t bg-overlay-band p-3">
             <LinkButton
               href={safeAllHref}
               variant="outline"
-              size="sm"
               data-bell-all=""
               className="w-full justify-center"
             >

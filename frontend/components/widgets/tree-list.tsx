@@ -6,6 +6,7 @@ import { ChevronRightIcon } from "lucide-react"
 import { CutText, cutTextTitles } from "@/components/kit/cut-text"
 import { RowLink } from "@/components/kit/row-link"
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible"
+import { TREE_ROW_INDENT } from "@/components/widgets/tree-indent"
 import { safeHref } from "@/lib/safe-href"
 import { cn } from "@/lib/utils"
 
@@ -27,10 +28,6 @@ export type TreeNode = {
 
 const titleMatches = (node: TreeNode, query: string) =>
   node.title.toLowerCase().includes(query.trim().toLowerCase())
-
-/** Depth-driven left inset shared by `TreeList` rows and tree route skeletons. */
-export const TREE_ROW_INDENT =
-  "pl-[calc(0.75rem+min(var(--depth),6)*1rem)] @lg/tree:pl-[calc(0.75rem+min(var(--depth),6)*1.5rem)]"
 
 /** Whether the search finds anything, for a screen that frames the tree. */
 export const treeHasMatch = (nodes: readonly TreeNode[], query: string) =>
@@ -249,7 +246,7 @@ export function TreeList({
                   // cell; a level is 16px, 24px where there is room (clamped at 6
                   // levels so deeply nested trees stay legible). The hairline is
                   // inside the 44px, as in a table.
-                  "grid min-h-11 grid-cols-[1.5rem_minmax(0,1fr)] content-center items-center gap-x-1 gap-y-1 border-t py-2 pr-4 @lg/tree:grid-cols-[1.5rem_minmax(0,1fr)_auto] @lg/tree:gap-y-0",
+                  "grid min-h-11 grid-cols-[1.5rem_minmax(0,1fr)] content-center items-center gap-x-1 gap-y-1 border-t border-(--row-divider) py-2 pr-4 @lg/tree:grid-cols-[1.5rem_minmax(0,1fr)_auto] @lg/tree:gap-y-0",
                   TREE_ROW_INDENT,
                   // No hairline over the first row; the end rows' focus ring
                   // follows the frame's corners.
@@ -278,7 +275,7 @@ export function TreeList({
                     }}
                     // Above the row's link, so it folds instead of opening.
                     className={cn(
-                      "touch-hit relative z-[1] grid size-6 place-items-center rounded-sm text-muted-foreground transition-[color,background-color,box-shadow] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      "touch-hit relative z-[1] grid size-6 place-items-center rounded-md text-muted-foreground transition-[color,background-color,box-shadow] duration-150 ease-out outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       Boolean(node.meta) && "row-span-2 @lg/tree:row-span-1",
                       searching
                         ? "cursor-not-allowed opacity-(--disabled-opacity)"
@@ -290,7 +287,7 @@ export function TreeList({
                     <ChevronRightIcon
                       aria-hidden
                       className={cn(
-                        "size-4 transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+                        "size-4 transition-transform duration-200 ease-out motion-reduce:transition-none",
                         open && "rotate-90"
                       )}
                     />

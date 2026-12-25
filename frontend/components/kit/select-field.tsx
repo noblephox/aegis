@@ -149,7 +149,7 @@ export function SelectField<V extends string = string>({
           triggerClassName={[
             "min-w-0",
             !field && [
-              "data-[size=default]:h-8 data-[size=sm]:h-7 data-[size=sm]:rounded-[min(var(--radius-md),10px)]",
+              "data-[size=default]:h-8 data-[size=sm]:h-7",
               TOUCH_SELECT,
             ],
             mono && "font-mono text-xs leading-5",

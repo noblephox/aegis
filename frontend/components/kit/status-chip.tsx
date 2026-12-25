@@ -29,7 +29,7 @@ import { cn } from "@/lib/utils"
  *
  *   <StatusChip tone="ok" label="Synced" detail="4m ago"
  *     title="Catalogue sync" description="Re-read every hour."
- *     actions={<Button size="sm" variant="outline">Sync now</Button>}>
+ *     actions={<Button variant="outline">Sync now</Button>}>
  *     <p className="text-xs">...</p>
  *   </StatusChip>
  */
@@ -93,7 +93,7 @@ export function StatusChip({
         >
           <span
             className={cn(
-              "col-start-1 row-start-1 size-2 rounded-full transition-opacity duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
+              "col-start-1 row-start-1 size-2 rounded-full transition-opacity duration-150 ease-out",
               TONE_DOT[tone],
               showBusy ? "opacity-0" : "opacity-100"
             )}
@@ -103,7 +103,7 @@ export function StatusChip({
             role={undefined}
             aria-label={undefined}
             className={cn(
-              "col-start-1 row-start-1 size-3.5 transition-opacity duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
+              "col-start-1 row-start-1 size-3.5 transition-opacity duration-150 ease-out",
               showBusy ? "opacity-100" : "opacity-0",
               !showBusy && "animate-none"
             )}
@@ -116,7 +116,7 @@ export function StatusChip({
           ) : null}
         </span>
         <ChevronDownIcon
-          className="hidden size-4 shrink-0 transition-transform duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] group-aria-expanded/button:rotate-180 group-data-popup-open/button:rotate-180 sm:block"
+          className="hidden size-4 shrink-0 transition-transform duration-150 ease-out group-aria-expanded/button:rotate-180 group-data-popup-open/button:rotate-180 sm:block"
           aria-hidden
         />
       </PopoverTrigger>

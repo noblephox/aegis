@@ -15,23 +15,17 @@ const useIsomorphicLayoutEffect =
   typeof window !== "undefined" ? useLayoutEffect : useEffect
 
 /**
- * The segmented track: a muted rail with the selected item filled (flat).
- * The track is `h-8` (the height of an input or select next to it), items
- * `h-7`. It is as wide as its choices, in a form field too, and scrolls
- * sideways on its own when they can't fit (no scrollbar drawn, the edge with
- * more behind it fades); focus rings are inset so the scroller never clips them.
- * Shared by Tabs-like view switches (time range, mode), so a panel never
+ * The segmented track: a rail (`h-8`) whose chosen part is an outlined
+ * button as high as the rail. It is as wide as its choices, in a form field
+ * too, and scrolls sideways on its own when they can't fit (no scrollbar
+ * drawn); focus rings are inset so the scroller never clips them.
+ * Shared by `Tabs` and `Segmented` (a mode, a density), so a panel never
  * ends up with two kinds of tab bar. Section navigation lives in the sidebar.
  *
  * `isolate` keeps the sliding fill’s z-index from competing with the sticky
  * header’s.
  */
-export {
-  SEGMENTED_IDLE,
-  SEGMENTED_ITEM,
-  SEGMENTED_SELECTED,
-  SEGMENTED_TRACK,
-}
+export { SEGMENTED_IDLE, SEGMENTED_ITEM, SEGMENTED_SELECTED, SEGMENTED_TRACK }
 
 /**
  * A static switch between views of the same data (not navigation). A radio
@@ -79,7 +73,7 @@ export function Segmented<T extends string>({
     // Sub-pixel box of the active item in the track's scroll coordinates.
     // offsetLeft/offsetWidth round to whole pixels: with text-sized items the
     // pill then misses the item by up to a pixel, and can poke past the
-    // track's end padding, which makes the track scroll (and fade its end).
+    // track's end padding, which makes the track scroll.
     // Divide by the track's scale so a zooming popover doesn't skew it
     // (offsetHeight is rounded too, so ignore sub-percent differences).
     const t = track.getBoundingClientRect()
@@ -194,12 +188,7 @@ export function Segmented<T extends string>({
       onKeyDown={onKeyDown}
       // `w-fit!`: a form Field stretches its children; the track is as wide as
       // its choices, with no empty end.
-      className={cn(
-        "relative",
-        SEGMENTED_TRACK,
-        "w-fit!",
-        className
-      )}
+      className={cn("relative", SEGMENTED_TRACK, "w-fit!", className)}
     >
       {pill ? (
         <span
@@ -214,7 +203,7 @@ export function Segmented<T extends string>({
             SEGMENTED_PILL,
             "pointer-events-none absolute top-0 left-0 z-0",
             pill.animate &&
-              "transition-[transform,width,height] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]"
+              "transition-[transform,width,height] duration-150 ease-out"
           )}
         />
       ) : null}

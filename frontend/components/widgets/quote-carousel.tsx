@@ -3,7 +3,6 @@
 import { useEffect, useState } from "react"
 import { ArrowLeftIcon, ArrowRightIcon, StarIcon } from "lucide-react"
 
-import { titleWhenCut } from "@/components/kit/cut-text"
 import { Button } from "@/components/ui/button"
 import { num } from "@/lib/format"
 import { cn } from "@/lib/utils"
@@ -14,6 +13,42 @@ type Quote = {
   text: string
   /** Out of five. */
   rating?: number
+}
+
+/**
+ * Every quote lies over the others and shares their lines, so its parts stay
+ * at one height. The first line leaves room for the controls.
+ */
+const SLIDE =
+  "col-span-2 col-start-1 row-span-full row-start-1 grid min-w-0 grid-cols-subgrid grid-rows-subgrid"
+const AUTHOR = "col-start-1 text-sm font-medium [overflow-wrap:anywhere]"
+const TEXT =
+  "col-span-2 min-h-[4.5em] text-sm text-muted-foreground [overflow-wrap:anywhere]"
+
+/**
+ * The room a quote needs, without showing or saying it, so the carousel is as
+ * tall as its longest quote and nothing below moves.
+ */
+function QuoteRoom({
+  quote,
+  hasRatings,
+}: {
+  quote: Quote
+  hasRatings: boolean
+}) {
+  return (
+    <div aria-hidden className={cn(SLIDE, "invisible")}>
+      {hasRatings ? <div className="h-3.5" /> : null}
+      <div
+        data-text={quote.author}
+        className={cn(AUTHOR, "before:content-[attr(data-text)]")}
+      />
+      <p
+        data-text={quote.text}
+        className={cn(TEXT, "before:content-[attr(data-text)]")}
+      />
+    </div>
+  )
 }
 
 function QuoteSlide({
@@ -51,22 +86,17 @@ function QuoteSlide({
           <div aria-hidden className="h-3.5" />
         )
       ) : null}
-      <div className="text-sm font-medium">{quote.author}</div>
-      <p
-        data-cut-text={quote.text}
-        onPointerEnter={inert ? undefined : titleWhenCut(quote.text)}
-        className="line-clamp-3 min-h-[4.5em] text-sm text-muted-foreground"
-      >
-        {quote.text}
-      </p>
+      <div className={AUTHOR}>{quote.author}</div>
+      <p className={TEXT}>{quote.text}</p>
     </>
   )
 }
 
 /**
  * Reviews or comments, one at a time: the rating, who said it, what they
- * said, and arrows to step through. The text cross-fades (not under reduced
- * motion); the count is announced as it changes.
+ * said, and arrows to step through. The arrows share the first line; the
+ * text has the full width and is never cut. The text cross-fades (not under
+ * reduced motion); the count is announced as it changes.
  */
 export function QuoteCarousel({
   label,
@@ -129,14 +159,23 @@ export function QuoteCarousel({
       data-slot="quote-carousel"
       className={className}
     >
-      <div className="flex items-start justify-between gap-3">
-        <div className="grid min-w-0 flex-1 overflow-hidden">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3">
+        <div
+          className={cn(
+            "col-span-2 col-start-1 row-start-1 grid min-w-0 grid-cols-subgrid gap-y-2 overflow-hidden",
+            hasRatings ? "grid-rows-[auto_auto_auto]" : "grid-rows-[auto_auto]"
+          )}
+        >
+          {quotes.map((item) => (
+            <QuoteRoom key={item.key} quote={item} hasRatings={hasRatings} />
+          ))}
           {prevQuote ? (
             <div
               key={`out-${state.seq}-${prevQuote.key}`}
               aria-hidden
               className={cn(
-                "pointer-events-none col-start-1 row-start-1 flex min-w-0 flex-col gap-2 select-none animate-out duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] fade-out-0 fill-mode-forwards motion-reduce:hidden",
+                SLIDE,
+                "pointer-events-none animate-out duration-200 ease-out fade-out-0 fill-mode-forwards select-none motion-reduce:hidden",
                 state.dir === 1 && "slide-out-to-left-2",
                 state.dir === -1 && "slide-out-to-right-2"
               )}
@@ -155,9 +194,9 @@ export function QuoteCarousel({
             // Remounts on change, so the entrance animation replays.
             key={`in-${state.seq}-${quote.key}`}
             className={cn(
-              "col-start-1 row-start-1 flex min-w-0 flex-col gap-2",
+              SLIDE,
               state.dir !== 0 &&
-                "animate-in duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] fade-in-0 motion-reduce:animate-none",
+                "animate-in duration-200 ease-out fade-in-0 motion-reduce:animate-none",
               state.dir === 1 && "slide-in-from-right-2",
               state.dir === -1 && "slide-in-from-left-2"
             )}
@@ -165,7 +204,7 @@ export function QuoteCarousel({
             <QuoteSlide quote={quote} hasRatings={hasRatings} />
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-1 pointer-coarse:gap-4">
+        <div className="relative col-start-2 row-start-1 flex items-center gap-1 self-start pointer-coarse:gap-4">
           {quotes.length > 1 ? (
             <span
               aria-hidden
@@ -178,7 +217,7 @@ export function QuoteCarousel({
           <Button
             type="button"
             aria-label="Previous"
-            size="icon-xs"
+            size="icon"
             variant="outline"
             disabled={quotes.length <= 1}
             onClick={() => step(-1)}
@@ -188,7 +227,7 @@ export function QuoteCarousel({
           <Button
             type="button"
             aria-label="Next"
-            size="icon-xs"
+            size="icon"
             variant="outline"
             disabled={quotes.length <= 1}
             onClick={() => step(1)}

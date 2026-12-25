@@ -6,7 +6,6 @@ import {
   useEffect,
   useRef,
   useState,
-  useSyncExternalStore,
   type ComponentType,
 } from "react"
 import { usePathname } from "next/navigation"
@@ -77,10 +76,6 @@ function usePaletteBody(open: boolean) {
   }, [Body, open])
   return Body
 }
-
-const noop = () => () => {}
-const isMac = () =>
-  /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
 
 /**
  * ⌘K / Ctrl+K (docs/DESIGN_GUIDELINES.md §7 Shell and navigation): a search over the panel's
@@ -171,7 +166,6 @@ export function CommandPalette({
     []
   )
   const Body = usePaletteBody(open)
-  const mac = useSyncExternalStore(noop, isMac, () => true)
 
   const captureReturnFocus = useCallback((fallback?: HTMLElement | null) => {
     const active = document.activeElement
@@ -274,7 +268,9 @@ export function CommandPalette({
         <span className="max-sm:hidden">Search</span>
         <KbdGroup className="ml-1 max-sm:hidden" aria-hidden>
           <Kbd className="transition-colors duration-150 group-hover/button:bg-kbd-hover group-hover/button:text-foreground">
-            {mac ? "⌘" : "Ctrl"}
+            {/* Both are sent; MOD_KEY_SCRIPT picks before the first paint. */}
+            <span className="in-data-[mod-key=ctrl]:hidden">⌘</span>
+            <span className="hidden in-data-[mod-key=ctrl]:inline">Ctrl</span>
           </Kbd>
           <Kbd className="transition-colors duration-150 group-hover/button:bg-kbd-hover group-hover/button:text-foreground">
             K
@@ -308,7 +304,8 @@ export function CommandPalette({
             if (target?.isConnected) return target
             return triggerRef.current?.isConnected ? triggerRef.current : true
           }}
-          className="top-[min(12dvh,8rem)] max-h-[calc(100dvh-min(12dvh,8rem)-1.5rem)] origin-top translate-y-0 gap-0 overflow-clip p-0 sm:max-w-lg"
+          // The list ends inside a row, with a mouse and on touch.
+          className="[--palette-list-h:min(24.75rem,60dvh)] pointer-coarse:[--palette-list-h:min(24rem,60dvh)] top-[min(12dvh,8rem)] max-h-[calc(100dvh-min(12dvh,8rem)-1.5rem)] origin-top translate-y-0 gap-0 overflow-clip p-0 sm:max-w-lg"
         >
           <DialogTitle className="sr-only">Command palette</DialogTitle>
           <DialogDescription className="sr-only">
@@ -328,7 +325,7 @@ export function CommandPalette({
             // Opened before the list arrived: hold its full height (the
             // search row h-11 = 2.75rem and CommandList's max), so it doesn't jump.
             <div
-              className="h-[calc(min(24rem,60dvh)+2.75rem)]"
+              className="h-[calc(var(--palette-list-h)+2.75rem)]"
               aria-busy
             />
           )}
@@ -336,8 +333,8 @@ export function CommandPalette({
             render={
               <Button
                 variant="ghost"
-                size="icon-sm"
-                className="absolute top-2 right-2 z-20 hidden text-muted-foreground hover:text-foreground max-sm:inline-flex pointer-coarse:inline-flex"
+                size="icon"
+                className="absolute top-1.5 right-1.5 z-20 hidden text-muted-foreground hover:text-foreground max-sm:inline-flex pointer-coarse:inline-flex"
               />
             }
           >

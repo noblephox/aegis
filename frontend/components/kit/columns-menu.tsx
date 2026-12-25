@@ -1,11 +1,18 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState } from "react"
-import { Columns3Icon, ListChecksIcon, RotateCcwIcon } from "lucide-react"
+import { isValidElement, useEffect, useId, useRef, useState } from "react"
+import {
+  ArrowUpDownIcon,
+  Columns3Icon,
+  ListChecksIcon,
+  RotateCcwIcon,
+} from "lucide-react"
 
 import { tableHome } from "@/components/kit/bulk-bar"
 import { CutText } from "@/components/kit/cut-text"
+import { FilterField } from "@/components/kit/filter-bar"
 import { formBarPadding } from "@/components/kit/form-bar"
+import { SelectField } from "@/components/kit/select-field"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -15,11 +22,14 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
+  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import type { ColumnVisibility } from "@/hooks/use-column-visibility"
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
+import { useMenuPoint, type MenuPoint } from "@/hooks/use-menu-point"
 import { num, plural } from "@/lib/format"
+import { DURATION } from "@/lib/motion"
 import { cn } from "@/lib/utils"
 
 /**
@@ -45,9 +55,7 @@ export function ColumnsMenu({
       onOpenChange={(next) => {
         if (!next) return
         const pad = formBarPadding()
-        setCollisionPadding((prev) =>
-          prev.bottom === pad.bottom ? prev : pad
-        )
+        setCollisionPadding((prev) => (prev.bottom === pad.bottom ? prev : pad))
       }}
     >
       <DropdownMenuTrigger
@@ -75,7 +83,7 @@ export function ColumnsMenu({
       <DropdownMenuContent
         align="end"
         collisionPadding={collisionPadding}
-        className="w-max min-w-52 max-w-[min(22rem,calc(100vw-2rem))]"
+        className="w-max max-w-[min(22rem,calc(100vw-2rem))] min-w-52"
       >
         <DropdownMenuGroup>
           <DropdownMenuLabel>Show columns</DropdownMenuLabel>
@@ -96,9 +104,7 @@ export function ColumnsMenu({
   )
 }
 
-/** Where to open, in viewport px: the pointer, or the left edge of what
- * opened it (with its `height`). */
-export type ColumnsMenuPoint = { x: number; y: number; height?: number }
+export type ColumnsMenuPoint = MenuPoint
 
 const enabledBoxes = (menu: HTMLElement) =>
   Array.from(
@@ -121,24 +127,21 @@ export function ColumnsContextMenu({
   open,
   onClose,
   visibility,
+  noRoom,
 }: {
   /** Null closes it. */
   open: ColumnsMenuPoint | null
   onClose: () => void
   visibility: ColumnVisibility
+  /** Ticked columns the table is too narrow for: their rows say so. */
+  noRoom?: ReadonlySet<string>
 }) {
   const popup = useRef<HTMLDivElement>(null)
   // Where it was opened, kept while it animates closed.
   const [point, setPoint] = useState(open)
   if (open && open !== point) setPoint(open)
-  const anchor = useMemo(
-    () => ({
-      getBoundingClientRect: () =>
-        new DOMRect(point?.x ?? 0, point?.y ?? 0, 0, point?.height ?? 0),
-    }),
-    [point]
-  )
   const isOpen = Boolean(open && visibility.columns.length > 0)
+  const anchor = useMenuPoint({ point, open: isOpen, popup, onClose })
   const [collisionPadding, setCollisionPadding] = useState({
     top: 8,
     right: 8,
@@ -150,51 +153,6 @@ export function ColumnsContextMenu({
     const pad = formBarPadding()
     setCollisionPadding((prev) => (prev.bottom === pad.bottom ? prev : pad))
   }, [isOpen, point])
-
-  const latestOnClose = useRef(onClose)
-  useEffect(() => {
-    latestOnClose.current = onClose
-  })
-  // It is pinned to a point of the screen, not to the table: scrolling the
-  // page away from under it or resizing the viewport/main column closes it.
-  useEffect(() => {
-    if (!isOpen) return
-    const onScroll = (event: Event) => {
-      if (popup.current?.contains(event.target as Node)) return
-      latestOnClose.current()
-    }
-    const onResize = () => {
-      latestOnClose.current()
-    }
-    window.addEventListener("scroll", onScroll, {
-      capture: true,
-      passive: true,
-    })
-    window.addEventListener("resize", onResize, { passive: true })
-    let observer: ResizeObserver | null = null
-    const main = document.getElementById("main")
-    if (main && typeof ResizeObserver !== "undefined") {
-      let lastWidth: number | null = null
-      observer = new ResizeObserver((entries) => {
-        const nextWidth = entries[0]?.contentRect.width
-        if (nextWidth === undefined) return
-        if (lastWidth === null) {
-          lastWidth = nextWidth
-          return
-        }
-        if (Math.abs(nextWidth - lastWidth) > 0.5) {
-          lastWidth = nextWidth
-          latestOnClose.current()
-        }
-      })
-      observer.observe(main)
-    }
-    return () => {
-      window.removeEventListener("scroll", onScroll, true)
-      window.removeEventListener("resize", onResize)
-      observer?.disconnect()
-    }
-  }, [isOpen])
 
   return (
     <DropdownMenu
@@ -213,7 +171,7 @@ export function ColumnsContextMenu({
         anchor={anchor}
         sideOffset={0}
         collisionPadding={collisionPadding}
-        className="w-max min-w-52 max-w-[min(22rem,calc(100vw-2rem))]"
+        className="w-max max-w-[min(22rem,calc(100vw-2rem))] min-w-52"
         // Opened from the keyboard, start on the first box, not the frame.
         onFocus={(event) => {
           if (event.target !== event.currentTarget) return
@@ -234,19 +192,29 @@ export function ColumnsContextMenu({
         <DropdownMenuGroup>
           <DropdownMenuLabel>Show columns</DropdownMenuLabel>
           <DropdownMenuSeparator />
-          <ColumnItems visibility={visibility} role="checkbox" />
+          <ColumnItems
+            visibility={visibility}
+            noRoom={noRoom}
+            role="checkbox"
+          />
         </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>
   )
 }
 
-/** One checkbox per column; toggling keeps the menu open. */
+/**
+ * One checkbox per column; toggling keeps the menu open. A tick means wanted:
+ * one that the table has no room for keeps it and says "No room". The words
+ * always take their place, so the menu is as wide with them as without.
+ */
 function ColumnItems({
   visibility,
+  noRoom,
   role,
 }: {
   visibility: ColumnVisibility
+  noRoom?: ReadonlySet<string>
   role?: "checkbox"
 }) {
   return visibility.columns.map((column) => (
@@ -260,6 +228,19 @@ function ColumnItems({
       onCheckedChange={(checked) => visibility.setVisible(column.id, checked)}
     >
       <CutText>{column.label}</CutText>
+      {noRoom ? (
+        <>
+          {" "}
+          <DropdownMenuShortcut
+            className={cn(
+              !(visibility.isVisible(column.id) && noRoom.has(column.id)) &&
+                "invisible"
+            )}
+          >
+            No room
+          </DropdownMenuShortcut>
+        </>
+      ) : null}
     </DropdownMenuCheckboxItem>
   ))
 }
@@ -272,18 +253,27 @@ function ColumnItems({
 export function TableStrip({
   filters,
   view,
+  viewAlways = false,
   className,
 }: {
   filters?: React.ReactNode
   /** Optional mobile-only control (e.g. phone Sort select). */
   view?: React.ReactNode
+  /** Entry cards have no column heads: from `sm` the control stands at the filters' right. */
+  viewAlways?: boolean
   className?: string
 }) {
   if (!filters && !view) return null
   return (
     <div
       data-slot="table-strip"
-      className={cn("grid min-w-0 gap-2", !filters && "sm:hidden", className)}
+      className={cn(
+        "grid min-w-0 gap-2",
+        viewAlways
+          ? "sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start"
+          : !filters && "sm:hidden",
+        className
+      )}
     >
       {filters ? (
         <div data-slot="table-filters" className="min-w-0">
@@ -293,7 +283,10 @@ export function TableStrip({
       {view ? (
         <div
           data-slot="table-mobile-controls"
-          className="flex min-w-0 items-center gap-2 empty:hidden sm:hidden"
+          className={cn(
+            "flex min-w-0 items-center gap-2 empty:hidden",
+            viewAlways ? "sm:col-start-2" : "sm:hidden"
+          )}
         >
           {view}
         </div>
@@ -302,7 +295,92 @@ export function TableStrip({
   )
 }
 
-const RESET_PILL_EXIT_MS = 150
+/**
+ * Whether a list gets a `SortSelect`: not where the list itself has one row or
+ * none. While a filter or a search is set it stays, whatever they leave, so
+ * the rows under it never jump; so it does where the filters stand outside the
+ * list (`steady`) or do not say how many are set (`active`).
+ */
+export function hasOrder({
+  total,
+  loading,
+  filters,
+  steady = false,
+  searched = false,
+}: {
+  total: number
+  loading: boolean
+  filters?: React.ReactNode
+  steady?: boolean
+  /** The list's own search text is set (`globalFilter`). */
+  searched?: boolean
+}) {
+  if (loading || total > 1 || searched) return true
+  return isValidElement<{ active?: number }>(filters)
+    ? filters.props.active !== 0
+    : steady
+}
+
+/**
+ * The sort where there are no column heads to click (phone rows, entry
+ * cards): a pill of the filters' family. The order the list opens with
+ * (`defaultValue`) is not a choice someone made: the pill reads "Sort", and
+ * the list marks that order. Another order shows in the pill, and its × goes
+ * back.
+ */
+export function SortSelect({
+  options,
+  fallbackOptions,
+  value,
+  defaultValue = "none",
+  onChange,
+}: {
+  options: { value: string; label: string }[]
+  fallbackOptions?: { value: string; label: string }[]
+  value: string | undefined
+  defaultValue?: string
+  onChange: (value: string) => void
+}) {
+  const id = useId()
+  const current = !value || value === "none" ? defaultValue : value
+  const known = options.some((option) => option.value === current)
+  const shown = known
+    ? options
+    : [
+        ...options,
+        {
+          value: current,
+          label:
+            fallbackOptions?.find((option) => option.value === current)
+              ?.label ?? "Custom",
+        },
+      ]
+  const sorted = current !== defaultValue
+  return (
+    <FilterField
+      id={id}
+      label="Sort"
+      active={sorted}
+      onClear={
+        options.some((option) => option.value === defaultValue)
+          ? () => onChange(defaultValue)
+          : undefined
+      }
+    >
+      <SelectField
+        id={id}
+        labelledBy={`${id}-label`}
+        icon={<ArrowUpDownIcon aria-hidden />}
+        value={current}
+        onValueChange={onChange}
+        options={shown}
+        searchAt={Infinity}
+      />
+    </FilterField>
+  )
+}
+
+const RESET_PILL_EXIT_MS = DURATION.base
 
 /**
  * What sits directly under a table's `.surface` card — a balanced 3-zone row:
@@ -342,7 +420,7 @@ export function TableFooter({
   selectMode?: boolean
   /** Accessible label for entering Select Mode (default `"Select"`). */
   selectLabel?: string
-  /** Hide desktop-only column controls below `sm` when a mobile list replaces the table. */
+  /** Hide the Columns and Select controls below `sm` when a mobile list replaces the table. */
   hideColumnsOnMobile?: boolean
   className?: string
 }) {
@@ -388,14 +466,14 @@ export function TableFooter({
   return (
     <div
       className={cn(
-        "min-w-0 @container/foot",
+        "@container/foot min-w-0",
         // With nothing to press (one page, no hidden columns) a lone count
         // would float between two sections: with a mouse on desktop — and on
         // phones where column/select controls live out of the footer — the row
         // collapses to sr-only, gap included. Keyboard focus opens it again.
         "sm:pointer-fine:not-has-[[data-pager],[data-slot=page-size-select],[data-slot=columns-hidden-pill],[aria-expanded=true],:focus-visible]:sr-only",
         hideColumnsOnMobile &&
-          "max-sm:not-has-[[data-pager],[data-slot=page-size-select],[data-slot=table-foot-select],:focus-visible]:sr-only"
+          "max-sm:not-has-[[data-pager],[data-slot=page-size-select],:focus-visible]:sr-only"
       )}
     >
       <div
@@ -416,17 +494,13 @@ export function TableFooter({
             hasAnyLeft &&
               !hasVisibleLeft &&
               "@max-[620px]/foot:pointer-fine:not-focus-within:not-has-[[aria-expanded=true]]:sr-only",
-            hasAnyLeft &&
-              !summary &&
-              !showSelectAction &&
-              hideColumnsOnMobile &&
-              "max-sm:hidden"
+            hasAnyLeft && !summary && hideColumnsOnMobile && "max-sm:hidden"
           )}
         >
           {summary ? (
             <span
               data-slot="table-summary"
-              className="pl-(--strip-px) text-xs whitespace-nowrap text-muted-foreground tabular-nums sm:pl-4"
+              className="pl-1 text-xs whitespace-nowrap text-muted-foreground tabular-nums"
             >
               {summary}
             </span>
@@ -451,17 +525,16 @@ export function TableFooter({
               }
               title="Reset columns to default"
               className={cn(
-                "pointer-coarse:h-10",
+                "transition-[color,background-color,border-color,box-shadow,opacity,scale]",
                 showResetPill
-                  ? animateResetIn &&
-                      "animate-in fade-in-0 zoom-in-95 duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]"
-                  : "pointer-events-none animate-out fade-out-0 zoom-out-95 fill-mode-forwards duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
+                  ? animateResetIn && "starting:scale-95 starting:opacity-0"
+                  : "pointer-events-none scale-95 opacity-0",
                 hideColumnsOnMobile && "max-sm:hidden"
               )}
             >
               <Columns3Icon
                 data-icon="inline-start"
-                className="size-4 text-muted-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] group-not-disabled/button:group-not-aria-disabled/button:group-hover/button:text-foreground"
+                className="size-4 text-muted-foreground transition-colors duration-150 ease-out group-not-disabled/button:group-not-aria-disabled/button:group-hover/button:text-foreground"
                 aria-hidden
               />
               <span className="tabular-nums">
@@ -471,7 +544,7 @@ export function TableFooter({
               </span>
               <RotateCcwIcon
                 data-icon="inline-end"
-                className="size-4 text-muted-foreground transition-[color,rotate] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] group-not-disabled/button:group-not-aria-disabled/button:group-hover/button:-rotate-45 group-not-disabled/button:group-not-aria-disabled/button:group-hover/button:text-foreground"
+                className="size-4 text-muted-foreground transition-colors duration-150 ease-out group-not-disabled/button:group-not-aria-disabled/button:group-hover/button:text-foreground"
                 aria-hidden
               />
             </Button>
@@ -484,12 +557,17 @@ export function TableFooter({
               aria-pressed={selectMode}
               aria-label={selectMode ? "Exit select mode" : selectLabel}
               onClick={onToggleSelect}
-              className="sr-only absolute h-px w-px border-0 p-0 focus-visible:not-sr-only focus-visible:relative focus-visible:h-8 focus-visible:w-auto focus-visible:min-w-[5.25rem] focus-visible:border focus-visible:pr-2.5 focus-visible:pl-2 focus-visible:whitespace-nowrap pointer-coarse:not-sr-only pointer-coarse:relative pointer-coarse:h-10 pointer-coarse:w-auto pointer-coarse:min-w-[5.25rem] pointer-coarse:border pointer-coarse:pr-2.5 pointer-coarse:pl-2 pointer-coarse:whitespace-nowrap pointer-coarse:focus-visible:h-10"
+              className={cn(
+                "sr-only absolute h-px w-px border-0 p-0 focus-visible:not-sr-only focus-visible:relative focus-visible:h-8 focus-visible:w-auto focus-visible:min-w-[5.25rem] focus-visible:border focus-visible:pr-2.5 focus-visible:pl-2 focus-visible:whitespace-nowrap pointer-coarse:not-sr-only pointer-coarse:relative pointer-coarse:h-10 pointer-coarse:w-auto pointer-coarse:min-w-[5.25rem] pointer-coarse:border pointer-coarse:pr-2.5 pointer-coarse:pl-2 pointer-coarse:whitespace-nowrap pointer-coarse:focus-visible:h-10",
+                // On a phone it stands over the list. The server does not know
+                // the width and sends this one too.
+                hideColumnsOnMobile && "max-sm:hidden"
+              )}
             >
               <ListChecksIcon
                 data-icon="inline-start"
                 className={cn(
-                  "text-muted-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] group-not-disabled/button:group-not-aria-disabled/button:group-hover/button:text-foreground",
+                  "text-muted-foreground transition-colors duration-150 ease-out group-not-disabled/button:group-not-aria-disabled/button:group-hover/button:text-foreground",
                   selectMode && "text-foreground"
                 )}
                 aria-hidden
@@ -512,7 +590,7 @@ export function TableFooter({
             >
               <Columns3Icon
                 data-icon="inline-start"
-                className="text-muted-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] group-not-disabled/button:group-not-aria-disabled/button:group-hover/button:text-foreground group-not-disabled/button:group-not-aria-disabled/button:group-aria-expanded/button:text-foreground"
+                className="text-muted-foreground transition-colors duration-150 ease-out group-not-disabled/button:group-not-aria-disabled/button:group-hover/button:text-foreground group-not-disabled/button:group-not-aria-disabled/button:group-aria-expanded/button:text-foreground"
                 aria-hidden
               />
               <span>Columns</span>

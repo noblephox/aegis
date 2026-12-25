@@ -7,6 +7,7 @@ import { ConfirmDialog } from "@/components/kit/confirm-dialog"
 import { preserveUserHistoryState } from "@/hooks/use-search-state"
 import { plural } from "@/lib/format"
 import { dismissShellOverlays } from "@/lib/shortcuts"
+import { holdUnsaved } from "@/lib/unsaved"
 import {
   detectBasePath,
   isWithinBasePath,
@@ -27,7 +28,10 @@ import {
  *   history entry of its own URL, so Back lands on it (nothing changes on
  *   screen, URL and content stay in step) and the same dialog asks;
  *   confirming goes back for real.
- * - `leave(to)` asks the same question from code (a Cancel button).
+ * - What takes the page away from code and has no address (signing out) goes
+ *   through `askBeforeLeaving`.
+ * - `leave(to)` is the Cancel button: it asks the same question, and goes back
+ *   in the history when `to` is the page before, so Back never opens the form again.
  * - `done(to)` after a save / create / delete: goes there without asking
  *   and never leaves this page behind in the history (Back from the record
  *   never returns to a stale form, and never lands on a second copy of the
@@ -54,7 +58,10 @@ const MARK = "__kitLeaveGuard"
 type ActiveGuardEntry = {
   id: symbol
   ask: (to: string) => boolean
+  /** Only a page's guard: behind an open dialog nothing else can be pressed. */
+  askAction?: (action: LeaveAction) => void
 }
+type LeaveAction = () => Promise<void> | void
 
 const activeGuards: ActiveGuardEntry[] = []
 
@@ -64,27 +71,51 @@ function isInnermostGuard(id: symbol): boolean {
   )
 }
 
-function registerActiveGuard(ask: (to: string) => boolean) {
+function registerActiveGuard(
+  ask: ActiveGuardEntry["ask"],
+  askAction?: ActiveGuardEntry["askAction"]
+) {
   const id = Symbol("leave-guard")
-  activeGuards.push({ id, ask })
+  activeGuards.push({ id, ask, askAction })
+  const release = holdUnsaved(id)
   return {
     id,
     unregister: () => {
+      release()
       const index = activeGuards.findIndex((entry) => entry.id === id)
       if (index !== -1) activeGuards.splice(index, 1)
     },
   }
 }
 
-/** `push(to)` that asks a dirty editor first, like a link click would. */
+/**
+ * `push(to)` that asks a dirty editor first, like a link click would. Another
+ * address of the page one is on (`?inspect=new` on Rules) takes its place in
+ * the history, as the page's own filters and dialogs do.
+ */
 export function useGuardedPush() {
   const router = useRouter()
+  const pathname = usePathname()
   return (to: string) => {
     for (let i = activeGuards.length - 1; i >= 0; i--) {
       if (activeGuards[i].ask(to)) return
     }
-    router.push(to)
+    const [path] = to.split(/[?#]/)
+    if (!to.includes("#") && normalizePath(path) === normalizePath(pathname))
+      router.replace(to)
+    else router.push(to)
   }
+}
+
+/**
+ * True when a form has changes: its question is up, and confirming it runs
+ * `action`. False: nothing to ask, the caller goes on. An `action` that throws
+ * says why in the question, and the form keeps its guard.
+ */
+export function askBeforeLeaving(action: LeaveAction): boolean {
+  const guard = activeGuards.findLast((entry) => entry.askAction)
+  guard?.askAction?.(action)
+  return Boolean(guard)
 }
 
 function guarded() {
@@ -141,6 +172,8 @@ export function useLeaveGuard(when: boolean) {
     appPathnameRef.current = appPathname
   })
   const [leaveTo, setLeaveTo] = useState<string | null>(null)
+  /** Left by this instead of for an address. */
+  const [leaveBy, setLeaveBy] = useState<{ run: LeaveAction } | null>(null)
   const hardTarget = useRef(false)
   const bypass = useRef(false)
   const mounted = useRef(true)
@@ -178,8 +211,14 @@ export function useLeaveGuard(when: boolean) {
       setLeaveTo(url.pathname + url.search + url.hash)
       return true
     }
-    const { id: guardId, unregister: unregisterGuard } =
-      registerActiveGuard(ask)
+    const askAction = (run: LeaveAction) => {
+      dismissShellOverlays("guard")
+      setLeaveBy({ run })
+    }
+    const { id: guardId, unregister: unregisterGuard } = registerActiveGuard(
+      ask,
+      askAction
+    )
     let lastHref = window.location.href
     const onPop = () => {
       if (skipPop.current) {
@@ -294,10 +333,46 @@ export function useLeaveGuard(when: boolean) {
     }
   }, [when])
 
+  /**
+   * Back over this page (and its spare entry), when the page before it already
+   * is `to`: the history holds no second copy of it, and no form. A `to`
+   * without filters means the list as it was left. False for another page.
+   */
+  const stepBack = (to: string, landed: () => void, missed: () => void) => {
+    const steps = guarded() ? 2 : 1
+    const before = entryBefore(steps)
+    const target = new URL(to, window.location.href)
+    const basePath = detectBasePath(
+      window.location.pathname,
+      appPathnameRef.current
+    )
+    if (
+      !before ||
+      normalizePath(stripBasePath(before.pathname, basePath)) !==
+        normalizePath(target.pathname) ||
+      (target.search && before.search !== target.search)
+    )
+      return false
+    afterPop(landed, missed)
+    window.history.go(-steps)
+    return true
+  }
+
+  const leaveNow = async (run: LeaveAction) => {
+    // Or the browser asks once more when the page goes.
+    bypass.current = true
+    try {
+      await run()
+    } catch (error) {
+      bypass.current = false
+      throw error
+    }
+  }
+
   return {
     leaveTo,
     /** The question is up. */
-    asking: leaveTo !== null,
+    asking: leaveTo !== null || leaveBy !== null,
     /**
      * Saved / deleted: go to `to` without asking. When the entry before this
      * page already is `to` (edit opened from the record), it goes back to it
@@ -310,25 +385,10 @@ export function useLeaveGuard(when: boolean) {
       bypass.current = true
       hardTarget.current = false
       setLeaveTo(null)
-      const basePath = detectBasePath(
-        window.location.pathname,
-        appPathnameRef.current
-      )
-      const spare = guarded() ? 1 : 0
-      const before = entryBefore(spare + 1)
-      const target = new URL(to, window.location.href)
-      if (
-        before &&
-        normalizePath(stripBasePath(before.pathname, basePath)) ===
-          normalizePath(target.pathname) &&
-        before.search === target.search
-      ) {
-        afterPop(
-          () => router.refresh(),
-          () => router.replace(to)
-        )
-        window.history.go(-(spare + 1))
-      } else if (spare) {
+      const spare = guarded()
+      const landed = () => router.refresh()
+      if (stepBack(to, landed, () => router.replace(to))) return
+      if (spare) {
         // Step off the spare entry first, then replace this page itself.
         afterPop(
           () => router.replace(to),
@@ -337,18 +397,30 @@ export function useLeaveGuard(when: boolean) {
         window.history.back()
       } else router.replace(to)
     },
-    /** Go to `to`, asking first while there are unsaved edits. */
+    /**
+     * Cancel: go to `to`, asking first while there are unsaved edits. Goes
+     * back in the history when `to` is the page before, as `done` does.
+     */
     leave: (to: string) => {
       if (when) {
         hardTarget.current = false
         setLeaveTo(to)
-      } else router.push(to)
+      } else if (
+        !stepBack(
+          to,
+          () => {},
+          () => router.push(to)
+        )
+      )
+        router.push(to)
     },
     cancel: () => {
       hardTarget.current = false
       setLeaveTo(null)
+      setLeaveBy(null)
     },
-    confirm: () => {
+    confirm: (): Promise<void> | void => {
+      if (leaveBy) return leaveNow(leaveBy.run)
       const to = leaveTo
       const hard = hardTarget.current
       hardTarget.current = false
@@ -361,6 +433,14 @@ export function useLeaveGuard(when: boolean) {
       } else if (hard) {
         if (guarded()) window.location.replace(to)
         else window.location.assign(to)
+      } else if (
+        stepBack(
+          to,
+          () => {},
+          () => router.replace(to)
+        )
+      ) {
+        return
       } else if (guarded()) {
         // Replace the spare entry, so Back from there returns here once.
         router.replace(to)
@@ -636,7 +716,11 @@ export function LeaveGuardDialog({
   description,
   action = "Discard changes",
 }: {
-  guard: { asking: boolean; cancel: () => void; confirm: () => void }
+  guard: {
+    asking: boolean
+    cancel: () => void
+    confirm: () => Promise<void> | void
+  }
   /** Labels of the changed fields: "2 changes are lost: Name, Concurrency." */
   changes?: readonly string[]
   title?: string

@@ -99,7 +99,7 @@ export function ActionButton({
         >
           <span
             className={cn(
-              "col-start-1 row-start-1 inline-flex items-center justify-center transition-opacity duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
+              "col-start-1 row-start-1 inline-flex items-center justify-center transition-opacity duration-150 ease-out",
               svgSize,
               isBusy ? "opacity-0" : "opacity-100"
             )}
@@ -111,7 +111,7 @@ export function ActionButton({
             role={undefined}
             aria-label={undefined}
             className={cn(
-              "col-start-1 row-start-1 transition-opacity duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
+              "col-start-1 row-start-1 transition-opacity duration-150 ease-out",
               iconSize,
               isBusy ? "opacity-100" : "opacity-0",
               !isBusy && "animate-none"
@@ -128,7 +128,7 @@ export function ActionButton({
         <span className="inline-grid place-items-center">
           <span
             className={cn(
-              "col-start-1 row-start-1 transition-opacity duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
+              "col-start-1 row-start-1 transition-opacity duration-150 ease-out",
               isBusy ? "opacity-0" : "opacity-100"
             )}
           >
@@ -139,7 +139,7 @@ export function ActionButton({
             role={undefined}
             aria-label={undefined}
             className={cn(
-              "col-start-1 row-start-1 transition-opacity duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
+              "col-start-1 row-start-1 transition-opacity duration-150 ease-out",
               iconSize,
               isBusy ? "opacity-100" : "opacity-0",
               !isBusy && "animate-none"

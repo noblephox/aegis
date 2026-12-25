@@ -37,17 +37,19 @@ export function listColumnOptions<T>(columns: ListColumn<T>[]): ColumnOption[] {
 
 /**
  * Three-state sort cycle shared with `DataTable` (TanStack Table):
- * unsorted -> `first` (`asc` or `desc`) -> opposite -> `"none"` (unsorted).
+ * opening order -> `first` (`asc` or `desc`) -> opposite -> opening order.
+ * Where the opening order is one of the two, the other one follows it.
  */
 function nextSort(
   current: string | undefined,
   field: string,
-  first: "asc" | "desc"
+  first: "asc" | "desc",
+  defaultSort: string
 ) {
   const firstToken = first === "desc" ? `-${field}` : field
   const secondToken = first === "desc" ? field : `-${field}`
   if (current === firstToken) return secondToken
-  if (current === secondToken) return "none"
+  if (current === secondToken && current !== defaultSort) return defaultSort
   return firstToken
 }
 
@@ -61,6 +63,12 @@ export type ListTableProps<T> = TableProps<T> & {
   getRowId: (row: T) => string
   /** The API's sort (`-fired_at`); header buttons cycle it. */
   sort?: string
+  /**
+   * The order the list opens with (`defaults.sort` of `useSearchState`).
+   * Clearing a sort goes back to it, and nothing shows it as set. Left out:
+   * the rows as they come (`"none"`).
+   */
+  defaultSort?: string
   onSortChange?: (sort: string) => void
   /** Center of the bottom controls row: a Pager (`steady` on a filtered list). */
   pager?: React.ReactNode
@@ -93,9 +101,9 @@ export type ListTableProps<T> = TableProps<T> & {
  * where rows that open, Select Mode, the columns menu, the phone list
  * (`mobileRow`, `sortOptions`) and the footer are described.
  *
- * - `sort` is the signed API form (`-fired_at`, or `"none"` when cleared);
+ * - `sort` is the signed API form (`-fired_at`, `defaultSort` when cleared);
  *   header buttons follow the shared 3-state cycle (`sortFirst` -> opposite ->
- *   `"none"`), matching `DataTable`.
+ *   `defaultSort`), matching `DataTable`.
  * - `loading` with no rows renders 6 skeleton rows (`skeletonRows={6}`),
  *   matching `DataTable`'s 6-row cap and `SkeletonTable`'s default.
  * - `pager`, `rowsPerPage` and `summary` fill the footer (`TableFooter`),
@@ -106,7 +114,7 @@ export type ListTableProps<T> = TableProps<T> & {
  *
  *   <ListTable label="Runs" columns={columns} rows={page.items} getRowId={(r) => r.id}
  *     rowHref={(r) => `/jobs/${r.id}`} sort={sort} onSortChange={setSort}
- *     loading={poll.initial} empty={<NoMatches what="jobs" />}
+ *     loading={poll.loading} polling={poll.polling} empty={<NoMatches what="jobs" />}
  *     filters={<FilterBar ... />} pager={<Pager ... />} />
  */
 export function ListTable<T>({
@@ -114,6 +122,7 @@ export function ListTable<T>({
   rows,
   getRowId,
   sort,
+  defaultSort = "none",
   onSortChange,
   columnsKey,
   defaultHidden,
@@ -161,7 +170,12 @@ export function ListTable<T>({
         column.sort && onSortChange
           ? () =>
               onSortChange(
-                nextSort(sort, column.sort!, column.sortFirst ?? "asc")
+                nextSort(
+                  sort,
+                  column.sort!,
+                  column.sortFirst ?? "asc",
+                  defaultSort
+                )
               )
           : undefined,
     })),
@@ -173,11 +187,17 @@ export function ListTable<T>({
       columns={sized}
       heads={heads}
       rows={rows}
+      total={
+        isValidElement<{ total?: number }>(pager) && pager.type === Pager
+          ? pager.props.total
+          : undefined
+      }
       rowKey={getRowId}
       original={same}
       visibility={visibility}
       columnsKey={columnsKey}
       sort={sort}
+      defaultSort={defaultSort}
       onSortChange={onSortChange}
       skeletonRows={skeletonRows}
       steady={resolvedSteady}

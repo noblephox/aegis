@@ -21,6 +21,9 @@
  *   export const serverApi = createApi(backend)     // lib/server-api.ts
  */
 
+import { plural } from "@/lib/format"
+import { visibleText } from "@/lib/visible-text"
+
 export const API_PREFIX = "/api"
 
 // In `headers` / `public` modes a 401 is a plain ApiError. In `proxy` / SSO
@@ -31,12 +34,7 @@ export const API_PREFIX = "/api"
 export type Fetcher = <T>(path: string, init?: RequestOptions) => Promise<T>
 
 type QueryValue =
-  | string
-  | number
-  | boolean
-  | null
-  | undefined
-  | readonly (string | number)[]
+  string | number | boolean | null | undefined | readonly (string | number)[]
 
 /**
  * A query string from filters: empty values are left out, lists are joined
@@ -68,18 +66,28 @@ export class ApiError extends Error {
    * it. Never retry it blindly: reload and look first (ConfirmDialog refuses).
    */
   outcomeUnknown: boolean
+  /**
+   * A 401 where the panel knows its sign-in (`proxy` mode, an SSO session):
+   * there it only ever means that the session has ended (docs/AUTH.md §4), so
+   * the reader gets that sentence, not the gateway's "Authentication required."
+   */
+  sessionEnded = false
+  /** Retry-After / retry_after_seconds parsed from 429 responses when present. */
+  retryAfterSeconds?: number
 
   constructor(
     status: number,
     message: string,
     detail?: unknown,
-    outcomeUnknown = false
+    outcomeUnknown = false,
+    retryAfterSeconds?: number
   ) {
     super(message)
     this.name = "ApiError"
     this.status = status
     this.detail = detail
     this.outcomeUnknown = outcomeUnknown
+    this.retryAfterSeconds = retryAfterSeconds
   }
 }
 
@@ -87,9 +95,31 @@ export class ApiError extends Error {
 export const OUTCOME_UNKNOWN =
   "No answer from the backend: this may or may not have been done. Reload and check before trying again."
 
+/** What an operator reads when they were signed out meanwhile. */
+export const SESSION_ENDED = "Your session has ended. Sign in, then try again."
+/** The same for a form, whose text is still there. */
+export const SESSION_ENDED_SAVE =
+  "Your session has ended. Sign in again, then save."
+
+/** Whether a shown reason is that one: `SignInAgain` then stands beside it. */
+export const saysSessionEnded = (text: string) =>
+  text === SESSION_ENDED || text === SESSION_ENDED_SAVE
+
+/** Whether `error` says that the reader was signed out. */
+export const isSessionEnded = (error: unknown) =>
+  error instanceof ApiError &&
+  error.status === 401 &&
+  (error.sessionEnded || !hasOwnWords(error))
+
 /** `error` as an outcome-unknown write: same status, OUTCOME_UNKNOWN as its text. */
 function unknownOutcome(error: ApiError): ApiError {
-  return new ApiError(error.status, OUTCOME_UNKNOWN, error.detail, true)
+  return new ApiError(
+    error.status,
+    OUTCOME_UNKNOWN,
+    error.detail,
+    true,
+    error.retryAfterSeconds
+  )
 }
 
 /** Statuses that, on a write, leave its outcome unknown. */
@@ -159,7 +189,7 @@ export function formatDetail(detail: unknown, fallback: string): string {
 /** Parses a non-2xx backend response into a readable message and raw detail. */
 export async function parseErrorResponse(
   response: Response
-): Promise<{ message: string; detail: unknown }> {
+): Promise<{ message: string; detail: unknown; retryAfterSeconds?: number }> {
   let body: unknown = undefined
   try {
     body = await response.json()
@@ -174,7 +204,27 @@ export async function parseErrorResponse(
     body && typeof body === "object" && "detail" in body
       ? (body as { detail: unknown }).detail
       : body
-  return { message, detail }
+  let retryAfterSeconds: number | undefined
+  if (
+    body &&
+    typeof body === "object" &&
+    "retry_after_seconds" in body &&
+    typeof (body as { retry_after_seconds?: unknown }).retry_after_seconds ===
+      "number"
+  ) {
+    const val = (body as { retry_after_seconds: number }).retry_after_seconds
+    if (Number.isFinite(val) && val > 0) retryAfterSeconds = Math.ceil(val)
+  }
+  if (retryAfterSeconds === undefined) {
+    const headerVal = response.headers.get("retry-after")
+    if (headerVal) {
+      const parsed = Number(headerVal)
+      if (Number.isFinite(parsed) && parsed > 0) {
+        retryAfterSeconds = Math.ceil(parsed)
+      }
+    }
+  }
+  return { message, detail, retryAfterSeconds }
 }
 
 /** True when a caught error represents a fetch / AbortSignal timeout. */
@@ -254,7 +304,11 @@ export const segment = (value: string) => encodeURIComponent(value)
  * synchronous job the backend finishes before it answers). A timeout ends in
  * an ApiError with status 408.
  */
-export type RequestOptions = RequestInit & { timeoutMs?: number }
+export type RequestOptions = RequestInit & {
+  timeoutMs?: number
+  /** Skip the global proxy-mode 401 redirect (used by passphrase-gated endpoints). */
+  skipUnauthorizedRedirect?: boolean
+}
 
 const writeListeners = new Set<() => void>()
 let unauthorizedHandler: (() => void) | null = null
@@ -290,7 +344,11 @@ export async function requestRaw(
   path: string,
   options?: RequestOptions
 ): Promise<Response> {
-  const { timeoutMs = TIMEOUT_MS, ...init } = options ?? {}
+  const {
+    timeoutMs = TIMEOUT_MS,
+    skipUnauthorizedRedirect = false,
+    ...init
+  } = options ?? {}
   const method = (init.method ?? "GET").toUpperCase()
   const write = method !== "GET" && method !== "HEAD"
   const headers = new Headers(init.headers)
@@ -317,11 +375,21 @@ export async function requestRaw(
   }
 
   if (!response.ok) {
-    if (response.status === 401) {
-      unauthorizedHandler?.()
-    }
-    const { message, detail } = await parseErrorResponse(response)
-    const error = new ApiError(response.status, message, detail)
+    const sessionEnded =
+      response.status === 401 &&
+      !skipUnauthorizedRedirect &&
+      unauthorizedHandler !== null
+    if (sessionEnded) unauthorizedHandler?.()
+    const { message, detail, retryAfterSeconds } =
+      await parseErrorResponse(response)
+    const error = new ApiError(
+      response.status,
+      message,
+      detail,
+      false,
+      retryAfterSeconds
+    )
+    error.sessionEnded = sessionEnded
     throw write && NO_ANSWER.has(response.status)
       ? unknownOutcome(error)
       : error
@@ -361,7 +429,7 @@ function toApiError(caught: unknown, callerSignal?: AbortSignal | null) {
   if (isTimeoutError(caught)) {
     return new ApiError(408, "The request took too long.")
   }
-  return new ApiError(0, "Could not reach the server.")
+  return new ApiError(0, NO_CONNECTION)
 }
 
 /** BACKEND_URL + path, refusing anything that would leave BACKEND_URL. */
@@ -379,15 +447,24 @@ export function backendUrl(base: string, path: string): URL {
 
 // ── operator copy for a failure ───────────────────────────────────────────
 
-/** What an operator reads when the backend can't be reached. */
+/** What an operator reads when the request never got through (status 0). In the
+ *  browser that is the way to the panel itself, not the backend: for a backend
+ *  that is down the panel answers 502. */
+export const NO_CONNECTION =
+  "No connection to the server. Check your network, then retry."
+
+/** What an operator reads when the backend is down or answers 5xx: the cause,
+ *  since the title above it already says "Could not ...". */
 export const BACKEND_DOWN =
-  "Couldn’t get data from the backend. The panel is fine: retry, or check the backend."
+  "The backend is down or failing. Retry, or check the backend."
 
 /**
  * One line an operator can act on, for anything a request or a render threw:
  *
  * - a write that got no answer (ApiError.outcomeUnknown): OUTCOME_UNKNOWN;
  * - an ApiError the backend answered (a 404, a 409, a 422): its own words;
+ *   a 401, 403 or 429 without any: what it means, never "403 Forbidden";
+ * - no connection to the panel (status 0): NO_CONNECTION;
  * - the backend unreachable, timing out or answering 5xx: BACKEND_DOWN;
  * - a Server Component's error (it carries a `digest`; in production its
  *   message is a generic one): BACKEND_DOWN, since a server render in a
@@ -402,9 +479,43 @@ export function describeError(error: unknown): string {
     if (error.outcomeUnknown) return OUTCOME_UNKNOWN
     if (error.status === 408)
       return "The backend took too long to answer. Retry, or check the backend."
-    if (error.status === 0 || error.status >= 500) return BACKEND_DOWN
+    if (error.status === 0) return NO_CONNECTION
+    if (error.status >= 500) return BACKEND_DOWN
+    if (isSessionEnded(error)) return SESSION_ENDED
+    if (error.status === 403 && !hasOwnWords(error))
+      return "You do not have permission for this. Ask an admin for access."
+    if (error.status === 429 && !hasOwnWords(error))
+      return `Too many requests. Wait ${
+        error.retryAfterSeconds
+          ? plural(error.retryAfterSeconds, "second")
+          : "a moment"
+      } and try again.`
     return error.message.trim() || BACKEND_DOWN
   }
   if (error instanceof Error && "digest" in error) return BACKEND_DOWN
   return "Something on this page failed. Retry, or reload the page."
+}
+
+/** False when the message is only the status line parseErrorResponse falls
+ *  back to: "503 Service Unavailable", or "503" over HTTP/2. */
+function hasOwnWords({ status, message }: ApiError): boolean {
+  const text = message.trim()
+  return text !== "" && text.split(" ")[0] !== String(status)
+}
+
+/**
+ * The reason to show where the backend's own words count (ConfirmDialog,
+ * usePoll): the error's message, made safe to read. An ApiError that came
+ * without words gets describeError's sentence, so one outage reads the same
+ * everywhere; a plain Error keeps its message, or `fallback` when it has none.
+ */
+export function errorReason(error: unknown, fallback: string): string {
+  if (
+    error instanceof ApiError &&
+    (!hasOwnWords(error) || isSessionEnded(error))
+  )
+    return describeError(error)
+  return error instanceof Error && error.message
+    ? visibleText(error.message)
+    : fallback
 }

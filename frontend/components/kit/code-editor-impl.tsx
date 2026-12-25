@@ -64,9 +64,13 @@ const theme = EditorView.theme({
     caretColor: "var(--foreground)",
     padding: "8px 0",
   },
+  // The line beside the numbers runs to the frame, below a short text too.
+  ".cm-scroller": { flexGrow: "1" },
   ".cm-gutters": {
+    alignSelf: "stretch",
+    height: "auto",
     backgroundColor: "transparent",
-    color: "var(--muted-foreground)",
+    color: "var(--placeholder)",
     border: "none",
     borderRight: "1px solid var(--border)",
     fontFamily: "var(--font-mono)",
@@ -88,12 +92,15 @@ const theme = EditorView.theme({
   ".cm-activeLine": {
     backgroundColor: "transparent",
   },
-  // The current line shows only while the editor has focus.
+  // The current line, its number and the matching brackets show only while
+  // the editor has focus: at rest there is no cursor to point at.
   "&.cm-focused .cm-activeLine": {
     backgroundColor: "var(--state-hover)",
   },
   ".cm-activeLineGutter": {
     backgroundColor: "transparent",
+  },
+  "&.cm-focused .cm-activeLineGutter": {
     color: "var(--foreground)",
   },
   "&.cm-focused": { outline: "none" },
@@ -102,7 +109,7 @@ const theme = EditorView.theme({
     {
       backgroundColor: "var(--code-selection) !important",
     },
-  ".cm-matchingBracket": {
+  "&.cm-focused .cm-matchingBracket": {
     backgroundColor: "var(--code-selection)",
     outline: "1px solid var(--box-line)",
   },
@@ -194,13 +201,10 @@ const theme = EditorView.theme({
       lineHeight: "1.25rem",
       outline: "none",
       transition:
-        "color 150ms cubic-bezier(0.22,1,0.36,1), background-color 150ms cubic-bezier(0.22,1,0.36,1), border-color 150ms cubic-bezier(0.22,1,0.36,1), box-shadow 150ms cubic-bezier(0.22,1,0.36,1)",
+        "color var(--transition-duration-150) var(--ease-out), background-color var(--transition-duration-150) var(--ease-out), border-color var(--transition-duration-150) var(--ease-out), box-shadow var(--transition-duration-150) var(--ease-out)",
     },
     "& .cm-textfield::placeholder": {
       color: "var(--placeholder)",
-    },
-    "& .cm-textfield:hover:not(:focus-visible)": {
-      borderColor: "var(--control-set-line)",
     },
     "& .cm-textfield:focus-visible": {
       borderColor: "var(--ring)",
@@ -226,11 +230,7 @@ const theme = EditorView.theme({
       outline: "none",
       whiteSpace: "nowrap",
       transition:
-        "color 150ms cubic-bezier(0.22,1,0.36,1), background-color 150ms cubic-bezier(0.22,1,0.36,1), border-color 150ms cubic-bezier(0.22,1,0.36,1), box-shadow 150ms cubic-bezier(0.22,1,0.36,1)",
-    },
-    "& .cm-button:hover": {
-      backgroundColor: "var(--control-hover)",
-      color: "var(--foreground)",
+        "color var(--transition-duration-150) var(--ease-out), background-color var(--transition-duration-150) var(--ease-out), border-color var(--transition-duration-150) var(--ease-out), box-shadow var(--transition-duration-150) var(--ease-out)",
     },
     "& .cm-button:focus-visible": {
       borderColor: "var(--ring)",
@@ -246,9 +246,6 @@ const theme = EditorView.theme({
       cursor: "pointer",
       userSelect: "none",
       whiteSpace: "nowrap",
-    },
-    "& label:hover": {
-      color: "var(--foreground)",
     },
     "& input[type=checkbox]": {
       appearance: "none",
@@ -267,18 +264,11 @@ const theme = EditorView.theme({
       cursor: "pointer",
       outline: "none",
       transition:
-        "color 150ms cubic-bezier(0.22,1,0.36,1), background-color 150ms cubic-bezier(0.22,1,0.36,1), border-color 150ms cubic-bezier(0.22,1,0.36,1), box-shadow 150ms cubic-bezier(0.22,1,0.36,1)",
-    },
-    "& input[type=checkbox]:hover:not(:checked)": {
-      borderColor: "var(--box-line-hover)",
-      backgroundColor: "var(--control-hover)",
+        "color var(--transition-duration-150) var(--ease-out), background-color var(--transition-duration-150) var(--ease-out), border-color var(--transition-duration-150) var(--ease-out), box-shadow var(--transition-duration-150) var(--ease-out)",
     },
     "& input[type=checkbox]:checked": {
       borderColor: "transparent",
       backgroundColor: "var(--primary)",
-    },
-    "& input[type=checkbox]:checked:hover": {
-      backgroundColor: "var(--primary-hover)",
     },
     "& input[type=checkbox]:checked::before": {
       content: '""',
@@ -318,15 +308,37 @@ const theme = EditorView.theme({
       cursor: "pointer",
       outline: "none",
       transition:
-        "color 150ms cubic-bezier(0.22,1,0.36,1), background-color 150ms cubic-bezier(0.22,1,0.36,1), border-color 150ms cubic-bezier(0.22,1,0.36,1), box-shadow 150ms cubic-bezier(0.22,1,0.36,1)",
-    },
-    "& [name=close]:hover": {
-      backgroundColor: "var(--state-hover)",
-      color: "var(--foreground)",
+        "color var(--transition-duration-150) var(--ease-out), background-color var(--transition-duration-150) var(--ease-out), border-color var(--transition-duration-150) var(--ease-out), box-shadow var(--transition-duration-150) var(--ease-out)",
     },
     "& [name=close]:focus-visible": {
       borderColor: "var(--ring)",
       boxShadow: "0 0 0 3px var(--halo-field)",
+    },
+  },
+  // Hover only where there is a pointer: a finger leaves it on what it tapped.
+  "@media (hover: hover)": {
+    ".cm-panel.cm-search": {
+      "& .cm-textfield:hover:not(:focus-visible)": {
+        borderColor: "var(--control-set-line)",
+      },
+      "& .cm-button:hover": {
+        backgroundColor: "var(--control-hover)",
+        color: "var(--foreground)",
+      },
+      "& label:hover": {
+        color: "var(--foreground)",
+      },
+      "& input[type=checkbox]:hover:not(:checked)": {
+        borderColor: "var(--box-line-hover)",
+        backgroundColor: "var(--control-hover)",
+      },
+      "& input[type=checkbox]:checked:hover": {
+        backgroundColor: "var(--primary-hover)",
+      },
+      "& [name=close]:hover": {
+        backgroundColor: "var(--state-hover)",
+        color: "var(--foreground)",
+      },
     },
   },
   "@media (max-width: 639px), (pointer: coarse)": {
@@ -757,6 +769,8 @@ export default function CodeEditorImpl({
   }, [editorView, extensions, readOnly, minHeight, tooltipCompartment])
   return (
     <CodeMirror
+      // As tall as the frame, also where a taller neighbour stretches it.
+      className="grid h-full grid-cols-[minmax(0,1fr)]"
       value={value}
       editable={!readOnly}
       readOnly={readOnly}

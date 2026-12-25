@@ -6,7 +6,10 @@
  * - Missing is "—": every helper returns DASH for null, undefined and NaN,
  *   so "unknown" never renders as zero or as "NaN". Minus is U+2212.
  * - Numbers follow `ashyMeta.numbers` (lib/ashy-meta.ts): the locale and the
- *   thousands separator. Default en-US: `2,870`.
+ *   thousands separator. Default en-US: `2,870`. A locale's own digits
+ *   count as digits everywhere, and its minus is never lost.
+ * - Words around a project's own: `plural` counts a noun, `inSentence` puts a
+ *   label into a sentence.
  * - Time is UTC, always with its date in tables: `3 Nov 09:05`. Every
  *   relative helper takes `now` (a snapshot from the server or a ticking
  *   clock), so server and client render the same text during hydration.
@@ -16,8 +19,9 @@ import { ashyMeta, type AshyMeta } from "@/lib/ashy-meta"
 
 export const DASH = "—"
 
-const HAS_DIGIT = /\d/
-const WORD_HYPHEN = /[\p{L}]-[\p{L}\d_]|[\p{L}\d_]-[\p{L}]/u
+// Any locale's digits (`\p{Nd}`), not only 0 to 9.
+const HAS_DIGIT = /\p{Nd}/u
+const WORD_HYPHEN = /[\p{L}]-[\p{L}\p{Nd}_]|[\p{L}\p{Nd}_]-[\p{L}]/u
 
 /**
  * Whether a displayed value should wear `tabular-nums`: finite numbers, or
@@ -62,6 +66,12 @@ function getNumberFormat(
   return formatter
 }
 
+const digitsOf = (parts: Intl.NumberFormatPart[]) =>
+  parts
+    .filter((p) => p.type === "integer" || p.type === "fraction")
+    .map((p) => p.value)
+    .join("")
+
 /**
  * The formatter under every number helper: the configured locale, its
  * grouping (or the configured separator), U+2212 for minus, and never "-0".
@@ -72,19 +82,26 @@ export function formatNumber(
   options: Intl.NumberFormatOptions = {},
   numbers: NumberConfig = ashyMeta.numbers
 ): string {
-  const parts = getNumberFormat(numbers.locale, options).formatToParts(value)
-  const negative = parts.some((p) => p.type === "minusSign")
-  const text = parts
-    .map((p) =>
+  const format = getNumberFormat(numbers.locale, options)
+  const parts = format.formatToParts(value)
+  // A tiny negative that rounds to zero is zero, not "−0": its digits are the
+  // ones the locale writes for 0.
+  const zero =
+    parts.some((p) => p.type === "minusSign") &&
+    digitsOf(parts) === digitsOf(format.formatToParts(0))
+  return parts
+    .filter((p) => !zero || p.type !== "minusSign")
+    .map((p, i, shown) =>
       p.type === "minusSign"
-        ? "−"
+        ? // The direction marks beside it (fa, ar) stay. No line ends between
+          // the minus and a currency sign (word joiner).
+          p.value.replace(/[-−]/, "−") +
+          (shown[i + 1]?.type === "currency" ? "\u2060" : "")
         : p.type === "group" && numbers.groupSeparator !== null
           ? numbers.groupSeparator
           : p.value
     )
     .join("")
-  // A tiny negative that rounds to zero is zero, not "−0".
-  return negative && /^−?[0\D]*$/.test(text) ? text.replace("−", "") : text
 }
 
 /** 2870 → "2,870" (en-US); 0.5 → "0.5"; at most `maxPlaces` decimals. */
@@ -189,9 +206,56 @@ export function money(value: Maybe<number>, currency = "EUR"): string {
   })
 }
 
-/** A count in a sentence: plural(3, "series", "series") → "3 series". */
-export function plural(n: number, one: string, many = `${one}s`): string {
-  return `${num(n)} ${n === 1 ? one : many}`
+/** Both forms of what is counted: `{ one: "policy", other: "policies" }`. */
+export type NounForms = { one: string; other: string }
+
+/**
+ * What a project's rows are called, wherever the kit counts them. A bare word
+ * is the singular and gets an s ("rule"). Where that is not its plural
+ * (policy, series, match, person) give both forms; one constant serves the
+ * table (`selectionNoun`), its toasts (`bulkResult`) and `plural`.
+ */
+export type Noun = string | NounForms
+
+/** The noun's form for `n`, without the number: nounFor(1, "rule") → "rule". */
+export function nounFor(n: number, noun: Noun): string {
+  if (typeof noun === "string") return n === 1 ? noun : `${noun}s`
+  return n === 1 ? noun.one : noun.other
+}
+
+/**
+ * The same for the `noun` of a list (`CappedList`, `OverflowList`), where a
+ * bare word is the plural already ("tags"). Without `n`, the plural.
+ */
+export function listNoun(noun: string | NounForms, n?: number): string {
+  if (typeof noun === "string") return noun
+  return n === 1 ? noun.one : noun.other
+}
+
+/**
+ * A count in a sentence: plural(3, "rule") → "3 rules",
+ * plural(3, { one: "policy", other: "policies" }) → "3 policies". The two
+ * forms can be two arguments too: plural(3, "series", "series").
+ */
+export function plural(n: number, noun: Noun, many?: string): string {
+  const word =
+    many !== undefined && typeof noun === "string"
+      ? nounFor(n, { one: noun, other: many })
+      : nounFor(n, noun)
+  return `${num(n)} ${word}`
+}
+
+/**
+ * A label inside a sentence: "Dry run" → "dry run" ("Could not dry run",
+ * "Enter dry run..."). Only the first letter changes, and not that of an
+ * acronym or a name with capitals or a digit inside: "API key", "SLA",
+ * "GitHub token", "S3 bucket" stay. On its own, as a title or at the start
+ * of a sentence, a label is printed as it is.
+ */
+export function inSentence(label: string): string {
+  return label.replace(/^\p{Lu}(?!\p{Nd}|\S*\p{Lu})/u, (letter) =>
+    letter.toLowerCase()
+  )
 }
 
 const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB", "PB"]
@@ -342,7 +406,9 @@ export function day(iso: Maybe<string>, now?: Maybe<string | number>): string {
  */
 export function slot(iso: Maybe<string>, now: Maybe<string | number>): string {
   if (!parse(iso)) return DASH
-  return iso && DAY_ONLY.test(iso) ? day(iso, now) : `${day(iso, now)} ${hhmm(iso)}`
+  return iso && DAY_ONLY.test(iso)
+    ? day(iso, now)
+    : `${day(iso, now)} ${hhmm(iso)}`
 }
 
 /**

@@ -123,12 +123,14 @@ export default async function RootLayout({
         "font-sans",
       )}
     >
-      <body>
+      <head>
         {/* A first visit on a device set to dark: Dark before first paint. */}
         <script
           nonce={nonce}
           dangerouslySetInnerHTML={{ __html: MODE_SCRIPT }}
         />
+      </head>
+      <body>
         <CSPProvider nonce={nonce}>
           <ThemeProvider
             initialMode={initialMode}

@@ -2,14 +2,18 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 
-import { usePendingPhase } from "@/hooks/use-pending-phase"
-import { visibleText } from "@/lib/visible-text"
+import { errorReason } from "@/lib/api"
 
 export type PollState<T> = {
   data: T | undefined
   error: string | null
-  /** A request is in flight and has taken longer than 150ms. */
+  /** What the reader asked for is on its way: the first load, a new `key` (a filter, a sort, a
+   *  page) or `reload`; from its first moment to its answer. Pass it on: the tables dim the old
+   *  rows, `Freshness` spins, and both wait 150ms themselves before they show it. */
   loading: boolean
+  /** The clock's own request is running; nobody asked. Pass it on too: `Freshness` spins and a
+   *  list is marked `aria-busy`, and nothing dims. Never true together with `loading`. */
+  polling: boolean
   /** True only until the first answer, so a refresh never flashes the skeleton. */
   initial: boolean
   /** When the displayed data arrived, for <Freshness>. */
@@ -51,6 +55,8 @@ const fresh = <T>(key: string): Snapshot<T> => ({
  * - A hidden tab stops polling and catches up when it becomes visible.
  * - After failures in a row it backs off: the 2nd waits 2 intervals, the 3rd
  *   4, then 8 at most; the first good answer (or `reload`) resets it.
+ * - `loading` is for what the reader asked, `polling` for the quiet refresh
+ *   every `every` ms. A question stays one until it is answered or has failed.
  * - Change `key` to switch to another resource: the state starts over, so the
  *   previous resource is never shown as the current one.
  *
@@ -62,6 +68,7 @@ export function usePoll<T>(
     every = 0,
     key = "",
     delayFirst = false,
+    seeded = false,
     keepPreviousData = false,
   }: {
     every?: number
@@ -73,16 +80,22 @@ export function usePoll<T>(
      * or interval fetches at once as ever.
      */
     delayFirst?: boolean | (() => boolean)
+    /** The page shows data for the first key already (useLive): the first read is a quiet one. */
+    seeded?: boolean
     /**
      * Keep the previous key's `data` mounted while fetching a new `key` (filters,
-     * sorts, paging) instead of resetting `data` to `undefined`. After 150ms in
-     * flight `loading` flips true so tables can dim stale rows cleanly.
+     * sorts, paging) instead of resetting `data` to `undefined`. `loading` is true
+     * until the answer, so a table can dim the old rows when it takes long.
      */
     keepPreviousData?: boolean
   } = {}
 ): PollState<T> {
   const [snapshot, setSnapshot] = useState<Snapshot<T>>(() => fresh(key))
-  const [inFlight, setInFlight] = useState(false)
+  const [running, setRunning] = useState<"asked" | "poll" | null>(null)
+  // The reader waits for an answer; a tick that takes over an unanswered
+  // question (a new interval, StrictMode) goes on as that question.
+  const asked = useRef(!seeded)
+  const askedKey = useRef(key)
   // Tracks whether any real fetch has run and which (key, every) was delayed
   // on initial mount, so React StrictMode's double-effect run preserves delayFirst.
   const hasFetched = useRef(false)
@@ -109,16 +122,9 @@ export function usePoll<T>(
     : snapshot
   if (keyChanged) {
     setSnapshot(current)
-    if (inFlight) setInFlight(false)
+    // The effect below asks for the new key: true from this render on.
+    if (running !== "asked") setRunning("asked")
   }
-
-  // Aligned with the 150ms slow-request threshold + 300ms minimum dwell so
-  // 151-280ms fetches never blink indicators or dimmed tables.
-  const { show: loading } = usePendingPhase(keyChanged ? false : inFlight, {
-    delayMs: 150,
-    minVisibleMs: 300,
-    fadeOutMs: 0,
-  })
 
   // A tick never aborts an answer still on its way: with a backend slower
   // than `every`, aborting on every tick meant no answer ever landed.
@@ -131,7 +137,7 @@ export function usePoll<T>(
     hasFetched.current = true
     const mine = ++generation.current
     inFlightRef.current = true
-    setInFlight(true)
+    setRunning(asked.current ? "asked" : "poll")
     controller.current?.abort()
     const abort = new AbortController()
     controller.current = abort
@@ -139,6 +145,7 @@ export function usePoll<T>(
     try {
       const value = await latest.current(abort.signal)
       if (mine !== generation.current) return
+      asked.current = false
       misses.current = 0
       setSnapshot({
         key,
@@ -150,12 +157,10 @@ export function usePoll<T>(
       })
     } catch (caught) {
       if (mine !== generation.current || abort.signal.aborted) return
+      asked.current = false
       misses.current++
       skip.current = Math.min(2 ** (misses.current - 1), 8) - 1
-      const message =
-        caught instanceof Error && caught.message
-          ? visibleText(caught.message)
-          : "The request failed."
+      const message = errorReason(caught, "The request failed.")
       setSnapshot((previous) => ({
         ...previous,
         key,
@@ -165,19 +170,24 @@ export function usePoll<T>(
     } finally {
       if (mine === generation.current) {
         inFlightRef.current = false
-        setInFlight(false)
+        setRunning(null)
       }
     }
   }, [key])
 
   const reload = useCallback(() => {
     skip.current = 0
+    asked.current = true
     run()
   }, [run])
 
   const hasDelayFirst = Boolean(delayFirst)
 
   useEffect(() => {
+    if (askedKey.current !== key) {
+      askedKey.current = key
+      asked.current = true
+    }
     // Subscribing to an external source: the first fetch belongs here (unless the page
     // was seeded: delayFirst, then the first tick does it). StrictMode re-runs this
     // effect with the same (key, every) before any fetch has occurred, which keeps the delay.
@@ -230,7 +240,8 @@ export function usePoll<T>(
   return {
     data: current.data,
     error: current.error,
-    loading: keyChanged ? false : loading,
+    loading: running === "asked",
+    polling: running === "poll",
     initial: current.initial,
     updatedAt: current.updatedAt,
     requestedAt: current.requestedAt,

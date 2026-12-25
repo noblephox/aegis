@@ -1,6 +1,7 @@
 import Link from "next/link"
 
 import { buttonVariants } from "@/components/ui/button"
+import { labelContent } from "@/lib/label-content"
 import { safeHref } from "@/lib/safe-href"
 import { cn } from "@/lib/utils"
 
@@ -55,7 +56,7 @@ export function LinkButton({
         title={rest.title}
         className={cn(buttonVariants({ variant, size }), className)}
       >
-        {children}
+        {labelContent(children)}
       </span>
     )
   }
@@ -68,7 +69,7 @@ export function LinkButton({
       className={cn(buttonVariants({ variant, size }), className)}
       {...rest}
     >
-      {children}
+      {labelContent(children)}
     </Link>
   )
 }

@@ -44,15 +44,17 @@ const ASIDE_WIDTH = {
  * aside stays calmly anchored in normal document flow alongside main — right
  * for static entity detail rails. Pass `sticky` only for a live/interactive
  * companion aside (payload inspector, live preview) that should stay in view
- * at `top-6` while main scrolls. `asideFirst` puts it above main when stacked
+ * (`STICKY_TOP`) while main scrolls. `asideFirst` puts it above main when stacked
  * (a status summary).
  *
- * A card in the aside is as tall as its content. A sticky aside is capped
- * at the page area less the gap above and below it (`ASIDE_CAP`): a single
- * card shrinks to the cap with its content scrolling inside, while a
- * multi-card aside scrolls as a single container so two independent scrollbars
- * never stack in one band. Never give an aside, a card or a scroll area in it
- * a fixed height.
+ * Both columns end on one line: the last card of the shorter one takes the
+ * room that is left. A table is as tall as its rows, so beside one with a
+ * pager the aside ends where the table does, not the pager. A sticky aside
+ * reaches down like that too, but is capped at the page area less the gap
+ * above and below it (`ASIDE_CAP`): a single card shrinks to the cap with its
+ * content scrolling inside, while a multi-card aside scrolls as a single
+ * container so two independent scrollbars never stack in one band. Never give
+ * an aside, a card or a scroll area in it a fixed height.
  *
  *   <MainAside aside={<MetadataCard ... />}>
  *     <DetailCards ... />
@@ -63,12 +65,12 @@ const ASIDE_WIDTH = {
  *   </MainAside>
  */
 /**
- * THE sticky offset for every aside / TOC that stays in view (one value
- * app-wide): 24px, the page's own margin, so a stuck aside stands as far from
- * the top bar as the page does. The two columns are one block: `--card-gap`
- * apart (12px desktop, 8px phone).
+ * THE sticky offset for every aside that stays in view: the gap between cards
+ * (`--card-gap`), as far from the top bar as from its neighbour and from the
+ * window's lower edge. In the middle of a page it is a card among cards; the
+ * page's own margin belongs to the page's top and has scrolled away.
  */
-export const STICKY_TOP = "@min-[56rem]/page:top-6"
+export const STICKY_TOP = "@min-[56rem]/page:top-(--card-gap)"
 
 /**
  * A sticky aside is never taller than the page area (`--page-area-h`,
@@ -78,7 +80,9 @@ export const STICKY_TOP = "@min-[56rem]/page:top-6"
  * than one scrollbar per aside.
  */
 const ASIDE_CAP = [
-  "@min-[56rem]/page:max-h-[calc(var(--page-area-h)-3rem)]",
+  // The grid stretches it to the table's foot, up to the cap. No percentage of
+  // the grid here: WebKit keeps the height of before when the table gets short.
+  "@min-[56rem]/page:max-h-[calc(var(--page-area-h)-2*var(--card-gap))]",
   "@min-[56rem]/page:[&>[data-slot=card-stack]]:contents",
   // Single-card sticky aside: card shrinks to fit cap, CardContent scrolls cleanly.
   "@min-[56rem]/page:not-has-[>:nth-child(2),>[data-slot=card-stack]>:nth-child(2),>*>[data-slot=card]~[data-slot=card]]:grid-rows-[minmax(0,1fr)]",
@@ -89,23 +93,43 @@ const ASIDE_CAP = [
   "@min-[56rem]/page:not-has-[>:nth-child(2),>[data-slot=card-stack]>:nth-child(2),>*>[data-slot=card]~[data-slot=card]]:[&_[data-slot=card-footer]]:shrink-0",
   "@min-[56rem]/page:not-has-[>:nth-child(2),>[data-slot=card-stack]>:nth-child(2),>*>[data-slot=card]~[data-slot=card]]:[&_[data-slot=card-content]]:min-h-0",
   "@min-[56rem]/page:not-has-[>:nth-child(2),>[data-slot=card-stack]>:nth-child(2),>*>[data-slot=card]~[data-slot=card]]:[&_[data-slot=card-content]]:overflow-y-auto",
-  "@min-[56rem]/page:not-has-[>:nth-child(2),>[data-slot=card-stack]>:nth-child(2),>*>[data-slot=card]~[data-slot=card]]:[&_[data-slot=card-content]]:supports-[animation-timeline:scroll()]:scroll-fade-y",
-  "@min-[56rem]/page:not-has-[>:nth-child(2),>[data-slot=card-stack]>:nth-child(2),>*>[data-slot=card]~[data-slot=card]]:[&_[data-slot=card-content]]:[--scroll-fade-reveal:--spacing(3)]",
-  "@min-[56rem]/page:not-has-[>:nth-child(2),>[data-slot=card-stack]>:nth-child(2),>*>[data-slot=card]~[data-slot=card]]:[&_[data-slot=card-content]]:[--scroll-fade-size:--spacing(4)]",
-  "@min-[56rem]/page:not-has-[>:nth-child(2),>[data-slot=card-stack]>:nth-child(2),>*>[data-slot=card]~[data-slot=card]]:[&_[data-slot=card-content]]:py-1",
-  "@min-[56rem]/page:not-has-[>:nth-child(2),>[data-slot=card-stack]>:nth-child(2),>*>[data-slot=card]~[data-slot=card]]:[&_[data-slot=card-content]]:-my-1",
+  // What is hidden runs on under the card's lower edge, never stopping short of it.
+  "@min-[56rem]/page:not-has-[>:nth-child(2),>[data-slot=card-stack]>:nth-child(2),>*>[data-slot=card]~[data-slot=card]]:[&_[data-slot=card]:not(:has(>[data-slot=card-footer]))]:pb-0",
+  "@min-[56rem]/page:not-has-[>:nth-child(2),>[data-slot=card-stack]>:nth-child(2),>*>[data-slot=card]~[data-slot=card]]:[&_[data-slot=card]:not(:has(>[data-slot=card-footer]))>[data-slot=card-content]]:pb-(--card-spacing)",
+  "@min-[56rem]/page:not-has-[>:nth-child(2),>[data-slot=card-stack]>:nth-child(2),>*>[data-slot=card]~[data-slot=card]]:[&_[data-slot=card-content]]:scroll-edge-t",
+  "@min-[56rem]/page:not-has-[>:nth-child(2),>[data-slot=card-stack]>:nth-child(2),>*>[data-slot=card]~[data-slot=card]]:[&_[data-slot=card-content]]:pt-1",
+  "@min-[56rem]/page:not-has-[>:nth-child(2),>[data-slot=card-stack]>:nth-child(2),>*>[data-slot=card]~[data-slot=card]]:[&_[data-slot=card-content]]:-mt-1",
   "@min-[56rem]/page:not-has-[>:nth-child(2),>[data-slot=card-stack]>:nth-child(2),>*>[data-slot=card]~[data-slot=card]]:[&_[data-slot=card-content]]:scroll-py-1",
   // Multi-card sticky aside (direct siblings, CardStack, or plain wrapper): single scroll container on <aside>.
-  "@min-[56rem]/page:has-[>:nth-child(2),>[data-slot=card-stack]>:nth-child(2),>*>[data-slot=card]~[data-slot=card]]:content-start",
+  "@min-[56rem]/page:has-[>:nth-child(2),>[data-slot=card-stack]>:nth-child(2),>*>[data-slot=card]~[data-slot=card]]:flex",
+  "@min-[56rem]/page:has-[>:nth-child(2),>[data-slot=card-stack]>:nth-child(2),>*>[data-slot=card]~[data-slot=card]]:flex-col",
   "@min-[56rem]/page:has-[>:nth-child(2),>[data-slot=card-stack]>:nth-child(2),>*>[data-slot=card]~[data-slot=card]]:overflow-y-auto",
-  "@min-[56rem]/page:has-[>:nth-child(2),>[data-slot=card-stack]>:nth-child(2),>*>[data-slot=card]~[data-slot=card]]:supports-[animation-timeline:scroll()]:scroll-fade-y",
-  "@min-[56rem]/page:has-[>:nth-child(2),>[data-slot=card-stack]>:nth-child(2),>*>[data-slot=card]~[data-slot=card]]:[--scroll-fade-reveal:--spacing(3)]",
-  "@min-[56rem]/page:has-[>:nth-child(2),>[data-slot=card-stack]>:nth-child(2),>*>[data-slot=card]~[data-slot=card]]:[--scroll-fade-size:--spacing(4)]",
   "@min-[56rem]/page:has-[>:nth-child(2),>[data-slot=card-stack]>:nth-child(2),>*>[data-slot=card]~[data-slot=card]]:p-0.5",
   "@min-[56rem]/page:has-[>:nth-child(2),>[data-slot=card-stack]>:nth-child(2),>*>[data-slot=card]~[data-slot=card]]:-m-0.5",
   "@min-[56rem]/page:has-[>:nth-child(2),>[data-slot=card-stack]>:nth-child(2),>*>[data-slot=card]~[data-slot=card]]:scroll-py-1",
   "@min-[56rem]/page:has-[>:nth-child(2),>[data-slot=card-stack]>:nth-child(2),>*>[data-slot=card]~[data-slot=card]]:[&_[data-slot=card]]:shrink-0",
 ].join(" ")
+
+/**
+ * Cards under one another; the last takes what is left of the height, so
+ * columns side by side end on one line. A CardStack in a column is the column.
+ * (Never `flex-wrap` in a stretched column to do more: Chromium lays such a
+ * column out again for every grid around it, and hangs.)
+ */
+export const COLUMN =
+  "flex min-w-0 flex-col gap-(--card-gap) *:min-w-0 [&>[data-slot=card-stack]]:contents [&>:last-child]:grow [&>[data-slot=card-stack]:last-child>:last-child]:grow"
+
+/**
+ * A table's card, over its pager: in a column that is stretched to its
+ * neighbour it takes all the spare height, the pager none. Its rows stay at the
+ * top, and the last one gets its line only where there is room under it.
+ */
+export const TABLE_CARD =
+  "flex shrink-0 grow flex-col after:grow after:shadow-[inset_0_1px_var(--divider)] after:content-['']"
+
+/** The pager under a table at the main column's end: its 8px gap and its height. */
+const PAGER_H =
+  "@min-[56rem]/page:has-[>div>:last-child:not([data-slot=card])_[data-slot=table-foot]_[data-slot=pager],>div>:last-child>[data-slot=table-foot][aria-hidden]]:[--pager-h:2.5rem] pointer-coarse:@min-[56rem]/page:has-[>div>:last-child:not([data-slot=card])_[data-slot=table-foot]_[data-slot=pager],>div>:last-child>[data-slot=table-foot][aria-hidden]]:[--pager-h:3rem]"
 
 export function MainAside({
   children,
@@ -132,37 +156,38 @@ export function MainAside({
     <div
       data-slot="main-aside"
       className={cn(
-        "grid min-w-0 items-start gap-(--card-gap)",
+        "grid min-w-0 gap-(--card-gap)",
+        PAGER_H,
         // Dropped under a table or a titled section it starts a new block:
         // the page's gap (16px on a phone), not the card gap. Under cards
         // (or when `asideFirst` places a card aside above a leading main card)
         // it stays one block with them.
         asideFirst
-          ? "sm:@max-[56rem]/page:has-[>div>:first-child:is(section,[data-slot=data-table],[data-slot=list-table])]:gap-6 max-sm:has-[>div>:first-child:is(section,[data-slot=data-table],[data-slot=list-table])]:gap-4"
-          : "sm:@max-[56rem]/page:has-[>div_:is(section,[data-slot=data-table],[data-slot=list-table])]:gap-6 max-sm:has-[>div_:is(section,[data-slot=data-table],[data-slot=list-table])]:gap-4",
+          ? "max-sm:has-[>div>:first-child:is(section,[data-slot=data-table],[data-slot=list-table])]:gap-4 sm:@max-[56rem]/page:has-[>div>:first-child:is(section,[data-slot=data-table],[data-slot=list-table])]:gap-6"
+          : "max-sm:has-[>div_:is(section,[data-slot=data-table],[data-slot=list-table])]:gap-4 sm:@max-[56rem]/page:has-[>div_:is(section,[data-slot=data-table],[data-slot=list-table])]:gap-6",
         ASIDE_WIDTH[width],
         className
       )}
     >
-      <div
-        className={cn(
-          "grid min-w-0 gap-(--card-gap)",
-          asideFirst && "@max-[56rem]/page:order-2"
-        )}
-      >
+      <div className={cn(COLUMN, asideFirst && "@max-[56rem]/page:order-2")}>
         {children}
       </div>
       <aside
         aria-label={label}
         className={cn(
-          // Grid matching main's column so stacked aside cards share --card-gap
-          // and top-align cleanly with main under the parent's items-start.
-          "grid min-w-0 gap-(--card-gap)",
-          sticky && cn("@min-[56rem]/page:sticky", STICKY_TOP, ASIDE_CAP),
+          sticky
+            ? [
+                "grid min-w-0 gap-(--card-gap) [&>:last-child]:grow [&>[data-slot=card-stack]:last-child>:last-child]:grow",
+                "@min-[56rem]/page:sticky",
+                STICKY_TOP,
+                ASIDE_CAP,
+              ]
+            : "grid min-w-0 grid-cols-1",
+          "mb-(--pager-h,0px)",
           asideFirst && "@max-[56rem]/page:order-1"
         )}
       >
-        {aside}
+        {sticky ? aside : <div className={COLUMN}>{aside}</div>}
       </aside>
     </div>
   )
@@ -184,10 +209,9 @@ const MIN_WIDTH = {
  * 1280px); `cols` caps the columns. The cards' own content decides the height;
  * put the longer, list-like card LAST so a reflow puts it at the bottom.
  *
- * Infographic/widget cards sit `--card-gap` apart (12px desktop, 8px phone).
- * Collection entry cards (`density="entries"`, or automatically whenever the
- * grid holds `LinkCard` items) tighten to `8px` (`0.5rem`) so scannable item
- * grids read as compact records while keeping the page's block gap around them.
+ * Two kinds of cards: a fixed set of panels stands `--card-gap` apart (12px
+ * desktop, 8px phone); entry cards (`density="entries"`) are a table drawn as
+ * cards and stand 8px apart, as under their filters: use `CardList`.
  *
  *   <CardGrid min="19rem" cols={3}>
  *     <Card>...</Card><Card>...</Card><Card>...</Card>
@@ -203,7 +227,7 @@ export function CardGrid({
   children: React.ReactNode
   min?: keyof typeof MIN_WIDTH
   cols?: 2 | 3 | 4
-  /** `"default"`: 12px desktop / 8px phone (`--card-gap`); `"entries"`: 8px for collection entry cards (auto-applied to `LinkCard` grids). */
+  /** `"entries"` is for entry cards, 8px apart; a `CardList` sets it. */
   density?: "default" | "entries"
   className?: string
 }) {
@@ -211,17 +235,21 @@ export function CardGrid({
     <div
       data-slot="card-grid"
       data-density={density}
+      data-min={min}
       className={cn(
-        "grid min-w-0 items-stretch gap-(--card-gap) *:min-w-0",
+        "grid min-w-0 items-stretch gap-(--grid-gap) *:min-w-0",
+        density === "entries"
+          ? "[--grid-gap:0.5rem]"
+          : "[--grid-gap:var(--card-gap)]",
         MIN_WIDTH[min],
         // auto-fill with a cap: max(min, (100% - gaps) / cols) per column so
         // 1–2 filtered cards keep card proportions instead of stretching 100%.
         cols === 2 &&
-          "grid-cols-[repeat(auto-fill,minmax(min(100%,max(var(--card-min),calc((100%-var(--card-gap))/2))),1fr))]",
+          "grid-cols-[repeat(auto-fill,minmax(min(100%,max(var(--card-min),calc((100%-var(--grid-gap))/2))),1fr))]",
         cols === 3 &&
-          "grid-cols-[repeat(auto-fill,minmax(min(100%,max(var(--card-min),calc((100%-var(--card-gap)*2)/3))),1fr))]",
+          "grid-cols-[repeat(auto-fill,minmax(min(100%,max(var(--card-min),calc((100%-var(--grid-gap)*2)/3))),1fr))]",
         cols === 4 &&
-          "grid-cols-[repeat(auto-fill,minmax(min(100%,max(var(--card-min),calc((100%-var(--card-gap)*3)/4))),1fr))]",
+          "grid-cols-[repeat(auto-fill,minmax(min(100%,max(var(--card-min),calc((100%-var(--grid-gap)*3)/4))),1fr))]",
         className
       )}
     >

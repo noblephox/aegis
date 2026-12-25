@@ -32,6 +32,8 @@ import {
   DrawerTitle,
 } from "@/components/ui/drawer"
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
+import { orderFilterBar } from "@/lib/filter-order"
+import { DURATION } from "@/lib/motion"
 import { cn } from "@/lib/utils"
 
 export {
@@ -43,7 +45,7 @@ export {
   type FilterFieldState,
 } from "@/components/kit/filter-context"
 
-const RESET_EXIT_MS = 150
+const RESET_EXIT_MS = DURATION.base
 const SM_QUERY = "(min-width: 640px)"
 /**
  * A phone held sideways (844x390): wide, but too short for rows of pills
@@ -83,7 +85,7 @@ function useIsSmUp() {
 
 /** The pill every filter shares: one h-8 frame (h-10 on coarse pointers), with a stronger edge when set. */
 const PILL =
-  "inline-flex h-8 max-w-full min-w-0 items-center rounded-lg border bg-clip-padding text-sm whitespace-nowrap shadow-control transition-[color,background-color,border-color,box-shadow] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] pointer-coarse:h-10"
+  "inline-flex h-8 max-w-full min-w-0 items-center rounded-lg border bg-clip-border text-sm whitespace-nowrap shadow-control transition-[color,background-color,border-color,box-shadow] duration-150 ease-out pointer-coarse:h-10"
 const PILL_OFF =
   "border-input bg-control text-muted-foreground not-has-[:disabled]:not-has-[[aria-disabled=true]]:not-has-[[data-disabled]:not([data-disabled=false])]:hover:text-foreground not-has-[:disabled]:not-has-[[aria-disabled=true]]:not-has-[[data-disabled]:not([data-disabled=false])]:has-[[aria-expanded=true]]:text-foreground not-has-[:disabled]:not-has-[[aria-disabled=true]]:not-has-[[data-disabled]:not([data-disabled=false])]:hover:bg-control-hover not-has-[:disabled]:not-has-[[aria-disabled=true]]:not-has-[[data-disabled]:not([data-disabled=false])]:has-[[aria-expanded=true]]:bg-control-hover"
 // Over its ×, the pill stays lit and the × takes one step more.
@@ -111,7 +113,7 @@ function CountBadge({ count }: { count: number }) {
       aria-hidden
       data-state={active ? "open" : "closed"}
       className={cn(
-        "pointer-events-none absolute -top-1 -right-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-foreground px-1 text-xs leading-none font-medium text-card tabular-nums transition-[scale,opacity] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
+        "pointer-events-none absolute -top-1 -right-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-foreground px-1 text-xs leading-none font-medium text-card tabular-nums transition-[scale,opacity] duration-150 ease-out",
         active ? "scale-100 opacity-100" : "scale-50 opacity-0"
       )}
     >
@@ -175,7 +177,7 @@ function clearFieldChild(child: React.ReactNode): boolean {
  * - Each child is a `FilterField` (a pill that shows its label while unset,
  * and its value with its own × once set) or a `FilterToggle` (a checkbox
  * pill). There are no labels above and no summary row below: the pill is
- * the applied-filter chip. Pills are content-sized (`min-w-[104px]`) and
+ * the applied-filter chip. Pills are as wide as their word or value and
  * grow to fit their selected value.
  * - Below `sm` (a phone) the bar is the search and a "Filters" button, which
  * counts the set filters and opens them all in a bottom sheet.
@@ -313,82 +315,56 @@ export function FilterBar({
   const showResetSlot = Boolean(onClear && (resetRendered || reserveReset))
 
   // Keep Reset pinned to the right edge of row 1 via CSS `order` without
-  // padding the whole container (`pr-22`), so wrapped rows 2+ reclaim full width.
+  // padding the whole container (`pr-22`), so wrapped rows 2+ reclaim full
+  // width. The same rule runs before first paint on server-rendered bars
+  // (`filterOrderBeforePaintScript`, lib/filter-order.ts), so Reset never
+  // starts on row 2 and jumps up at hydration.
+  //
+  // Measured when a part comes or goes, and when one changes its width (a
+  // value, the page, the fonts: the observer's part). Any other render, such
+  // as every tick in Select Mode, costs no layout.
+  const ordered = useRef<{
+    parts: Element[]
+    active: boolean
+    observer?: ResizeObserver
+  } | null>(null)
   useIsomorphicLayoutEffect(() => {
     const bar = barRef.current
     if (!bar) return
-
-    const collectItems = () => {
-      const items: HTMLElement[] = []
-      for (const child of Array.from(bar.children)) {
-        if (!(child instanceof HTMLElement)) continue
-        const slot = child.dataset.slot
-        if (slot === "filter-reset-slot" || slot === "filter-sheet-trigger")
-          continue
-        if (slot === "filter-pills") {
-          for (const pill of Array.from(child.children)) {
-            if (pill instanceof HTMLElement) items.push(pill)
-          }
-          continue
-        }
-        items.push(child)
-      }
-      return items
-    }
-
-    const setOrder = (el: HTMLElement, next: string) => {
-      if (el.style.order !== next) el.style.order = next
-    }
-
-    const syncOrder = () => {
-      const items = collectItems()
-      const slot = resetSlotRef.current
-      if (!isDesktop || !showResetSlot || !slot || bar.clientWidth <= 0) {
-        for (const el of items) setOrder(el, "")
-        if (slot) setOrder(slot, "")
-        return
-      }
-      const gap = parseFloat(window.getComputedStyle(bar).columnGap) || 8
-      const resetWidth = slot.offsetWidth || 80
-      const budget = bar.clientWidth - resetWidth - gap
-      const visible: { el: HTMLElement; width: number }[] = []
-      for (const el of items) {
-        const w = el.offsetWidth
-        if (w > 0) visible.push({ el, width: w })
-      }
-      let used = 0
-      let row1Count = 0
-      for (const entry of visible) {
-        const next = row1Count === 0 ? entry.width : used + gap + entry.width
-        if (next <= budget + 0.5) {
-          used = next
-          row1Count += 1
-        } else {
-          break
-        }
-      }
-      if (row1Count === 0 || row1Count >= visible.length) {
-        for (const el of items) setOrder(el, "")
-        setOrder(slot, "")
-        return
-      }
-      const visibleSet = new Set(visible.map((v) => v.el))
-      for (const el of items) {
-        if (!visibleSet.has(el)) setOrder(el, "")
-      }
-      for (let i = 0; i < visible.length; i++) {
-        setOrder(visible[i].el, i < row1Count ? "0" : "2")
-      }
-      setOrder(slot, "1")
-    }
-
+    const active = isDesktop && showResetSlot
+    const parts = [
+      bar,
+      // Search, every pill, Reset's slot and any other direct child.
+      ...Array.from(bar.children).flatMap((child) =>
+        child.getAttribute("data-slot") === "filter-pills"
+          ? Array.from(child.children)
+          : [child]
+      ),
+    ]
+    const last = ordered.current
+    if (
+      last?.active === active &&
+      last.parts.length === parts.length &&
+      last.parts.every((part, i) => part === parts[i])
+    )
+      return
+    last?.observer?.disconnect()
+    const syncOrder = () => orderFilterBar(bar, active)
     syncOrder()
-    if (typeof ResizeObserver === "undefined") return
-    const observer = new ResizeObserver(syncOrder)
-    observer.observe(bar)
-    for (const el of collectItems()) observer.observe(el)
-    return () => observer.disconnect()
-  }, [isDesktop, drawerMounted, showResetSlot, children, search])
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? undefined
+        : new ResizeObserver(syncOrder)
+    for (const part of parts) observer?.observe(part)
+    ordered.current = { parts, active, observer }
+  })
+  useIsomorphicLayoutEffect(
+    () => () => {
+      ordered.current?.observer?.disconnect()
+      ordered.current = null
+    },
+    []
+  )
 
   const handleReset = (e: React.MouseEvent<HTMLButtonElement>) => {
     if (!onClear) return
@@ -434,7 +410,11 @@ export function FilterBar({
       {search ? (
         <div
           data-slot="filter-search"
-          className="w-[312px] max-w-full min-w-0 max-sm:w-auto max-sm:flex-1 [&_[data-slot=search-input]]:w-full [@media(max-height:500px)_and_(pointer:coarse)]:w-auto [@media(max-height:500px)_and_(pointer:coarse)]:flex-1"
+          // The first-paint script sets the order of the search, the pills and
+          // Reset's slot before React is here (lib/filter-order.ts).
+          suppressHydrationWarning
+          // One width per screen size, so the pills never move it.
+          className="w-60 max-w-full min-w-0 max-sm:w-auto max-sm:flex-1 lg:w-[312px] [&_[data-slot=search-input]]:w-full [@media(max-height:500px)_and_(pointer:coarse)]:w-auto [@media(max-height:500px)_and_(pointer:coarse)]:flex-1"
         >
           <FilterResetContext value={resetSeq}>{search}</FilterResetContext>
         </div>
@@ -461,7 +441,7 @@ export function FilterBar({
             setOpen(true)
           }}
           className={cn(
-            "relative shrink-0 pointer-coarse:h-10 sm:[@media_not_all_and_(max-height:500px)_and_(pointer:coarse)]:hidden",
+            "relative shrink-0 sm:[@media_not_all_and_(max-height:500px)_and_(pointer:coarse)]:hidden",
 
           )}
         >
@@ -489,6 +469,7 @@ export function FilterBar({
         <div
           ref={resetSlotRef}
           data-slot="filter-reset-slot"
+          suppressHydrationWarning
           className="ml-auto flex h-8 min-w-20 shrink-0 items-center justify-end max-sm:hidden pointer-coarse:h-10 [@media(max-height:500px)_and_(pointer:coarse)]:hidden"
         >
           {resetRendered ? (
@@ -511,14 +492,14 @@ export function FilterBar({
               className={cn(
                 PILL,
                 "group min-w-20 cursor-pointer justify-center gap-1.5 border-dashed border-input bg-transparent px-2.5 text-muted-foreground outline-none hover:border-solid hover:bg-hover hover:text-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-halo",
+                "transition-[color,background-color,border-color,box-shadow,opacity,scale]",
                 showReset
-                  ? animateResetIn &&
-                      "animate-in fade-in-0 zoom-in-95 duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]"
-                  : "pointer-events-none animate-out fade-out-0 zoom-out-95 fill-mode-forwards duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]"
+                  ? animateResetIn && "starting:scale-95 starting:opacity-0"
+                  : "pointer-events-none scale-95 opacity-0"
               )}
             >
               <RotateCcwIcon
-                className="size-3.5 shrink-0 text-muted-foreground transition-[color,rotate] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:-rotate-45 group-hover:text-foreground"
+                className="size-3.5 shrink-0 text-muted-foreground transition-colors duration-150 ease-out group-hover:text-foreground"
                 aria-hidden
               />
               Reset
@@ -577,7 +558,7 @@ export function FilterBar({
             <DrawerBody className="grid content-start gap-3">
               <FilterSheetContext value={true}>{children}</FilterSheetContext>
             </DrawerBody>
-            <DrawerFooter className="flex-row [&_[data-slot=button]]:h-10">
+            <DrawerFooter className="flex-row">
               {(fieldsActive > 0 || drawerResettable) &&
               (onClearFields || onClear) ? (
                 <Button
@@ -607,12 +588,12 @@ export function FilterBar({
 }
 
 /**
- * A FilterBar and what it filters, when that is not a table (cards, a tree,
+ * A FilterBar and what it filters, when that is not a table (a chart, a tree,
  * tabs): the same 8px a table keeps under its `filters`, whatever the
  * filters leave below (a "no match" included).
  *
  * <Filtered by={<FilterBar ... />}>
- * {rows.length ? <CardGrid>...</CardGrid> : <NoMatches what="groups" />}
+ * <TreeList ... empty={<NoMatches what="policies" />} />
  * </Filtered>
  */
 export function Filtered({
@@ -649,7 +630,7 @@ export function Filtered({
  * and shows `label` while unset, so there is no label above and no
  * placeholder to write.
  *
- * - The pill is content-sized (`min-w-[104px]` on desktop, `w-full` in the
+ * - The pill is as wide as its word or value (on desktop, `w-full` in the
  * mobile filter sheet) and grows to fit its label or active value.
  * (`className` can cap it, e.g. `max-w-48`: a longer value then ends in
  * an ellipsis.)
@@ -701,6 +682,8 @@ export function FilterField({
     <div
       ref={fieldRef}
       data-slot="filter-field"
+      // Its order: see FilterBar's search.
+      suppressHydrationWarning
       data-active={active ? "true" : undefined}
       className={cn(
         PILL,
@@ -708,7 +691,6 @@ export function FilterField({
         active ? PILL_ON : PILL_OFF,
         PILL_DISABLED,
         PILL_FOCUS,
-        !inSheet && "min-w-[104px]",
         className,
         inSheet && "h-10 w-full max-w-none"
       )}
@@ -739,7 +721,7 @@ export function FilterField({
           className={cn(
             "col-start-2 row-start-1",
             animateClearIn &&
-              "animate-in fade-in-0 zoom-in-95 duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
+              "animate-in fade-in-0 zoom-in-95 duration-150 ease-out",
             inSheet
               ? "mr-[5px] size-7"
               : "mr-[3px] pointer-coarse:mr-[5px] pointer-coarse:size-7"
@@ -778,6 +760,8 @@ export function FilterToggle({
     <label
       id={labelId}
       data-slot="filter-toggle"
+      // Its order: see FilterBar's search.
+      suppressHydrationWarning
       data-active={checked ? "true" : undefined}
       className={cn(
         PILL,

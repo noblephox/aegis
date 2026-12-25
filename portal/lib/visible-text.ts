@@ -9,7 +9,7 @@
  * categories Cc, Cf, Cs, Co, Cn, Zl, Zp and Zs, except the ASCII space. Idempotent: its
  * output is printable.
  *
- * The kit runs backend error text through it where it shows it (ConfirmDialog, usePoll);
+ * The kit runs backend error text through it where it shows it (errorReason in lib/api.ts);
  * a panel whose backend text may come from a third party cleans what it shows too.
  */
 const UNSAFE = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Zs}]/gu

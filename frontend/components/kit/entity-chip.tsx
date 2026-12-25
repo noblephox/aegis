@@ -46,7 +46,7 @@ type ChipLook = {
   /** An off / archived target: dashed and grey. */
   muted?: boolean
   mono?: boolean
-  /** Extra muted text right after the name inside the pill (a count, "off"); never cut (the name is). */
+  /** Extra muted text right after the name inside the chip (a count, "off"); never cut (the name is). */
   trailing?: React.ReactNode
   /** Runs before navigating (mark a notification read). */
   onClick?: () => void
@@ -55,7 +55,7 @@ type ChipLook = {
 }
 
 /**
- * A link to another entity: a bordered pill (`h-6`, `rounded-md`, `text-xs`)
+ * A link to another entity: a bordered chip (`h-6`, `rounded-md`, `text-xs`)
  * with the entity's icon, its name, and a trailing arrow. Same look everywhere:
  * table cells, prose, cards, toasts, empty states. One line, always 24px: a
  * long name is cut, never wrapped, and the tooltip carries the whole of it.
@@ -139,8 +139,8 @@ export function EntityChip({
       onClick={onClick}
       data-slot="entity-chip"
       className={cn(
-        // Touch: the 24px pill keeps its look, with a 40px hit area.
-        "group/chip touch-hit relative inline-flex h-6 w-fit max-w-full min-w-0 items-center gap-1 rounded-md border border-action-line bg-chip bg-clip-padding px-1.5 align-middle text-xs leading-4 font-medium whitespace-nowrap text-foreground no-underline transition-colors outline-none hover:bg-control-hover focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-halo",
+        // Touch: the 24px chip keeps its look, with a 40px hit area.
+        "group/chip touch-hit relative inline-flex h-6 w-fit max-w-full min-w-0 items-center gap-1 rounded-md border border-action-line bg-chip bg-clip-border px-1.5 align-middle text-xs leading-4 font-medium whitespace-nowrap text-foreground no-underline transition-colors outline-none hover:bg-control-hover focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-halo",
         muted && "border-dashed text-muted-foreground hover:text-foreground",
         className
       )}

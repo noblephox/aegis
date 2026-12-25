@@ -5,8 +5,31 @@
  * works automatically in both light and dark mode.
  */
 
+/* Every speed and curve of the kit (docs/DESIGN_GUIDELINES.md, "Motion Budget";
+   tests/motion-tokens.test.ts allows no other). `duration-150` and `ease-out`
+   read these; lib/motion.ts holds the same numbers for scripts. */
+@theme static {
+  /* A popup, a tab's label, what leaves. */
+  --transition-duration-100: 100ms;
+  /* Hover, fields, dialogs, bars, a loading page. */
+  --transition-duration-150: 150ms;
+  /* What folds, the sidebar, toasts, a page replacing its loading page. */
+  --transition-duration-200: 200ms;
+  /* Drawers and sheets, with their shade. */
+  --transition-duration-250: 250ms;
+  /* A bar moving to a new value. */
+  --transition-duration-300: 300ms;
+  /* A chart drawing itself. */
+  --transition-duration-400: 400ms;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  /* Only the endless progress bar. */
+  --ease-loop: cubic-bezier(0.37, 0, 0.63, 1);
+}
+
 @theme inline {
   --shadow-popup: var(--popup-shadow);
+  --shadow-tooltip: var(--tooltip-shadow);
   --shadow-toast: var(--toast-shadow);
   --shadow-toast-behind: var(--toast-shadow-behind);
   --shadow-surface: var(--surface-shadow);
@@ -61,6 +84,7 @@
   --color-chart-danger: var(--chart-danger);
   --color-chart-info: var(--chart-info);
   --color-chart-cursor: var(--chart-cursor);
+  --color-chart-mark: var(--chart-mark);
   --color-surface-line: var(--surface-line);
   /* The ring around cards and framed surfaces: a hairline in Light, none in
      Dark (cards stand out by fill, one scale step above the canvas). */
@@ -83,11 +107,13 @@
      artifacts on translucent rows with positioned children (buttons, sr-only links). */
   --color-table-hover: var(--table-hover);
   /* Neutral pill fill (docs/DESIGN_GUIDELINES.md §6, "What Sits in a Cell"):
-     --card (white) in Light (including status boxes & hovered rows); in Dark &
-     Night rests steadily on --table-hover (no hover-row color shift), uses
-     --{status}-box-hover-a in Dark status boxes, and recesses onto
-     --seg-track-bg inside Dark/Night active tabs. */
+     see-through in Dark, so it lifts off a lit row as off a resting one;
+     white in Light. A badge of a status has the same with its own ink. */
   --color-pill: var(--pill-bg);
+  --color-pill-line: var(--pill-line);
+  --color-warn-pill: var(--warn-pill);
+  --color-info-pill: var(--info-pill);
+  --color-danger-pill: var(--danger-pill);
   /* Stepped neutral chip fill (e.g. ComboboxChip, Button variant="label");
      recesses onto --seg-track-bg inside Dark/Night active tabs. */
   --color-label: var(--label);
@@ -107,11 +133,7 @@
      dot; what floats; a key hint. */
   --color-box-line: var(--box-line);
   --color-box-line-hover: var(--box-line-hover);
-  --color-swatch-line: color-mix(
-    in oklab,
-    var(--foreground) var(--swatch-edge),
-    transparent
-  );
+  --color-swatch-line: color-mix(in oklab, var(--foreground) var(--swatch-edge), transparent);
   --color-popup-line: var(--popup-line);
   --color-kbd-line: var(--border);
   --color-kbd-line-inverse: var(--kbd-line-inverse);
@@ -171,15 +193,8 @@
 :root,
 .light,
 .dark,
-:is(:root:not(.dark), .light)
-  :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(
-    .dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])
-  ),
-.dark
-  .light
-  :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(
-    .dark .light .dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])
-  ) {
+:is(:root:not(.dark), .light) :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(.dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])),
+.dark .light :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(.dark .light .dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])) {
   --scrollbar: color-mix(in oklab, var(--foreground) 20%, transparent);
   --scrollbar-hover: color-mix(in oklab, var(--foreground) 35%, transparent);
   --handle: color-mix(in oklab, var(--foreground) 20%, transparent);
@@ -188,11 +203,7 @@
 }
 :root:not(.dark),
 .light {
-  --label-fg: color-mix(
-    in oklab,
-    var(--foreground) 76%,
-    var(--muted-foreground)
-  );
+  --label-fg: color-mix(in oklab, var(--foreground) 76%, var(--muted-foreground));
   --disabled-opacity: 0.6;
   --kbd-shadow: 0 1px 0 var(--border);
   --kbd-line-inverse: color-mix(in oklab, var(--card) 25%, transparent);
@@ -206,20 +217,9 @@
   --floating-bar: color-mix(in oklab, var(--popover) 95%, transparent);
 }
 .dark,
-:is(:root:not(.dark), .light)
-  :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(
-    .dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])
-  ),
-.dark
-  .light
-  :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(
-    .dark .light .dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])
-  ) {
-  --label-fg: color-mix(
-    in oklab,
-    var(--foreground) 90%,
-    var(--muted-foreground)
-  );
+:is(:root:not(.dark), .light) :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(.dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])),
+.dark .light :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(.dark .light .dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])) {
+  --label-fg: color-mix(in oklab, var(--foreground) 90%, var(--muted-foreground));
   --disabled-opacity: 0.45;
   --kbd-shadow: 0 1px 0 oklch(0 0 0 / 0.35);
   --kbd-line-inverse: color-mix(in oklab, var(--foreground) 18%, transparent);
@@ -266,10 +266,12 @@
   --popup-shadow:
     0 1px 4px 0 oklch(from var(--shadow-ink) l c h / 0.1),
     0 6px 20px -2px oklch(from var(--shadow-ink) l c h / 0.12);
+  --tooltip-shadow: 0 2px 6px -1px oklch(from var(--shadow-ink) l c h / 0.1);
   --toast-shadow:
     0 1px 4px 0 oklch(from var(--shadow-ink) l c h / 0.1),
     0 8px 24px -2px oklch(from var(--shadow-ink) l c h / 0.14);
-  --toast-shadow-behind: 0 1px 4px 0 oklch(from var(--shadow-ink) l c h / 0.08);
+  --toast-shadow-behind:
+    0 1px 4px 0 oklch(from var(--shadow-ink) l c h / 0.08);
   --sidebar-float-edge: oklch(from var(--shadow-ink) l c h / 0.28);
   --swatch-edge: 12%;
   --night-swatch-edge: 12%;
@@ -294,15 +296,8 @@
 }
 
 .dark,
-:is(:root:not(.dark), .light)
-  :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(
-    .dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])
-  ),
-.dark
-  .light
-  :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(
-    .dark .light .dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])
-  ) {
+:is(:root:not(.dark), .light) :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(.dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])),
+.dark .light :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(.dark .light .dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])) {
   --shell-bar: var(--background);
   --card-edge: transparent;
   --table-head: transparent;
@@ -333,25 +328,29 @@
   --backdrop: oklch(0 0 0 / 0.58);
   --nested-modal-brightness: 0.82;
   --popup-shadow:
-    0 2px 8px 0 oklch(0 0 0 / 0.4), 0 12px 28px -2px oklch(0 0 0 / 0.48);
+    0 2px 8px 0 oklch(0 0 0 / 0.4),
+    0 12px 28px -2px oklch(0 0 0 / 0.48);
+  --tooltip-shadow: 0 2px 8px -1px oklch(0 0 0 / 0.24);
   --toast-shadow:
-    0 2px 8px 0 oklch(0 0 0 / 0.42), 0 12px 28px -2px oklch(0 0 0 / 0.52);
-  --toast-shadow-behind: 0 2px 8px 0 oklch(0 0 0 / 0.35);
+    0 2px 8px 0 oklch(0 0 0 / 0.42),
+    0 12px 28px -2px oklch(0 0 0 / 0.52);
+  --toast-shadow-behind:
+    0 2px 8px 0 oklch(0 0 0 / 0.35);
   --sidebar-float-edge: var(--popup-line);
 }
-:is(:root:not(.dark), .light)
-  [data-sidebar-surface]
-  :is(
-    [data-slot="popover-content"],
-    [data-slot="select-content"],
-    [data-slot="combobox-content"],
-    [data-slot="dropdown-menu-content"],
-    [data-slot="context-menu-content"],
-    [data-slot="tooltip-content"],
-    .cm-tooltip
-  ) {
+:is(:root:not(.dark), .light) [data-sidebar-surface] :is(
+  [data-slot="popover-content"],
+  [data-slot="select-content"],
+  [data-slot="combobox-content"],
+  [data-slot="dropdown-menu-content"],
+  [data-slot="context-menu-content"],
+  [data-slot="tooltip-content"],
+  .cm-tooltip
+) {
   --popup-shadow:
-    0 2px 8px 0 oklch(0 0 0 / 0.4), 0 12px 28px -2px oklch(0 0 0 / 0.48);
+    0 2px 8px 0 oklch(0 0 0 / 0.4),
+    0 12px 28px -2px oklch(0 0 0 / 0.48);
+  --tooltip-shadow: 0 2px 8px -1px oklch(0 0 0 / 0.24);
 }
 
 .dark[data-contrast="crisp"] {
@@ -366,60 +365,37 @@
   --backdrop: oklch(0 0 0 / 0.52);
   --swatch-edge: 10%;
 }
-:is(:root:not(.dark), .light)
-  :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(
-    .dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])
-  ),
-.dark
-  .light
-  :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(
-    .dark .light .dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])
-  ) {
+:is(:root:not(.dark), .light) :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(.dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])),
+.dark .light :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(.dark .light .dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])) {
   --swatch-edge: var(--night-swatch-edge, 12%);
 }
 
 /* Nested grounded panels in Dark mode and Light's night sidebar restore a quiet
    hairline so inner cards or alerts never vanish against their parent surface. */
 :is(
-    .dark
-      :is(
-        .surface,
-        .bg-card,
-        .bg-popover,
-        [data-slot="card"],
-        .surface-divided,
-        [data-slot="dialog-content"],
-        [data-slot="alert-dialog-content"],
-        [data-slot="popover-content"],
-        [data-slot="sheet-content"],
-        [data-slot="drawer-content"],
-        [data-slot="drawer-popup"],
-        .bg-muted,
-        .bg-subtle,
-        .bg-secondary,
-        .bg-control-readonly,
-        .bg-overlay-band,
-        .bg-sidebar
-      ),
-    :is(:root:not(.dark), .light)
-      :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(
-        .dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])
-      ),
-    .dark
-      .light
-      :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(
-        .dark
-          .light
-          .dark
-          :is([data-slot="sidebar-inner"], [data-sidebar-surface])
-      )
-  )
-  :is(
+  .dark :is(
     .surface,
+    .bg-card,
+    .bg-popover,
     [data-slot="card"],
     .surface-divided,
-    [data-slot="alert"][data-variant="default"]
-  ) {
+    [data-slot="dialog-content"],
+    [data-slot="alert-dialog-content"],
+    [data-slot="popover-content"],
+    [data-slot="sheet-content"],
+    [data-slot="drawer-content"],
+    [data-slot="drawer-popup"],
+    .bg-muted,
+    .bg-subtle,
+    .bg-secondary,
+    .bg-control-readonly,
+    .bg-overlay-band,
+    .bg-sidebar
+  ),
+  :is(:root:not(.dark), .light) :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(.dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])),
+  .dark .light :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(.dark .light .dark :is([data-slot="sidebar-inner"], [data-sidebar-surface]))
+)
+  :is(.surface, .surface-alone, [data-slot="card"], .surface-divided, [data-slot="alert"][data-variant="default"]) {
   --card-edge: var(--border);
 }
 
@@ -433,15 +409,8 @@
    is drawn a notch heavier. The steps stay (400/500/600/700 become 450/540/630/720), so the
    hierarchy is unchanged. */
 .dark,
-:is(:root:not(.dark), .light)
-  :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(
-    .dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])
-  ),
-.dark
-  .light
-  :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(
-    .dark .light .dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])
-  ) {
+:is(:root:not(.dark), .light) :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(.dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])),
+.dark .light :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(.dark .light .dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])) {
   --font-weight-normal: 450;
   --font-weight-medium: 540;
   --font-weight-semibold: 630;
@@ -481,51 +450,46 @@
    and Light's night sidebar. Unbordered `ring-halo` controls (without
    `border-ring`) have no focused border to carry focus, so their `:focus-visible`
    ring uses a solid 2px `--ring`, excluding accent-filled controls that draw
-   offset outline-foreground. */
+   offset outline-foreground and a filter pill's trigger, whose frame carries the
+   ring (its × wears its own). */
 [class*="ring-halo"][class*="border-ring"]:not(
-    [aria-invalid="true"],
-    [data-invalid],
-    :has([aria-invalid="true"]),
-    [aria-invalid="true"] *,
-    [data-variant="destructive"]:not(:disabled, [aria-disabled="true"]),
-    [data-variant="outline-danger"]:not(:disabled, [aria-disabled="true"]),
-    [data-variant="ghost-danger"]:not(:disabled, [aria-disabled="true"]),
-    .shadow-popup:not(:focus-visible),
-    .shadow-toast:not(:focus-visible)
-  ) {
+  [aria-invalid="true"],
+  [data-invalid],
+  :has([aria-invalid="true"]),
+  [aria-invalid="true"] *,
+  [data-variant="destructive"]:not(:disabled, [aria-disabled="true"]),
+  [data-variant="outline-danger"]:not(:disabled, [aria-disabled="true"]),
+  [data-variant="ghost-danger"]:not(:disabled, [aria-disabled="true"]),
+  .shadow-popup:not(:focus-visible),
+  .shadow-toast:not(:focus-visible)
+) {
   --tw-ring-color: var(--halo-field);
 }
 [class*="ring-halo"]:not(
-    [class*="border-ring"],
-    [data-variant="default"],
-    [data-filter-bare],
-    [data-slot="filter-field"] > *,
-    [aria-invalid="true"],
-    [data-invalid],
-    :has([aria-invalid="true"]),
-    [aria-invalid="true"]
-      :not(
-        [data-slot="combobox-chip-remove"],
-        [data-slot="combobox-clear"],
-        [data-slot="input-group-button"]
-      ),
-    .shadow-popup:not(:focus-visible),
-    .shadow-toast:not(:focus-visible),
-    [data-slot="slider-thumb"],
-    [data-slot="switch"][data-checked],
-    [data-slot="checkbox"][data-checked],
-    [data-slot="checkbox"][data-indeterminate],
-    [data-slot="radio-group-item"][data-checked],
-    [data-slot="field-label"] [data-slot="switch"]
-  ):focus-visible {
+  [class*="border-ring"],
+  [data-variant="default"],
+  [data-filter-bare],
+  [data-slot="filter-field"] > :not([data-slot="filter-clear"]),
+  [aria-invalid="true"],
+  [data-invalid],
+  :has([aria-invalid="true"]),
+  [aria-invalid="true"] :not([data-slot="combobox-chip-remove"], [data-slot="combobox-clear"], [data-slot="input-group-button"]),
+  .shadow-popup:not(:focus-visible),
+  .shadow-toast:not(:focus-visible),
+  [data-slot="slider-thumb"],
+  [data-slot="switch"][data-checked],
+  [data-slot="checkbox"][data-checked],
+  [data-slot="checkbox"][data-indeterminate],
+  [data-slot="radio-group-item"][data-checked],
+  [data-slot="field-label"] [data-slot="switch"],
+  [data-slot="input-group-control"]
+):focus-visible {
   --tw-ring-color: var(--ring);
-  --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0
+  --tw-ring-shadow: var(--tw-ring-inset, ) 0 0 0
     calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color);
 }
 /* Suppress any outer ring on ComboboxChips while a chip remove button holds focus. */
-[data-slot="combobox-chips"]:has(
-  [data-slot="combobox-chip-remove"]:focus-visible
-) {
+[data-slot="combobox-chips"]:has([data-slot="combobox-chip-remove"]:focus-visible) {
   --tw-ring-shadow: 0 0 #0000;
 }
 
@@ -534,65 +498,78 @@
    shift their offset outline to --danger), and composite inputs when a child
    action button (input-group-button, clear, chip-remove, copy) is focused. */
 [class*="ring-halo"]:not(
-    [data-filter-bare],
-    [data-slot="filter-field"] > *,
-    [data-slot="switch"][data-checked],
-    [data-slot="checkbox"][data-checked],
-    [data-slot="checkbox"][data-indeterminate],
-    [data-slot="radio-group-item"][data-checked],
-    [data-slot="field-label"] [data-slot="switch"],
-    [data-slot="field-label"] [data-slot="checkbox"],
-    [data-slot="field-label"] [data-slot="radio-group-item"],
-    [data-slot="input-group"]:has(
-      :is(
-        [data-slot="input-group-button"],
-        [data-slot="combobox-clear"],
-        [data-slot="button"]
-      ):focus-visible
-    ),
-    [data-slot="combobox-chips"]:has(
-      [data-slot="combobox-chip-remove"]:focus-visible
-    ),
-    [data-slot="number-field-group"]:has(
-      :is(
-        [data-slot="number-field-decrement"],
-        [data-slot="number-field-increment"]
-      ):focus-visible
-    ),
-    [data-slot="code-editor"]:has(.cm-search :focus-within)
-  ):is([aria-invalid="true"], [data-invalid], :has([aria-invalid="true"])):is(
-    :focus-visible,
-    :has(:focus-visible)
-  ) {
+  [data-filter-bare],
+  [data-slot="filter-field"] > *,
+  [data-slot="switch"][data-checked],
+  [data-slot="checkbox"][data-checked],
+  [data-slot="checkbox"][data-indeterminate],
+  [data-slot="radio-group-item"][data-checked],
+  [data-slot="field-label"] [data-slot="switch"],
+  [data-slot="field-label"] [data-slot="checkbox"],
+  [data-slot="field-label"] [data-slot="radio-group-item"],
+  [data-slot="input-group-control"],
+  [data-slot="input-group"]:has(:is([data-slot="input-group-button"], [data-slot="combobox-clear"], [data-slot="button"]):focus-visible),
+  [data-slot="combobox-chips"]:has([data-slot="combobox-chip-remove"]:focus-visible),
+  [data-slot="number-field-group"]:has(:is([data-slot="number-field-decrement"], [data-slot="number-field-increment"]):focus-visible),
+  [data-slot="code-editor"]:has(.cm-search :focus-within)
+):is([aria-invalid="true"], [data-invalid], :has([aria-invalid="true"])):is(:focus-visible, :has(:focus-visible)) {
   border-color: var(--danger);
   --tw-ring-color: var(--danger);
-  --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 2px var(--danger);
+  --tw-ring-shadow: var(--tw-ring-inset, ) 0 0 0 2px var(--danger);
 }
 :is(
-    [data-slot="switch"][data-checked],
-    [data-slot="checkbox"]:is([data-checked], [data-indeterminate]),
-    [data-slot="radio-group-item"][data-checked]
-  )[aria-invalid="true"]:focus-visible {
+  [data-slot="switch"][data-checked],
+  [data-slot="checkbox"]:is([data-checked], [data-indeterminate]),
+  [data-slot="radio-group-item"][data-checked]
+)[aria-invalid="true"]:focus-visible {
   outline-color: var(--danger);
 }
 
 /* Windows high contrast drops fills and shadows, so lines say it: focus, the
-   tracks, the current page. */
+   tracks, what is current, chosen or pressed. The part that fills a track, a
+   switch's knob and a radio's dot take the system's text colour. Where the
+   colour is the message (a day, a heat cell, a legend, a swatch) the mark keeps
+   it, with a line round it for a ground that is close to it. */
 @media (forced-colors: active) {
   :focus-visible {
     outline: 2px solid Highlight !important;
     outline-offset: 2px;
   }
-  :is(
-    [data-slot="switch"],
-    [data-slot="slider-track"],
-    [data-slot="progress-track"]
-  ) {
+  :is([data-slot="switch"], .bg-track) {
     outline: 1px solid ButtonText;
   }
-  [data-slot="sidebar-menu-button"][data-active] {
+  :where([class*="bg-chart-"], [class*="bg-heat-"], [style*="background"]) {
+    forced-color-adjust: none;
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+  :is(
+    [data-slot="switch-thumb"],
+    [data-slot="slider-range"],
+    [data-slot="radio-group-indicator"] > *,
+    .bg-chart-value
+  ) {
+    background-color: ButtonText;
+  }
+  :is(
+    [data-slot="sidebar-menu-button"][data-active],
+    [data-slot="sidebar-menu-sub-button"][data-active],
+    [data-slot="tabs-trigger"][data-active],
+    button[role="radio"][aria-checked="true"],
+    button[aria-pressed="true"],
+    [data-selected="true"] > button[data-day]
+  ):not(:focus-visible) {
     outline: 2px solid Highlight;
     outline-offset: -2px;
+  }
+  /* Today is not a choice: the same line, broken. */
+  :not([data-selected="true"]) > button[data-today]:not(:focus-visible) {
+    outline: 2px dashed Highlight;
+    outline-offset: -2px;
+  }
+  /* Their `outline-hidden` is a line here, round an empty area and every label. */
+  :is([data-slot="toast-viewport"], [data-slot^="sidebar-"]) {
+    outline: none;
   }
 }
 
@@ -610,15 +587,8 @@
 }
 .dark,
 .dark[data-theme],
-:is(:root:not(.dark), .light)
-  :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(
-    .dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])
-  ),
-.dark
-  .light
-  :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(
-    .dark .light .dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])
-  ) {
+:is(:root:not(.dark), .light) :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(.dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])),
+.dark .light :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(.dark .light .dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])) {
   --halo: color-mix(in oklab, var(--ring) 50%, transparent);
   --halo-field: var(--halo);
 }
@@ -628,26 +598,26 @@
 .light,
 .dark,
 [data-theme],
-:is(:root:not(.dark), .light)
-  :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(
-    .dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])
-  ),
-.dark
-  .light
-  :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(
-    .dark .light .dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])
-  ) {
-  --code-selection: color-mix(
-    in srgb,
-    var(--on-card-wash) calc(var(--on-card-selected-a) * 1.15),
-    transparent
-  );
+:is(:root:not(.dark), .light) :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(.dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])),
+.dark .light :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(.dark .light .dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])) {
+  --code-selection: color-mix(in srgb, var(--on-card-wash) calc(var(--on-card-selected-a) * 1.15), transparent);
 }
+
 
 @layer base {
   html,
   body {
     overscroll-behavior: none;
+  }
+  /* A word longer than its line (a class name, a digest, an address) breaks
+     instead of running out of its card. Text that fits is not touched. */
+  body {
+    overflow-wrap: break-word;
+  }
+  /* The browser sets 700; the heaviest weight of the kit is 600. */
+  strong,
+  b {
+    font-weight: var(--font-weight-semibold);
   }
   html {
     -webkit-tap-highlight-color: transparent;
@@ -683,6 +653,26 @@
     appearance: none;
   }
 }
+/* Typed text level with the selects, dates and pills beside it: Chrome lays
+   14px Inter in an input 1px lower than in a button. An unseen 0.05px of room
+   under it tips it up a pixel, on screens above 1x only (at exactly 1x it
+   would lift Safari and Firefox too). Mono and 16px text and the palette's
+   44px line are level as they are. In the utilities layer, so the padding an
+   InputGroup gives its input still wins. */
+@layer utilities {
+  @media (min-resolution: 1.01dppx) and (pointer: fine) and (width >= 40rem) {
+    input:is(
+      [data-slot="input"],
+      [data-slot="input-group-control"],
+      [data-slot="sidebar-input"]
+    ):not(.font-mono) {
+      padding-bottom: calc(--spacing(1) + 0.05px);
+    }
+    input[data-slot="number-field-input"] {
+      padding-bottom: 0.05px;
+    }
+  }
+}
 /* Browser autofill wears the field's own fill, opaque. Unlayered: a field's
    shadow utilities would win over it. */
 input:-webkit-autofill,
@@ -711,15 +701,26 @@ textarea:-webkit-autofill:focus {
 }
 
 @utility animate-skeleton-in {
-  animation: skeleton-reveal 150ms cubic-bezier(0.22, 1, 0.36, 1)
-    var(--skeleton-delay, 150ms) both;
+  animation: skeleton-reveal var(--transition-duration-150) var(--ease-out)
+    var(--skeleton-delay, var(--transition-duration-150)) both;
+}
+
+/* A page opened by its address: React may hold the streamed page back for up to
+   300ms, so a skeleton shown sooner would flash and be cut. The form's empty
+   foot band waits with it. */
+[data-slot="page-skeleton"][data-served],
+[data-slot="sidebar-inset"]:has(
+    [data-slot="page-body"] > [data-slot="page-skeleton"][data-served]
+  )
+  > [data-slot="shell-foot"] {
+  --skeleton-delay: var(--transition-duration-400);
 }
 
 /* Crisp short fade-in after a fast (< 150ms) dynamic route load whose
    loading.tsx never painted a skeleton frame. Never plays on initial SSR or
    instant cached navigations. */
 @utility animate-page-enter {
-  animation: skeleton-reveal 120ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: skeleton-reveal var(--transition-duration-100) var(--ease-out) both;
 }
 
 /* Route-loading ghost hold + cross-fade coordinated by PageFrame: when
@@ -733,17 +734,17 @@ textarea:-webkit-autofill:focus {
 }
 [data-route-phase="exiting"] > [data-slot="page-body"] {
   opacity: 1;
-  transition: opacity 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity var(--transition-duration-200) var(--ease-out);
 }
 [data-route-phase="exiting"] > [data-slot="page-ghost"] {
   opacity: 0;
-  transition: opacity 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity var(--transition-duration-200) var(--ease-out);
 }
 
 /* Delay child skeleton pulses until the route reveal fade finishes so bars
    never pulse mid-fade-in. */
-.animate-skeleton-in [data-slot="skeleton"] {
-  animation-delay: calc(var(--skeleton-delay, 150ms) + 150ms);
+.animate-skeleton-in .animate-pulse {
+  animation-delay: calc(var(--skeleton-delay, var(--transition-duration-150)) + var(--transition-duration-150));
 }
 
 @keyframes sparkline-draw {
@@ -758,7 +759,7 @@ textarea:-webkit-autofill:focus {
 @utility animate-sparkline-draw {
   stroke-dasharray: 1;
   stroke-dashoffset: 0;
-  animation: sparkline-draw 400ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: sparkline-draw var(--transition-duration-400) var(--ease-out) both;
 }
 
 @keyframes progress-indeterminate {
@@ -776,7 +777,7 @@ textarea:-webkit-autofill:focus {
 [data-slot="progress-indicator"][data-indeterminate] {
   width: 33.333333%;
   will-change: transform;
-  animation: progress-indeterminate 1.4s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+  animation: progress-indeterminate 1.4s var(--ease-loop) infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -789,8 +790,10 @@ textarea:-webkit-autofill:focus {
   *:not(:-webkit-autofill),
   ::before,
   ::after {
-    transition-duration: 0.01ms !important;
-    transition-delay: 0s !important;
+    /* None, not a very short one: a duration without a property means "all", so
+       every element started transitions at every restyle (tests/surface-cost.test.ts).
+       Recharts also measures text the moment it sets the font size. */
+    transition: none !important;
     scroll-behavior: auto !important;
   }
   [data-slot="progress-indicator"][data-indeterminate] {
@@ -806,6 +809,14 @@ textarea:-webkit-autofill:focus {
 /* Framed surfaces (cards, tables, stat strips, lists). */
 @utility surface {
   @apply rounded-xl bg-card text-card-foreground shadow-surface ring-1 ring-card-edge;
+}
+
+/* A surface only where there is none yet: an empty list brings its own card,
+   in a card or a table it stands on theirs. */
+@utility surface-alone {
+  &:not(:where(td, .surface, [data-slot="card"]) *) {
+    @apply surface;
+  }
 }
 
 /* A surface split into cells by 1px hairlines (stat strips, definition lists). */
@@ -846,13 +857,13 @@ textarea:-webkit-autofill:focus {
    instead, like the fields. Unlayered: it outranks the rows' own `h-8`. */
 @media (pointer: coarse) {
   :is(
-    [role="option"],
-    [role="menuitem"],
-    [role="menuitemcheckbox"],
-    [role="menuitemradio"],
-    [data-slot="dropdown-menu-checkbox-item"],
-    [data-slot="dropdown-menu-content"] [role="checkbox"]
-  ) {
+      [role="option"],
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [data-slot="dropdown-menu-checkbox-item"],
+      [data-slot="dropdown-menu-content"] [role="checkbox"]
+    ) {
     min-height: 2.5rem;
   }
   /* Coarse overlay footers & bottom bars: icon-only buttons stay square 40x40
@@ -936,93 +947,26 @@ textarea:-webkit-autofill:focus {
   }
 }
 
-/* Cross-browser overflow-driven scroll edge fade for Base UI ScrollArea viewports.
-   Never clips short non-scrolling lists in Safari/Firefox because --scroll-area-overflow-y-*
-   stays 0px when content fits. */
-@utility scroll-area-fade-y {
-  mask-image: linear-gradient(
-    to bottom,
-    transparent,
-    black
-      min(
-        var(--scroll-fade-size, 0.75rem),
-        var(--scroll-area-overflow-y-start, 0px)
-      ),
-    black
-      calc(
-        100% -
-          min(
-            var(--scroll-fade-size, 0.75rem),
-            var(--scroll-area-overflow-y-end, 0px)
-          )
-      ),
-    transparent
-  );
+/* A line under what stays, once the content below it has moved up behind it.
+   Nothing fades at a scroller's edge: it is cut there. */
+@property --edge-t {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: transparent;
 }
-
-/* Combined vertical + horizontal scroll-driven edge fade (e.g. CodeBlockContent
-   when wrap={false}) using shadcn's scroll-fade custom properties and keyframes. */
-@utility scroll-fade-xy {
-  --_scroll-fade-size-t: var(
-    --scroll-fade-t-size,
-    var(--scroll-fade-size, min(12%, calc(var(--spacing) * 10)))
-  );
-  --_scroll-fade-size-b: var(
-    --scroll-fade-b-size,
-    var(--scroll-fade-size, min(12%, calc(var(--spacing) * 10)))
-  );
-  --_scroll-fade-size-s: var(
-    --scroll-fade-s-size,
-    var(--scroll-fade-size, min(12%, calc(var(--spacing) * 10)))
-  );
-  --_scroll-fade-size-e: var(
-    --scroll-fade-e-size,
-    var(--scroll-fade-size, min(12%, calc(var(--spacing) * 10)))
-  );
-  --scroll-fade-block: linear-gradient(
-    to bottom,
-    transparent 0,
-    #000 var(--scroll-fade-t, 0px),
-    #000 calc(100% - var(--scroll-fade-b, 0px)),
-    transparent 100%
-  );
-  --scroll-fade-inline: linear-gradient(
-    to right,
-    transparent 0,
-    #000 var(--scroll-fade-s, 0px),
-    #000 calc(100% - var(--scroll-fade-e, 0px)),
-    transparent 100%
-  );
-  &:where([dir="rtl"], [dir="rtl"] *) {
-    --scroll-fade-inline: linear-gradient(
-      to left,
-      transparent 0,
-      #000 var(--scroll-fade-s, 0px),
-      #000 calc(100% - var(--scroll-fade-e, 0px)),
-      transparent 100%
-    );
+@keyframes scroll-edge-t {
+  to {
+    --edge-t: var(--border);
   }
-  -webkit-mask-image: var(--scroll-fade-block), var(--scroll-fade-inline);
-  mask-image: var(--scroll-fade-block), var(--scroll-fade-inline);
-  -webkit-mask-composite: source-in;
-  mask-composite: intersect;
-  -webkit-mask-repeat: no-repeat;
-  mask-repeat: no-repeat;
-
+}
+@utility scroll-edge-t {
   @supports (animation-timeline: scroll()) {
-    animation:
-      scroll-fade-reveal-t 1ms ease-in-out,
-      scroll-fade-reveal-b 1ms ease-in-out,
-      scroll-fade-reveal-s 1ms ease-in-out,
-      scroll-fade-reveal-e 1ms ease-in-out;
-    animation-timeline:
-      scroll(self y), scroll(self y), scroll(self inline), scroll(self inline);
-    animation-range:
-      0 var(--scroll-fade-reveal, calc(var(--spacing) * 24)),
-      calc(100% - var(--scroll-fade-reveal, calc(var(--spacing) * 24))) 100%,
-      0 var(--scroll-fade-reveal, calc(var(--spacing) * 24)),
-      calc(100% - var(--scroll-fade-reveal, calc(var(--spacing) * 24))) 100%;
-    animation-fill-mode: both;
+    &:not(:focus-visible) {
+      box-shadow: inset 0 1px 0 var(--edge-t);
+    }
+    animation: scroll-edge-t 1ms linear both;
+    animation-timeline: scroll(self y);
+    animation-range: 0 1px;
   }
 }
 
@@ -1070,35 +1014,37 @@ textarea:-webkit-autofill:focus {
       scrollbar-width: thin;
       scrollbar-color: var(--scrollbar) transparent;
     }
-    :is(
-      [data-slot="main-scroll"],
-      [data-slot="fade-scroll"],
-      [data-slot="table-container"],
-      [data-slot="scroll-area-viewport"],
-      [data-slot="main-aside"] > aside,
-      [data-slot="main-aside"] > aside [data-slot="card-content"],
-      [data-slot="select-content"],
-      [data-slot="select-content"] [role="listbox"],
-      [data-slot="code-block-content"],
-      .code-block,
-      .cm-scroller,
-      [data-slot="dialog-content"],
-      [data-slot="dialog-scroll"],
-      [data-slot="dialog-body"],
-      [data-slot="alert-dialog-content"],
-      [data-slot="alert-dialog-scroll"],
-      [data-slot="alert-dialog-body"],
-      [data-slot="sheet-body"],
-      [data-slot="drawer-body"],
-      [data-slot="dropdown-menu-content"],
-      [data-slot="dropdown-menu-sub-content"],
-      [data-slot="context-menu-content"],
-      [data-slot="context-menu-sub-content"],
-      [data-slot="popover-content"],
-      [data-slot="textarea"],
-      [data-slot="error-block-content"]
-    ):hover {
-      scrollbar-color: var(--scrollbar-hover) transparent;
+    @media (hover: hover) {
+      :is(
+        [data-slot="main-scroll"],
+        [data-slot="fade-scroll"],
+        [data-slot="table-container"],
+        [data-slot="scroll-area-viewport"],
+        [data-slot="main-aside"] > aside,
+        [data-slot="main-aside"] > aside [data-slot="card-content"],
+        [data-slot="select-content"],
+        [data-slot="select-content"] [role="listbox"],
+        [data-slot="code-block-content"],
+        .code-block,
+        .cm-scroller,
+        [data-slot="dialog-content"],
+        [data-slot="dialog-scroll"],
+        [data-slot="dialog-body"],
+        [data-slot="alert-dialog-content"],
+        [data-slot="alert-dialog-scroll"],
+        [data-slot="alert-dialog-body"],
+        [data-slot="sheet-body"],
+        [data-slot="drawer-body"],
+        [data-slot="dropdown-menu-content"],
+        [data-slot="dropdown-menu-sub-content"],
+        [data-slot="context-menu-content"],
+        [data-slot="context-menu-sub-content"],
+        [data-slot="popover-content"],
+        [data-slot="textarea"],
+        [data-slot="error-block-content"]
+      ):hover {
+        scrollbar-color: var(--scrollbar-hover) transparent;
+      }
     }
   }
   [data-slot="code-block-content"] ::selection,
@@ -1134,6 +1080,11 @@ textarea:-webkit-autofill:focus {
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
   scroll-padding-top: 1rem;
+}
+/* Next scrolls the first part of a page into view when a link opens the same
+   page with another address: that is the very top, page margin included. */
+[data-slot="page-body"] > :first-child {
+  scroll-margin-top: calc(var(--page-px) - 1rem);
 }
 
 @supports selector(::-webkit-scrollbar) {
@@ -1180,126 +1131,142 @@ textarea:-webkit-autofill:focus {
 }
 [data-slot="sidebar-inner"],
 [data-sidebar-surface] {
+  --menu-bar: color-mix(in oklab, var(--sidebar-foreground) 50%, transparent);
   color: var(--foreground);
+}
+
+/* The side menu's bar: one mark per item, at the menu's edge, through all its
+   states. Pointed at it is short and grey; on the open page it has grown to
+   60% of the item and is the accent, and the icon takes the accent with it.
+   The fill is the same for both. `--menu-edge` is how far the item stands from
+   the edge. `--menu-open` runs on the item, so the icon follows the item's ink
+   without a transition of its own, which would lag behind it. In a layer: an
+   icon's own `text-*` wins. */
+@property --menu-open {
+  syntax: "<percentage>";
+  inherits: true;
+  initial-value: 0%;
+}
+@layer components {
+  :is(
+    [data-slot="sidebar-menu-button"],
+    [data-slot="sidebar-menu-sub-button"]
+  ) {
+    &::before {
+      content: "";
+      position: absolute;
+      inset-block: 0;
+      inset-inline-start: calc(-1 * var(--menu-edge, 0.5rem));
+      width: 0.25rem;
+      height: 60%;
+      margin-block: auto;
+      border-start-end-radius: 0.25rem;
+      border-end-end-radius: 0.25rem;
+      scale: 1 0.55;
+      pointer-events: none;
+      transition-property: scale, background-color;
+      transition-duration: var(--transition-duration-150);
+      transition-timing-function: var(--ease-out);
+    }
+    /* Under forced colours an icon with a colour of its own would keep it. */
+    @media not (forced-colors: active) {
+      & > svg {
+        color: color-mix(
+          in oklab,
+          var(--primary) var(--menu-open),
+          currentColor
+        );
+      }
+    }
+    &:not([data-disclosure-toggle]):is(
+        [aria-expanded="true"],
+        [data-open]
+      )::before {
+      background-color: var(--menu-bar);
+    }
+    @media (hover: hover) {
+      &:not(:disabled, [aria-disabled="true"]):hover::before {
+        background-color: var(--menu-bar);
+      }
+    }
+    /* An inset menu ends short of the window: the bar stands free there. */
+    [data-variant="inset"] &::before {
+      border-radius: 0.125rem;
+    }
+    &[data-active] {
+      --menu-open: 100%;
+    }
+    &[data-active][data-active]::before {
+      scale: 1;
+      background-color: var(--primary);
+    }
+  }
 }
 
 @utility row-host {
   position: relative;
   cursor: pointer;
   transition-property: background-color;
-  transition-duration: 150ms;
-  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
-  &:hover,
+  transition-duration: var(--transition-duration-150);
+  transition-timing-function: var(--ease-out);
   &:has([data-row-link]:focus-visible),
   &:has([data-row-select]:focus-visible) {
     background-color: var(--table-hover);
+  }
+  /* A finger leaves :hover on what it tapped, so here as in every rule below
+     hover counts only where there is a pointer, like Tailwind's `hover:`. */
+  @media (hover: hover) {
+    &:hover {
+      background-color: var(--table-hover);
+    }
   }
 }
 
 /* Popover rows (NotificationsBell) take --accent on hover/focus to match menu items;
    table rows and clickable cards share unified --table-hover. */
-[data-slot="popover-content"]
-  .row-host:is(
-    :hover,
-    :has([data-row-link]:focus-visible),
-    :has([data-row-select]:focus-visible)
-  ) {
+[data-slot="popover-content"] .row-host:is(
+  :has([data-row-link]:focus-visible),
+  :has([data-row-select]:focus-visible)
+) {
   background-color: var(--accent);
+}
+@media (hover: hover) {
+  [data-slot="popover-content"] .row-host:hover {
+    background-color: var(--accent);
+  }
 }
 
 /* Neutral bordered pills, ComboboxChips, and ActivityFeed icon tiles inside
    status boxes wear the status box's edge token instead of neutral grey --border. */
-.bg-ok-bg
-  :is(
-    [data-slot="tag"],
-    [data-slot="badge"],
-    [data-overflow-more="label"],
-    [data-slot="delta"],
-    span[data-slot="entity-chip"],
-    [data-slot="combobox-chip"]
-  ).border-border,
-:is(.bg-ok-bg [data-slot="activity-feed"], .bg-ok-bg[data-slot="activity-feed"])
-  > li
-  > span.border-border {
+.bg-ok-bg :is([data-slot="tag"], [data-slot="badge"], [data-overflow-more="label"], [data-slot="delta"], span[data-slot="entity-chip"], [data-slot="combobox-chip"]).border-border,
+:is(.bg-ok-bg [data-slot="activity-feed"], .bg-ok-bg[data-slot="activity-feed"]) > li > span.border-border {
   border-color: var(--ok-edge);
 }
-.bg-warn-bg
-  :is(
-    [data-slot="tag"],
-    [data-slot="badge"],
-    [data-overflow-more="label"],
-    [data-slot="delta"],
-    span[data-slot="entity-chip"],
-    [data-slot="combobox-chip"]
-  ).border-border,
-:is(
-    .bg-warn-bg [data-slot="activity-feed"],
-    .bg-warn-bg[data-slot="activity-feed"]
-  )
-  > li
-  > span.border-border {
+.bg-warn-bg :is([data-slot="tag"], [data-slot="badge"], [data-overflow-more="label"], [data-slot="delta"], span[data-slot="entity-chip"], [data-slot="combobox-chip"]).border-border,
+:is(.bg-warn-bg [data-slot="activity-feed"], .bg-warn-bg[data-slot="activity-feed"]) > li > span.border-border {
   border-color: var(--warn-edge);
 }
-.bg-info-bg
-  :is(
-    [data-slot="tag"],
-    [data-slot="badge"],
-    [data-overflow-more="label"],
-    [data-slot="delta"],
-    span[data-slot="entity-chip"],
-    [data-slot="combobox-chip"]
-  ).border-border,
-:is(
-    .bg-info-bg [data-slot="activity-feed"],
-    .bg-info-bg[data-slot="activity-feed"]
-  )
-  > li
-  > span.border-border {
+.bg-info-bg :is([data-slot="tag"], [data-slot="badge"], [data-overflow-more="label"], [data-slot="delta"], span[data-slot="entity-chip"], [data-slot="combobox-chip"]).border-border,
+:is(.bg-info-bg [data-slot="activity-feed"], .bg-info-bg[data-slot="activity-feed"]) > li > span.border-border {
   border-color: var(--info-edge);
 }
-.bg-danger-bg
-  :is(
-    [data-slot="tag"],
-    [data-slot="badge"],
-    [data-overflow-more="label"],
-    [data-slot="delta"],
-    span[data-slot="entity-chip"],
-    [data-slot="combobox-chip"]
-  ).border-border,
-:is(
-    .bg-danger-bg [data-slot="activity-feed"],
-    .bg-danger-bg[data-slot="activity-feed"]
-  )
-  > li
-  > span.border-border {
+.bg-danger-bg :is([data-slot="tag"], [data-slot="badge"], [data-overflow-more="label"], [data-slot="delta"], span[data-slot="entity-chip"], [data-slot="combobox-chip"]).border-border,
+:is(.bg-danger-bg [data-slot="activity-feed"], .bg-danger-bg[data-slot="activity-feed"]) > li > span.border-border {
   border-color: var(--danger-edge);
 }
 
-.surface
-  > :is(table, ul, div)
-  :is(
-    tbody > tr.row-host:last-child,
-    ul > li:last-child > .row-host:not([data-slot="tree-row"]),
-    ul > li.row-host:last-child:not([data-slot="tree-row"])
-  )
-  [data-row-link],
-ul.surface
-  > li:last-child
-  > .row-host:not([data-slot="tree-row"])
-  [data-row-link],
-ul.surface
-  > li.row-host:last-child:not([data-slot="tree-row"])
-  [data-row-link] {
+.surface > :is(table, ul, div) :is(
+  tbody > tr.row-host:last-child,
+  ul > li:last-child > .row-host:not([data-slot="tree-row"]),
+  ul > li.row-host:last-child:not([data-slot="tree-row"])
+) [data-row-link],
+ul.surface > li:last-child > .row-host:not([data-slot="tree-row"]) [data-row-link],
+ul.surface > li.row-host:last-child:not([data-slot="tree-row"]) [data-row-link] {
   border-bottom-left-radius: max(0px, calc(var(--radius-xl) - 1px));
   border-bottom-right-radius: max(0px, calc(var(--radius-xl) - 1px));
 }
-.surface
-  ul:first-child
-  > :is(.row-host:first-child, li:first-child > .row-host)
-  [data-row-link],
-ul.surface
-  > :is(.row-host:first-child, li:first-child > .row-host)
-  [data-row-link] {
+.surface ul:first-child > :is(.row-host:first-child, li:first-child > .row-host) [data-row-link],
+ul.surface > :is(.row-host:first-child, li:first-child > .row-host) [data-row-link] {
   border-top-left-radius: max(0px, calc(var(--radius-xl) - 1px));
   border-top-right-radius: max(0px, calc(var(--radius-xl) - 1px));
 }
@@ -1325,36 +1292,18 @@ ul.surface
   }
 }
 @media (min-width: 640px) {
-  .surface-divided:not(.sm\:grid-cols-2)
-    > :first-child
-    > .row-host
-    [data-row-link],
-  .surface-divided:not(.sm\:grid-cols-2)
-    > .row-host:first-child
-    [data-row-link],
+  .surface-divided:not(.sm\:grid-cols-2) > :first-child > .row-host [data-row-link],
+  .surface-divided:not(.sm\:grid-cols-2) > .row-host:first-child [data-row-link],
   .surface-divided.sm\:grid-cols-2 > :nth-child(2) > .row-host [data-row-link],
   .surface-divided.sm\:grid-cols-2 > .row-host:nth-child(2) [data-row-link] {
     border-top-right-radius: max(0px, calc(var(--radius-xl) - 1px));
   }
-  .surface-divided:not(.sm\:grid-cols-2)
-    > :last-child
-    > .row-host
-    [data-row-link],
+  .surface-divided:not(.sm\:grid-cols-2) > :last-child > .row-host [data-row-link],
   .surface-divided:not(.sm\:grid-cols-2) > .row-host:last-child [data-row-link],
-  .surface-divided.sm\:grid-cols-2
-    > :nth-last-child(2):nth-child(odd)
-    > .row-host
-    [data-row-link],
-  .surface-divided.sm\:grid-cols-2
-    > .row-host:nth-last-child(2):nth-child(odd)
-    [data-row-link],
-  .surface-divided.sm\:grid-cols-2
-    > :last-child:nth-child(odd)
-    > .row-host
-    [data-row-link],
-  .surface-divided.sm\:grid-cols-2
-    > .row-host:last-child:nth-child(odd)
-    [data-row-link] {
+  .surface-divided.sm\:grid-cols-2 > :nth-last-child(2):nth-child(odd) > .row-host [data-row-link],
+  .surface-divided.sm\:grid-cols-2 > .row-host:nth-last-child(2):nth-child(odd) [data-row-link],
+  .surface-divided.sm\:grid-cols-2 > :last-child:nth-child(odd) > .row-host [data-row-link],
+  .surface-divided.sm\:grid-cols-2 > .row-host:last-child:nth-child(odd) [data-row-link] {
     border-bottom-left-radius: max(0px, calc(var(--radius-xl) - 1px));
   }
 }
@@ -1428,34 +1377,34 @@ ul.surface
 :root,
 [data-slot="table"],
 [data-badge-size="compact"] {
-  --pill-h: 1.25rem;
+  --pill-h: 1.3125rem;
   --pill-px: 0.5rem;
   --pill-text: 0.75rem;
   --pill-leading: 1rem;
   --pill-icon: 0.75rem;
-  --tag-h: 1.25rem;
+  --tag-h: 1.3125rem;
   --tag-text: 0.75rem;
   --tag-icon: 0.75rem;
 }
 :is(
-  [data-slot="card-header"],
-  [data-slot="dialog-header"],
-  [data-slot="alert-dialog-header"],
-  [data-slot="sheet-header"],
-  [data-slot="drawer-header"],
-  [data-slot="page-header"],
-  [data-slot="section-header"],
-  [data-slot="facts"],
-  [data-slot="stat"],
-  [data-slot="stat-grid"],
-  [data-slot="kpi-strip"],
-  [data-slot="kpi-strip-item"],
-  [data-slot="definition-list"],
-  [data-slot="definition"],
-  [data-slot="form-bar"],
-  [data-slot="bulk-bar"],
-  [data-slot="alert-dialog-body"]
-):not([data-badge-size="compact"]),
+    [data-slot="card-header"],
+    [data-slot="dialog-header"],
+    [data-slot="alert-dialog-header"],
+    [data-slot="sheet-header"],
+    [data-slot="drawer-header"],
+    [data-slot="page-header"],
+    [data-slot="section-header"],
+    [data-slot="facts"],
+    [data-slot="stat"],
+    [data-slot="stat-grid"],
+    [data-slot="kpi-strip"],
+    [data-slot="kpi-strip-item"],
+    [data-slot="definition-list"],
+    [data-slot="definition"],
+    [data-slot="form-bar"],
+    [data-slot="bulk-bar"],
+    [data-slot="alert-dialog-body"]
+  ):not([data-badge-size="compact"]),
 [data-badge-size="regular"] {
   --pill-h: 1.5rem;
   --pill-px: 0.625rem;
@@ -1509,8 +1458,7 @@ ul.surface
   ) {
   padding-block: 0.5rem;
 }
-[data-slot="table-cell"]
-  > :is([data-slot="row-menu"], [data-slot="row-action"]) {
+[data-slot="table-cell"] > :is([data-slot="row-menu"], [data-slot="row-action"]) {
   margin-block: -0.125rem;
 }
 
@@ -1522,43 +1470,46 @@ ul.surface
    since every data row, phone table row with an open menu, and .row-host
    lights up to --color-table-hover. */
 :is(
-    tr:has(> td:nth-child(2)) > [data-slot="table-cell"],
-    ul[data-table-home] > li:is(.row-host, :has([aria-expanded="true"])),
-    .row-host
-  )
-  :is(button, a, [role="button"])[data-variant="ghost"]:not(
-    [aria-pressed="true"]
-  ) {
+  tr:has(> td:nth-child(2)) > [data-slot="table-cell"],
+  ul[data-table-home] > li:is(.row-host, :has([aria-expanded="true"])),
+  .row-host
+)
+  :is(button, a, [role="button"])[data-variant="ghost"]:not([aria-pressed="true"]) {
   background-color: transparent;
 }
 :is(
+  tr:has(> td:nth-child(2)) > [data-slot="table-cell"],
+  ul[data-table-home] > li:is(.row-host, :has([aria-expanded="true"])),
+  .row-host
+)
+  :is(button, a, [role="button"])[data-variant="ghost"]:not([aria-pressed="true"])[aria-expanded="true"]:not([data-disclosure-toggle]) {
+  background-color: var(--press);
+  color: var(--foreground);
+}
+@media (hover: hover) {
+  :is(
     tr:has(> td:nth-child(2)) > [data-slot="table-cell"],
     ul[data-table-home] > li:is(.row-host, :has([aria-expanded="true"])),
     .row-host
   )
-  :is(button, a, [role="button"])[data-variant="ghost"]:not(
-    [aria-pressed="true"]
-  ):is(
-    :hover:not(:disabled, [aria-disabled="true"]),
-    [aria-expanded="true"]:not([data-disclosure-toggle])
-  ) {
-  background-color: var(--press);
-  color: var(--foreground);
+    :is(button, a, [role="button"])[data-variant="ghost"]:not([aria-pressed="true"]):hover:not(
+      :disabled,
+      [aria-disabled="true"]
+    ) {
+    background-color: var(--press);
+    color: var(--foreground);
+  }
 }
 /* Outlined buttons and EntityChips in a hovered row wear the chip's fill and
    action-line outline; hovered or open they take the in-row hover step
    (--press) over the hovered row. Preserve latched aria-pressed="true",
    focus-visible:border-ring, disabled transparency, and invalid borders. */
 :is(
-    tr:has(> td:nth-child(2)) > [data-slot="table-cell"],
-    ul[data-table-home] > li:is(.row-host, :has([aria-expanded="true"])),
-    .row-host
-  )
-  :is(
-    button,
-    a[data-slot="button"],
-    [role="button"]
-  )[data-variant="outline"]:not(
+  tr:has(> td:nth-child(2)) > [data-slot="table-cell"],
+  ul[data-table-home] > li:is(.row-host, :has([aria-expanded="true"])),
+  .row-host
+)
+  :is(button, a[data-slot="button"], [role="button"])[data-variant="outline"]:not(
     [data-slot="toggle-group-item"],
     [aria-pressed="true"],
     :disabled,
@@ -1567,15 +1518,11 @@ ul.surface
   background-color: var(--chip);
 }
 :is(
-    tr:has(> td:nth-child(2)) > [data-slot="table-cell"],
-    ul[data-table-home] > li:is(.row-host, :has([aria-expanded="true"])),
-    .row-host
-  )
-  :is(
-    button,
-    a[data-slot="button"],
-    [role="button"]
-  )[data-variant="outline"]:not(
+  tr:has(> td:nth-child(2)) > [data-slot="table-cell"],
+  ul[data-table-home] > li:is(.row-host, :has([aria-expanded="true"])),
+  .row-host
+)
+  :is(button, a[data-slot="button"], [role="button"])[data-variant="outline"]:not(
     [data-slot="toggle-group-item"],
     [aria-pressed="true"],
     :focus-visible,
@@ -1583,57 +1530,32 @@ ul.surface
   ) {
   border-color: color-mix(in oklab, var(--input) 86%, transparent);
 }
-:is(
+@media (hover: hover) {
+  :is(
     tr:has(> td:nth-child(2)) > [data-slot="table-cell"],
     ul[data-table-home] > li:is(.row-host, :has([aria-expanded="true"])),
     .row-host
   )
-  :is(
     :is(
-        button,
-        a[data-slot="button"],
-        [role="button"]
-      )[data-variant="outline"]:not(
+      :is(button, a[data-slot="button"], [role="button"])[data-variant="outline"]:not(
         [data-slot="toggle-group-item"],
         [aria-pressed="true"]
       ),
-    a[data-slot="entity-chip"]
-  ):hover:not(:disabled, [aria-disabled="true"]) {
-  background-color: var(--press);
+      a[data-slot="entity-chip"]
+    ):hover:not(:disabled, [aria-disabled="true"]) {
+    background-color: var(--press);
+  }
 }
 :is(
-    tr:has(> td:nth-child(2)) > [data-slot="table-cell"],
-    ul[data-table-home] > li:is(.row-host, :has([aria-expanded="true"])),
-    .row-host
-  )
-  :is(
-    button,
-    a[data-slot="button"],
-    [role="button"]
-  )[data-variant="outline"]:not(
+  tr:has(> td:nth-child(2)) > [data-slot="table-cell"],
+  ul[data-table-home] > li:is(.row-host, :has([aria-expanded="true"])),
+  .row-host
+)
+  :is(button, a[data-slot="button"], [role="button"])[data-variant="outline"]:not(
     [data-slot="toggle-group-item"],
     [aria-pressed="true"]
   )[aria-expanded="true"]:not([data-disclosure-toggle]) {
   background-color: var(--press);
-}
-
-/* Active row (detail open): no fill, 2px var(--primary-edge) bar on the leading edge
-   (TableRow / table-core), and the row's name (the cell holding [data-row-link]
-   or the first line of a phone list item) in font-medium. */
-[data-slot="table-row"][data-active="true"]
-  > :is([data-slot="table-cell"], td):has([data-row-link]),
-ul[data-table-home]
-  > li[data-active="true"]
-  > div
-  > :not([data-slot="phone-row"]):not(
-    :has(> .text-muted-foreground)
-  ):first-child,
-ul[data-table-home]
-  > li[data-active="true"]
-  > div
-  > :first-child:has(> .text-muted-foreground)
-  > :first-child {
-  font-weight: var(--font-weight-medium);
 }
 
 /* Every data row lights up under the pointer, so a long row is easy to follow
@@ -1642,14 +1564,15 @@ ul[data-table-home]
    hand over a row that opens (row-host) and over buttons and linked chips;
    the arrow over passive tags/badges (whose clicks still forward to RowLink),
    overflow labels, and plain non-opening rows. */
-[data-slot="table"] tbody tr:has(> td:nth-child(2)):hover {
-  background-color: var(--table-hover);
+@media (hover: hover) {
+  [data-slot="table"] tbody tr:has(> td:nth-child(2)):hover {
+    background-color: var(--table-hover);
+  }
 }
+/* That is all: a row that was clicked, whose details are open or whose page is
+   on its way looks like every other one. */
 [data-slot="table"] tbody tr,
-[data-slot="table"]
-  tbody
-  tr
-  :is([data-row-link], [data-overflow-more="label"]) {
+[data-slot="table"] tbody tr :is([data-row-link], [data-overflow-more="label"]) {
   cursor: default;
 }
 [data-slot="table"] tbody tr.row-host,
@@ -1684,7 +1607,26 @@ ul[data-table-home]
   }
   @supports (text-box: trim-both cap alphabetic) {
     [data-slot="table-row"]:not([data-multiline])
-      > [data-slot="table-cell"][data-cell="text"],
+      > [data-slot="table-cell"][data-cell="text"]:not(
+        :has(> [data-cell-wrap="clamp-2"])
+      ),
+    /* A lone date or number in its own element: the cell is trimmed, as for
+       plain text, or it stands a pixel off the text beside it. */
+    [data-slot="table-row"]:not([data-multiline])
+      > [data-slot="table-cell"]:has(
+        > :is(
+          time,
+          span:not(
+            .truncate,
+            .inline-flex,
+            .inline-block,
+            .inline-grid,
+            [data-slot="badge"],
+            [data-slot="tag"],
+            [data-select-hit]
+          )
+        ):only-child
+      ),
     [data-slot="table-row"]:not([data-multiline])
       > [data-slot="table-cell"]
       > :is(
@@ -1697,10 +1639,10 @@ ul[data-table-home]
           [data-slot="tag"],
           [data-select-hit]
         )
-      ),
+      ):is(.truncate, :not(:only-child)),
     [data-slot="table-row"]:not([data-multiline])
       > [data-slot="table-cell"]
-      > :is([data-cell-wrap="truncate"], [data-cell-wrap="clamp-2"]):not(
+      > [data-cell-wrap="truncate"]:not(
         :has(
           [data-slot="entity-chip"],
           [data-slot="badge"],
@@ -1724,7 +1666,7 @@ ul[data-table-home]
       ),
     [data-slot="table-row"]:not([data-multiline])
       > [data-slot="table-cell"]
-      .cell-line
+      .cell-line:not([data-cell-wrap="clamp-2"] > *)
       > :not(
         .flex,
         .inline-flex,
@@ -1760,7 +1702,7 @@ ul[data-table-home]
       .truncate:not([data-slot="entity-chip"] *),
     [data-slot="table-row"]:not([data-multiline])
       > [data-slot="table-cell"]
-      > :is([data-cell-wrap="truncate"], [data-cell-wrap="clamp-2"]):not(
+      > [data-cell-wrap="truncate"]:not(
         :has(
           [data-slot="entity-chip"],
           [data-slot="badge"],
@@ -1770,12 +1712,6 @@ ul[data-table-home]
         )
       ),
     [data-slot="table-row"]:not([data-multiline])
-      > [data-slot="table-cell"]
-      > [data-cell-wrap="clamp-2"]
-      > .cell-line
-      > :not([data-slot="badge"], [data-slot="tag"], [data-slot="row-menu"]),
-    [data-select-mode="true"]
-      [data-slot="table-row"]:not([data-multiline])
       > [data-slot="table-cell"]
       > [data-cell-wrap][data-select-clamp="1"]:not(
         :has(
@@ -1789,6 +1725,29 @@ ul[data-table-home]
       padding-block: 0.25rem;
       margin-block: -0.25rem;
     }
+    /* Clamped text can be two lines, and the browser then trims only the top:
+       it keeps its full lines, which centre by themselves and hold the
+       descenders. The margin takes back what the trim saved, so a two-line
+       row is no taller. */
+    [data-slot="table-row"]:not([data-multiline])
+      > [data-slot="table-cell"]
+      > [data-cell-wrap="clamp-2"]
+      > .cell-line
+      > :not([data-slot="badge"], [data-slot="tag"], [data-slot="row-menu"]) {
+      margin-block: -0.25rem;
+    }
+    /* A line that clips (a name with its secondary) takes the margin itself,
+       or its edge would cut the letters. */
+    [data-slot="table-row"]:not([data-multiline])
+      > [data-slot="table-cell"]
+      > [data-cell-wrap="clamp-2"]
+      > .cell-line[data-secondary] {
+      min-height: 2rem;
+      margin-block: -0.25rem;
+      & > :is(.font-medium, [data-slot="name-secondary"]) {
+        margin-block: 0;
+      }
+    }
   }
 }
 @utility cell-line {
@@ -1800,39 +1759,70 @@ ul[data-table-home]
   line-height: 1.5rem;
 }
 
+/* One line of facts, each shown whole or not at all (a phone row's muted line).
+   Facts wrap as boxes and only the first line shows, as tall as what is in it.
+   Font size 0: the clamp's own "..." takes no room; each fact sets its size.
+   The 8px above and below, taken back by the margins, keep a chip's 40px
+   touch area. */
+@utility whole-facts {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  overflow: clip;
+  margin-block: -0.5rem;
+  padding-top: 0.5rem;
+  font-size: 0;
+  & > * {
+    display: inline-block;
+    max-width: 100%;
+    margin-bottom: 0.5rem;
+  }
+}
+
 /* The page area: the window under the top bar, less a form's footer band.
    A sticky side column is capped to it (components/kit/layout.tsx).
    --card-gap: spacing between neighbouring cards inside one block
    (CardStack, CardGrid, KpiCardGrid, MainAside, FormGrid). */
 :root {
   --page-area-h: calc(100dvh - var(--shell-bar-h));
-  --card-gap: 0.75rem;
-  /* 5-tier internal padding scale (docs/DESIGN_GUIDELINES.md). */
+  /* Card type (docs/DESIGN_GUIDELINES.md §1): titles 15px, descriptions 13px. */
+  --card-title: 0.9375rem;
+  --card-title-lh: 1.375rem;
+  --card-title-ls: -0.01em;
+  --card-note: 0.8125rem;
+  --card-note-lh: 1.125rem;
+  --kpi-figure: 1.75rem;
+  --kpi-figure-ls: -0.03em;
+  /* Unified-16 spacing system: 24 / 16 / 12 desktop, 16 / 12 / 8 phone. */
   --page-px: 1rem;
-  --strip-px: 0.75rem;
-  --strip-py: 0.625rem;
-  --overlay-px: 1rem;
+  --surface-pad: 0.75rem;
+  --card-gap: 0.5rem;
+  --strip-px: var(--surface-pad);
+  --strip-py: 0.75rem;
+  --overlay-px: var(--surface-pad);
   --popover-pad: 0.75rem;
 }
 @media (min-width: 40rem) {
   :root {
     --page-px: 1.5rem;
-    --strip-px: 1rem;
-    --strip-py: 0.75rem;
-  }
-}
-@media (width < 40rem) {
-  :root {
-    --card-gap: 0.5rem;
+    --surface-pad: 1rem;
+    --card-gap: 0.75rem;
   }
 }
 @layer base {
   [data-slot="card"] {
-    --card-spacing: 1rem;
+    --card-spacing: var(--surface-pad);
   }
   [data-slot="card"][data-size="sm"] {
     --card-spacing: 0.75rem;
   }
+}
+/* PageHeader -> first content block uses --surface-pad (16px desktop / 12px phone),
+   in the page, its skeleton and the copy PageFrame holds. */
+[data-slot="page-body"] > header:first-child,
+[data-slot="page-skeleton"] > [data-slot="skeleton-header"]:first-child,
+[data-slot="page-skeleton-ghost"] > [data-slot="skeleton-header"]:first-child {
+  margin-bottom: calc(var(--surface-pad) - var(--page-px));
 }
 body[data-has-form-bar] {
   --page-area-h: calc(
@@ -1840,23 +1830,38 @@ body[data-has-form-bar] {
   );
 }
 
-/* Bottom clearances for pinned FormBar and BulkBar (toggled via body datasets). */
+/* Bottom clearances for pinned FormBar and BulkBar (toggled via datasets). The
+   BulkBar's comes and goes with every Select Mode: bulk-bar.tsx puts it on the
+   scroller and the toasts themselves, not inherited from the body, which would
+   restyle every element of the page. */
+@property --bulk-bar-height {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --bulk-bar-clearance {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+/* The message over them (error-strip.tsx) with the gap under it. */
+@property --error-strip-room {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
 :root {
   --form-bar-clearance: 0rem;
-  --bulk-bar-clearance: 0rem;
 }
 body[data-has-form-bar] {
   --form-bar-clearance: calc(var(--form-bar-h, var(--shell-foot-h)) + 0.25rem);
 }
-body[data-has-bulk-bar] {
+[data-has-bulk-bar] {
   --bulk-bar-clearance: max(8.5rem, calc(var(--bulk-bar-height, 0px) + 1.5rem));
 }
 @media (min-width: 40rem) {
-  body[data-has-bulk-bar] {
-    --bulk-bar-clearance: max(
-      4.5rem,
-      calc(var(--bulk-bar-height, 0px) + 1.5rem)
-    );
+  [data-has-bulk-bar] {
+    --bulk-bar-clearance: max(4.5rem, calc(var(--bulk-bar-height, 0px) + 1.5rem));
   }
 }
 /* Reserve the 56px FormBar band while a route-level form skeleton (or its held
@@ -1871,8 +1876,8 @@ body[data-has-bulk-bar] {
   min-height: var(--shell-foot-h);
   border-top: 1px solid var(--border);
   background-color: var(--shell-bar);
-  animation: skeleton-reveal 150ms cubic-bezier(0.22, 1, 0.36, 1)
-    var(--skeleton-delay, 150ms) both;
+  animation: skeleton-reveal var(--transition-duration-150) var(--ease-out)
+    var(--skeleton-delay, var(--transition-duration-150)) both;
 }
 [data-slot="sidebar-inset"]:has(
     [data-slot="main-scroll"]
@@ -1894,7 +1899,7 @@ body[data-has-bulk-bar] {
   border-top: 1px solid var(--border);
   background-color: var(--shell-bar);
   opacity: 0;
-  transition: opacity 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity var(--transition-duration-200) var(--ease-out);
 }
 :is(
     [data-slot="page-body"] > [data-slot="page-skeleton"],
@@ -1935,7 +1940,7 @@ body[data-has-bulk-bar] {
   > [data-slot="form-bar"]
   > * {
   opacity: 1;
-  transition: opacity 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity var(--transition-duration-200) var(--ease-out);
 }
 [data-slot="sidebar-inset"]:has(
     [data-slot="main-scroll"]
@@ -1955,40 +1960,74 @@ body[data-has-bulk-bar] {
   > [data-slot="shell-foot"]
   > [data-slot="form-bar"] {
   opacity: 1;
-  transition: opacity 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity var(--transition-duration-200) var(--ease-out);
 }
 [data-slot="sidebar-inset"]:has(
     [data-slot="main-scroll"] [data-slot="page-body"].animate-page-enter
   )
   > [data-slot="shell-foot"]
   > [data-slot="form-bar"] {
-  animation: skeleton-reveal 120ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: skeleton-reveal var(--transition-duration-100) var(--ease-out) both;
 }
 
-/* A table's floating BulkBar in #shell-foot sits over the end of the page:
-   give the page that much more to scroll, so its last rows and the pager clear
-   the bar. In-flow sticky BulkBars already occupy space and do not add this
-   padding. When a FormBar is also mounted, lift the floating BulkBar cleanly
+/* A table's floating BulkBar in #shell-foot, and the message of a refresh that
+   failed, sit over the end of the page: give the page that much more to scroll,
+   so its last rows and the pager clear them. In-flow sticky BulkBars already
+   occupy space and do not add this padding. When a FormBar is also mounted, lift the floating BulkBar cleanly
    above FormBar's live measured height. */
 [data-slot="main-scroll"] {
-  transition: padding-bottom 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: padding-bottom var(--transition-duration-150) var(--ease-out);
 }
-body[data-bulk-bar-in-band] [data-slot="main-scroll"] {
-  padding-bottom: calc(var(--bulk-bar-clearance) + env(safe-area-inset-bottom));
+[data-slot="main-scroll"]:is([data-bulk-bar-in-band], [data-has-error-strip]) {
+  /* There at once: what has the focus scrolls into it. Only leaving is slow. */
+  transition: none;
+  padding-bottom: calc(
+    var(--bulk-bar-clearance) + var(--error-strip-room) +
+      env(safe-area-inset-bottom)
+  );
 }
-body[data-has-form-bar] [data-slot="shell-foot"] > [data-slot="bulk-bar"] {
+/* Where the bar can grow to two rows while it is open, room for both from the
+   start: it never grows over the pager. */
+@media (width < 64rem) {
+  [data-slot="main-scroll"][data-bulk-bar-in-band] {
+    padding-bottom: calc(
+      max(8.5rem, var(--bulk-bar-clearance)) + var(--error-strip-room) +
+        env(safe-area-inset-bottom)
+    );
+  }
+}
+body[data-has-form-bar]
+  [data-slot="shell-foot"]
+  > :is([data-slot="bulk-bar"], [data-slot="error-float"]) {
   bottom: calc(var(--form-bar-h, var(--shell-foot-h)) + 0.75rem);
 }
-[data-slot="toast-viewport"] {
-  transition: translate 150ms cubic-bezier(0.22, 1, 0.36, 1);
+[data-slot="error-float"][data-has-bulk-bar] {
+  translate: 0 calc((var(--bulk-bar-height) + 0.75rem) * -1);
 }
-/* On desktop (sm+), toasts sit at the bottom and lift above FormBar / BulkBar.
+/* The first click outside a menu or a select only closes it. Base UI lays an
+   invisible sheet over the page for that, without a layer of its own: a row's
+   buttons, the sidebar and the bulk bar lay above it and acted. It goes just
+   under its popup; a dialog's sheet has no such popup next to it and stays. */
+[role="presentation"][data-base-ui-inert]:has(+ .z-60) {
+  z-index: 60;
+}
+
+[data-slot="toast-viewport"] {
+  transition: translate var(--transition-duration-150) var(--ease-out);
+}
+/* On desktop (sm+), toasts sit at the bottom and lift above FormBar, BulkBar and the message.
    On phones (< sm), toasts anchor at the top below the shell bar. */
 @media (min-width: 40rem) {
-  body:is([data-has-form-bar], [data-has-bulk-bar])
-    [data-slot="toast-viewport"] {
+  body[data-has-form-bar] [data-slot="toast-viewport"],
+  [data-slot="toast-viewport"][data-has-bulk-bar],
+  [data-slot="toast-viewport"][data-has-error-strip] {
     translate: 0
-      calc((var(--form-bar-clearance) + var(--bulk-bar-clearance)) * -1);
+      calc(
+        (
+            var(--form-bar-clearance) + var(--bulk-bar-clearance) +
+              var(--error-strip-room)
+          ) * -1
+      );
   }
 }
 
@@ -1998,107 +2037,53 @@ body[data-has-form-bar] [data-slot="shell-foot"] > [data-slot="bulk-bar"] {
 }
 [data-select-hit] {
   position: absolute;
-  inset: 0;
+  inset-block: 0;
+  inset-inline-start: 0;
   z-index: 1;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  padding-inline-end: 0.5rem;
+  width: 2rem;
+  padding-inline-start: var(--surface-pad);
   cursor: default;
 }
 
-/* Select Mode's checkbox column. Every other column's width subtracts
-   `--select-col` (table-columns.ts), so the names slide over and back with
-   this one length, at the bulk bar's pace. It starts at 8px, not 0: the name
-   column loses its edge padding (16px to 8px) as the new column comes in
-   beside it, so the names leave from where they stood. */
+/* Select Mode's checkbox column, which every other column's width subtracts
+   (table-columns.ts). It comes and goes at once: SelectGlide (row-select.tsx)
+   moves what is in the cells. The property is not inherited, only handed to
+   what reads it (the columns and the head): inherited, it restyled every
+   element of the table. */
 @property --select-col {
   syntax: "<length>";
-  inherits: true;
+  inherits: false;
   initial-value: 0px;
 }
 [data-slot="table"]:has([data-cell="select"]) {
-  --select-col: 2.5rem;
+  --select-col: 2rem;
 }
-[data-slot="table"][data-select-slide="in"] {
-  animation: select-col-in 150ms cubic-bezier(0.22, 1, 0.36, 1);
+[data-slot="table"] > :is(colgroup, thead),
+[data-slot="table"] > colgroup > col,
+[data-slot="table"] > thead > tr,
+[data-slot="table-head"][data-cell="select"] {
+  --select-col: inherit;
 }
-[data-slot="table"][data-select-slide="out"] {
-  --select-col: 0.5rem;
-  animation: select-col-out 150ms cubic-bezier(0.22, 1, 0.36, 1);
+/* On its way out it has no room left, and what glides past is not pressed. Said
+   to each: Safari does not lay a column out again when a value it inherits moves. */
+[data-slot="table"][data-select-leaving],
+[data-select-leaving] > :is(colgroup, thead),
+[data-select-leaving] > colgroup > col,
+[data-select-leaving] > thead > tr,
+[data-select-leaving] > thead > tr > [data-cell="select"] {
+  --select-col: 0px;
 }
-[data-select-slide="in"] [data-select-hit] {
-  animation: select-box-in 150ms cubic-bezier(0.22, 1, 0.36, 1);
+[data-select-leaving]
+  :is([data-col-id], [data-select-beside])
+  > :not([data-row-link]) {
+  pointer-events: none;
 }
-[data-select-slide="out"] [data-select-hit] {
-  animation: select-box-out 150ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+/* The phone list: the box's own column, its gap to the row's text included. */
+[data-select-box] {
+  width: 1.75rem;
 }
-/* The phone list: the box's own track opens and closes. Clip only during
-   the slide animation so resting checkboxes never slice focus rings or 44px touch targets. */
-[data-select-slide="in"] > li > [data-select-box] {
-  animation: select-track-in 150ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-[data-select-slide="out"] > li > [data-select-box] {
-  overflow: hidden;
-  animation: select-track-out 150ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
-@keyframes select-col-in {
-  from {
-    --select-col: 0.5rem;
-  }
-}
-@keyframes select-col-out {
-  from {
-    --select-col: 2.5rem;
-  }
-}
-@keyframes select-box-in {
-  from {
-    opacity: 0;
-    clip-path: inset(0);
-  }
-  to {
-    clip-path: inset(0);
-  }
-}
-@keyframes select-box-out {
-  from {
-    clip-path: inset(0);
-  }
-  to {
-    opacity: 0;
-    clip-path: inset(0);
-  }
-}
-/* The row's 12px column gap closes with it. */
-@keyframes select-track-in {
-  from {
-    width: 0;
-    margin-inline-end: -0.75rem;
-    opacity: 0;
-  }
-  from,
-  99% {
-    overflow: hidden;
-  }
-  to {
-    width: 1rem;
-    margin-inline-end: 0;
-    overflow: visible;
-  }
-}
-@keyframes select-track-out {
-  from {
-    width: 1rem;
-    margin-inline-end: 0;
-  }
-  to {
-    width: 0;
-    margin-inline-end: -0.75rem;
-    opacity: 0;
-  }
-}
-
 /* Two-line clamp for wrapped cells without breaking .cell-line flex alignment
    or WebKit text-box-trim optical centring. */
 [data-cell-wrap="clamp-2"]:not(:has(> .cell-line)) {
@@ -2144,9 +2129,12 @@ body[data-has-form-bar] [data-slot="shell-foot"] > [data-slot="bulk-bar"] {
 /* Chips handle their own internal horizontal truncation (max-w-full + inner
    truncate); keeping overflow:visible prevents slicing their rounded border
    and focus ring vertically or horizontally. Unlayered so it overrides
-   Tailwind's `.block` and `.truncate` utilities on the cell wrapper. */
+   Tailwind's `.block` and `.truncate` utilities on the cell wrapper. A list of
+   chips folds what does not fit and cuts itself, with room for the ring. */
 [data-slot="table-cell"]
-  > [data-cell-wrap="truncate"]:has(> [data-slot="entity-chip"]) {
+  > [data-cell-wrap="truncate"]:has(
+    > :is([data-slot="entity-chip"], [data-slot="overflow-wrap"])
+  ) {
   display: flex;
   align-items: center;
   min-width: 0;
@@ -2156,8 +2144,10 @@ body[data-has-form-bar] [data-slot="shell-foot"] > [data-slot="bulk-bar"] {
 /* When Select Mode reveals the checkbox column, wrapped table cells lock to
    their pre-Select line count so single-line rows tighten to single-line
    truncation without growing taller and already-wrapped rows keep their
-   height without collapsing or shifting text vertically. */
-[data-select-mode="true"] [data-cell-wrap][data-select-clamp="1"] {
+   height without collapsing or shifting text vertically. The table sets
+   `data-select-clamp` in Select Mode only. No rule here starts from the table's
+   own state: one that ends in "any child" would restyle the whole table. */
+[data-cell-wrap][data-select-clamp="1"] {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2165,8 +2155,7 @@ body[data-has-form-bar] [data-slot="shell-foot"] > [data-slot="bulk-bar"] {
   white-space: nowrap;
   -webkit-line-clamp: unset;
 }
-[data-select-mode="true"]
-  [data-cell-wrap][data-select-clamp="1"]
+[data-cell-wrap][data-select-clamp="1"]
   .cell-line
   > :not([data-slot="badge"], [data-slot="tag"], [data-slot="row-menu"], svg) {
   display: block;
@@ -2175,18 +2164,46 @@ body[data-has-form-bar] [data-slot="shell-foot"] > [data-slot="bulk-bar"] {
   text-overflow: "...";
   white-space: nowrap;
   -webkit-line-clamp: unset;
+}
+/* Only a trimmed line needs room for its descenders; a clamp-2 line keeps its
+   full height (above), so the same padding would grow its box. */
+[data-cell-wrap="wrap"][data-select-clamp="1"]
+  .cell-line
+  > :not([data-slot="badge"], [data-slot="tag"], [data-slot="row-menu"], svg) {
   padding-block: 0.25rem;
   margin-block: -0.25rem;
 }
-[data-select-mode="true"]
-  [data-cell-wrap="wrap"][data-select-clamp="n"]:not(:has(> .cell-line)) {
+/* Where the checkbox takes the room, a tag beside the name goes, whole, before
+   the name is cut: it wraps to a second line, past the clip edge. */
+[data-cell-wrap="clamp-2"][data-select-clamp="1"]
+  > [data-slot="name-line"]:has(> .font-medium:first-child) {
+  flex-wrap: wrap;
+  row-gap: 1.5rem;
+  height: 1.5rem;
+  overflow: clip;
+}
+/* A line that can wrap is as tall as its content, so the name keeps its height. */
+[data-cell-wrap="clamp-2"][data-select-clamp="1"]
+  > [data-slot="name-line"]
+  > .font-medium:first-child {
+  margin-block: 0;
+}
+/* The secondary after a wrapping name has no height of its own to be cut at:
+   the line clips it. */
+[data-cell-wrap] > .cell-line[data-secondary] > [data-slot="name-secondary"] {
+  overflow: visible;
+}
+[data-cell-wrap="clamp-2"][data-select-clamp="1"]
+  > [data-slot="name-line"][data-secondary]:has(> .font-medium:first-child) {
+  row-gap: 0;
+}
+[data-cell-wrap="wrap"][data-select-clamp="n"]:not(:has(> .cell-line)) {
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: var(--select-clamp-lines, 2);
 }
-[data-select-mode="true"]
-  [data-cell-wrap="wrap"][data-select-clamp="n"]
+[data-cell-wrap="wrap"][data-select-clamp="n"]
   > .cell-line
   > :not([data-slot="badge"], [data-slot="tag"], [data-slot="row-menu"], svg) {
   display: -webkit-box;
@@ -2208,6 +2225,12 @@ body[data-has-form-bar] [data-slot="shell-foot"] > [data-slot="bulk-bar"] {
 [data-sidebar-instant] [data-slot="sidebar-container"],
 [data-sidebar-instant] [data-slot="sidebar"] * {
   transition: none !important;
+}
+
+/* A page put at its place before React runs (lib/scroll-before-paint.ts) stays
+   there while its fonts come in. The shell does the same from then on. */
+html[data-place-held]:not([data-place-taken]) [data-slot="main-scroll"] {
+  overflow-anchor: none;
 }
 
 /* Pre-paint narrow-desktop auto-fold (768..1279px): start auto-collapsing
@@ -2349,117 +2372,6 @@ html[data-sidebar-auto-fold="1"]
   padding-inline-end: 0.15em;
 }
 
-/* Section headings align to the interior text axis whenever the Section wraps
-   a framed surface (Card, Table, Facts, EmptyState, framed CappedList, etc.)
-   while staying flush (0px) over unframed prose or Tabs. Plain-text notes
-   without bordered actions align symmetrically to the right interior text axis,
-   while bordered actions stay flush at 0px to the outer frame edge. Explicit
-   inset={true} or inset={false} sets data-inset="true" / "false". */
-[data-slot="section"][data-inset="auto"]:has(
-    > [data-slot="card"],
-    > .surface,
-    > .surface-divided,
-    > [data-table-home],
-    > [data-slot="data-table"],
-    > [data-slot="list-table"],
-    > [data-slot="facts"],
-    > [data-slot="stat-grid"],
-    > [data-slot="kpi-strip"],
-    > [data-slot="kpi-card-grid"],
-    > [data-slot="card-grid"],
-    > [data-slot="card-stack"],
-    > [data-slot="main-aside"],
-    > [data-slot="form-grid"],
-    > [data-slot="capped-list"]:where([data-framed]),
-    > [data-slot="split-row"],
-    > [data-slot="link-card"],
-    > [data-slot="tree-list"],
-    > [data-slot="code-block"],
-    > [data-slot="alert"],
-    > [data-slot="empty"],
-    > [data-slot="error-state"],
-    > [data-slot="error-strip"],
-    > :where(div) > :where(ul).surface
-  )
-  > [data-slot="section-header"] {
-  padding-inline-start: 1rem;
-}
-[data-slot="section"][data-inset="true"]
-  > [data-slot="section-header"][data-has-note]:not([data-has-actions]),
-[data-slot="section"][data-inset="auto"]:has(
-    > [data-slot="card"],
-    > .surface,
-    > .surface-divided,
-    > [data-table-home],
-    > [data-slot="data-table"],
-    > [data-slot="list-table"],
-    > [data-slot="facts"],
-    > [data-slot="stat-grid"],
-    > [data-slot="kpi-strip"],
-    > [data-slot="kpi-card-grid"],
-    > [data-slot="card-grid"],
-    > [data-slot="card-stack"],
-    > [data-slot="main-aside"],
-    > [data-slot="form-grid"],
-    > [data-slot="capped-list"]:where([data-framed]),
-    > [data-slot="split-row"],
-    > [data-slot="link-card"],
-    > [data-slot="tree-list"],
-    > [data-slot="code-block"],
-    > [data-slot="alert"],
-    > [data-slot="empty"],
-    > [data-slot="error-state"],
-    > [data-slot="error-strip"],
-    > :where(div) > :where(ul).surface
-  )
-  > [data-slot="section-header"][data-has-note]:not([data-has-actions]) {
-  padding-inline-end: 1rem;
-}
-/* Compact Card (size="sm") uses 12px (--card-spacing: 0.75rem) interior inset. */
-[data-slot="section"]:is([data-inset="auto"], [data-inset="true"]):has(
-    > [data-slot="card"][data-size="sm"],
-    > [data-slot="card-grid"] > [data-slot="card"][data-size="sm"],
-    > [data-slot="card-stack"] > [data-slot="card"][data-size="sm"]
-  )
-  > [data-slot="section-header"] {
-  padding-inline-start: 0.75rem;
-}
-[data-slot="section"]:is([data-inset="auto"], [data-inset="true"]):has(
-    > [data-slot="card"][data-size="sm"],
-    > [data-slot="card-grid"] > [data-slot="card"][data-size="sm"],
-    > [data-slot="card-stack"] > [data-slot="card"][data-size="sm"]
-  )
-  > [data-slot="section-header"][data-has-note]:not([data-has-actions]) {
-  padding-inline-end: 0.75rem;
-}
-/* On phones (< 40rem), strips and KPI/entry card grids tighten to --strip-px (12px). */
-@media (max-width: 39.999rem) {
-  [data-slot="section"]:is([data-inset="auto"], [data-inset="true"]):has(
-      > [data-slot="facts"],
-      > [data-slot="stat-grid"],
-      > [data-slot="kpi-strip"],
-      > [data-slot="kpi-card-grid"],
-      > [data-slot="card-grid"] > [data-slot="link-card"],
-      > [data-slot="card-grid"] > [data-widget="kpi-card"],
-      > [data-slot="link-card"]
-    )
-    > [data-slot="section-header"] {
-    padding-inline-start: var(--strip-px, 0.75rem);
-  }
-  [data-slot="section"]:is([data-inset="auto"], [data-inset="true"]):has(
-      > [data-slot="facts"],
-      > [data-slot="stat-grid"],
-      > [data-slot="kpi-strip"],
-      > [data-slot="kpi-card-grid"],
-      > [data-slot="card-grid"] > [data-slot="link-card"],
-      > [data-slot="card-grid"] > [data-widget="kpi-card"],
-      > [data-slot="link-card"]
-    )
-    > [data-slot="section-header"][data-has-note]:not([data-has-actions]) {
-    padding-inline-end: var(--strip-px, 0.75rem);
-  }
-}
-
 /* Phones clamp page-level block gaps (gap-6 -> 16px, matching PAGE_CONTAINER's
    side margin) without altering nested components (e.g. EntityRow horizontal
    gap-6) or overriding explicit max-sm:gap-* utilities. */
@@ -2511,10 +2423,459 @@ html[data-sidebar-auto-fold="1"]
     [data-slot="tag"],
     [data-slot="entity-chip"]
   ),
-[data-select-mode="true"] [data-cell-wrap][data-select-clamp="1"],
-[data-select-mode="true"]
-  [data-cell-wrap][data-select-clamp="1"]
+[data-cell-wrap][data-select-clamp="1"],
+[data-cell-wrap][data-select-clamp="1"]
   .cell-line
   > :not([data-slot="badge"], [data-slot="tag"], [data-slot="row-menu"], svg) {
   unicode-bidi: plaintext;
+}
+
+
+/* Resolve --table-head against the table's local surface --table-hover */
+[data-slot="table-header"] {
+  --table-head: var(--table-hover);
+}
+
+/* Full-width tables, loading ones too, sit a little below cards in Dark
+   (--table, app/themes.css). */
+.dark .surface:has([data-slot="table-container"], [data-table-home]):not([class*="bg-transparent"]),
+.dark [data-slot="table-container"]:not([data-slot="card"] *),
+.dark [data-slot="skeleton-table"] {
+  background-color: var(--table);
+}
+
+/* A full-size control in a card's corner takes the title down with it
+   (components/ui/card.tsx). Where cards stand side by side the others of the row
+   follow, so their titles stay level; in one column each stands for itself. */
+@container page (min-width: 56rem) {
+  [data-slot="split-row"]:has(> [data-slot="card"] > [data-slot="card-header"] [data-slot="card-action"] :is(button, a, input, [data-slot="skeleton"]):not([data-size$="xs"], [data-slot="entity-chip"]))
+    > [data-slot="card"] > [data-slot="card-header"] {
+    --card-row-lift: 1;
+  }
+  [data-slot="main-aside"]:has(> * > [data-slot="card"]:first-child > [data-slot="card-header"] [data-slot="card-action"] :is(button, a, input, [data-slot="skeleton"]):not([data-size$="xs"], [data-slot="entity-chip"]), > aside > div > [data-slot="card"]:first-child > [data-slot="card-header"] [data-slot="card-action"] :is(button, a, input, [data-slot="skeleton"]):not([data-size$="xs"], [data-slot="entity-chip"])) {
+    > * > [data-slot="card"]:first-child > [data-slot="card-header"],
+    > aside > div > [data-slot="card"]:first-child > [data-slot="card-header"] {
+      --card-row-lift: 1;
+    }
+  }
+}
+@container form (min-width: 52rem) {
+  [data-slot="form-grid"]:has(> * > [data-slot="card"]:first-child > [data-slot="card-header"] [data-slot="card-action"] :is(button, a, input, [data-slot="skeleton"]):not([data-size$="xs"], [data-slot="entity-chip"]))
+    > * > [data-slot="card"]:first-child > [data-slot="card-header"] {
+    --card-row-lift: 1;
+  }
+}
+@container page (min-width: 33rem) {
+  [data-slot="card-grid"][data-min="16rem"]:has(> [data-slot="card"] > [data-slot="card-header"] [data-slot="card-action"] :is(button, a, input, [data-slot="skeleton"]):not([data-size$="xs"], [data-slot="entity-chip"]))
+    > [data-slot="card"] > [data-slot="card-header"] {
+    --card-row-lift: 1;
+  }
+}
+@container page (min-width: 39rem) {
+  [data-slot="card-grid"][data-min="19rem"]:has(> [data-slot="card"] > [data-slot="card-header"] [data-slot="card-action"] :is(button, a, input, [data-slot="skeleton"]):not([data-size$="xs"], [data-slot="entity-chip"]))
+    > [data-slot="card"] > [data-slot="card-header"] {
+    --card-row-lift: 1;
+  }
+}
+@container page (min-width: 41rem) {
+  [data-slot="card-grid"][data-min="20rem"]:has(> [data-slot="card"] > [data-slot="card-header"] [data-slot="card-action"] :is(button, a, input, [data-slot="skeleton"]):not([data-size$="xs"], [data-slot="entity-chip"]))
+    > [data-slot="card"] > [data-slot="card-header"] {
+    --card-row-lift: 1;
+  }
+}
+@container page (min-width: 49rem) {
+  [data-slot="card-grid"][data-min="24rem"]:has(> [data-slot="card"] > [data-slot="card-header"] [data-slot="card-action"] :is(button, a, input, [data-slot="skeleton"]):not([data-size$="xs"], [data-slot="entity-chip"]))
+    > [data-slot="card"] > [data-slot="card-header"] {
+    --card-row-lift: 1;
+  }
+}
+@container page (min-width: 57rem) {
+  [data-slot="card-grid"][data-min="28rem"]:has(> [data-slot="card"] > [data-slot="card-header"] [data-slot="card-action"] :is(button, a, input, [data-slot="skeleton"]):not([data-size$="xs"], [data-slot="entity-chip"]))
+    > [data-slot="card"] > [data-slot="card-header"] {
+    --card-row-lift: 1;
+  }
+}
+
+/* In a card grown level with its neighbour (MainAside), a code block at its end takes the height. */
+[data-slot="main-aside"] [data-slot="card"]:last-child > [data-slot="card-content"]:last-child:has(> [data-slot="code-block"]:last-child) {
+  display: flex;
+  flex-direction: column;
+  flex-grow: 1;
+  > [data-slot="code-block"] {
+    flex: 1 0 auto;
+  }
+}
+
+/* One quiet hairline inside cards, Facts, nested boxes and tables. A nested box
+   is a passive frame: a div with `border-border` (a code block, a record) or a
+   dashed one. Controls keep their own outline, focus and error colours. */
+/* The divider is see-through; the gaps of a strip are the strip's own, not the page. */
+.surface-divided {
+  background: linear-gradient(var(--divider) 0 0) var(--card);
+}
+[data-slot="card"] [data-slot="separator"] {
+  background-color: var(--divider);
+}
+[data-slot="card"] [data-slot="item-list"] {
+  border-top-color: var(--divider);
+}
+[data-slot="card"] > [data-slot="card-header"].border-b,
+[data-slot="card"] > [data-slot="card-footer"],
+[data-slot="card-content"] div.rounded-lg.border:is(.border-border, .border-dashed):not(:has(:focus-visible:not(button))),
+[data-slot="table-footer"] > tr > td {
+  border-color: var(--divider);
+}
+/* Between rows that light up the line is solid, so it looks the same above and
+   below a lit row, and as it did before (docs/COLOR.md, Outlines). */
+[data-slot="card"] .divide-y > :not(:last-child),
+[data-slot="table-body"] > tr > td,
+[data-table-home].divide-y > :not(:last-child) {
+  border-color: var(--row-divider);
+}
+[data-slot="popover-content"] .divide-y > :not(:last-child) {
+  border-color: color-mix(in srgb, var(--line-ink) var(--line-a), var(--surface));
+}
+
+/* Badges & neutral tags: always brighter than local surface behind them */
+[data-slot="badge"] > span:not(.sr-only),
+[data-slot="tag"] > span {
+  text-box-trim: trim-both;
+  text-box-edge: cap alphabetic;
+}
+[data-slot="tag"] > span {
+  padding-block: 0.1875rem;
+  margin-block: -0.1875rem;
+}
+:root :is([data-slot="tag"]:not(.border-transparent), [data-slot="badge"].bg-pill) {
+  border-color: var(--pill-line);
+  color: color-mix(in oklab, var(--foreground) 80%, var(--muted-foreground));
+}
+
+/* ── Card internals (#4 Instrument Cluster + Action Cards 15px/13px + #11 Borderless Split-Tick Plate + #8 Kickers) ── */
+[data-slot="card"]:not([data-widget="kpi-card"]):has(> [data-slot="card-header"]):has(> [data-slot="card-content"]) {
+  gap: var(--surface-pad);
+}
+[data-slot="card"]:not([data-widget="kpi-card"]):has(> [data-slot="card-header"]):has(> [data-slot="card-content"] > [data-slot="item-list"]:first-child) {
+  gap: var(--card-gap);
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) [data-slot="card-header"]:not(.flex) {
+  row-gap: 0.3125rem;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) [data-slot="card-header"] > div:has(> [data-slot="card-title"]):has(> [data-slot="card-description"]) {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3125rem;
+  min-width: 0;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) [data-slot="card-header"] > div:has(> [data-slot="card-title"]):has(> [data-slot="card-description"]) > * {
+  margin-block: 0;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) [data-slot="card-title"] {
+  column-gap: 0.5625rem;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) [data-slot="card-title"] > svg {
+  width: 1.25rem;
+  height: 1.25rem;
+  stroke-width: 1.75;
+  flex-shrink: 0;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) [data-slot="card-title"] > svg:not([class*="text-"]) {
+  color: color-mix(in oklab, var(--foreground) 84%, var(--muted-foreground));
+}
+[data-slot="card"][data-size="sm"]:not([data-widget="kpi-card"]) [data-slot="card-title"] > svg {
+  width: 1rem;
+  height: 1rem;
+  stroke-width: 1.85;
+}
+/* A block of title and description starts level with the actions beside it. */
+[data-slot="card"]:not([data-widget="kpi-card"]) [data-slot="card-header"].flex:has(> div > [data-slot="card-title"]) {
+  align-items: flex-start;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) [data-slot="card-header"].flex {
+  column-gap: 1.25rem;
+  row-gap: 0.75rem;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) [data-slot="card-header"].flex > div:has(> [data-slot="card-title"]) {
+  flex: 1 1 22rem;
+  min-width: 0;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) [data-slot="card-header"].flex [data-slot="card-description"] {
+  max-width: 68ch;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) [data-slot="card-header"].flex > div:last-child:not(:has(> [data-slot="card-title"])) {
+  flex-shrink: 0;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]):has(> [data-slot="card-header"]) > [data-slot="card-content"] > [data-slot="item-list"]:first-child {
+  margin-top: 0;
+}
+
+/* Split-Tick Record Frame inside CardContent (plain 66% outline, 12px equal padding, unified split copy bar, full-height divider) */
+[data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border.border-border:not(.border-dashed, .bg-control-readonly, .bg-muted) {
+  background-color: transparent;
+  border-color: var(--divider);
+  border-radius: var(--radius-xl);
+  padding: 0.75rem;
+  column-gap: 1.5rem;
+  row-gap: 0.625rem;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border.border-border:not(.border-dashed, .bg-control-readonly, .bg-muted) > .min-w-0 {
+  flex: 1 1 18rem;
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border.border-border:not(.border-dashed, .bg-control-readonly, .bg-muted) > .min-w-0 > * {
+  margin-block: 0;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border.border-border:not(.border-dashed, .bg-control-readonly, .bg-muted) > .min-w-0 > :first-child {
+  gap: 0.375rem;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border.border-border:not(.border-dashed, .bg-control-readonly, .bg-muted) > .min-w-0 > div:has(> .font-mono):has(> button[data-size="icon-sm"]) {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  width: fit-content;
+  max-width: 100%;
+  min-width: 0;
+  gap: 0;
+  min-height: 1.75rem;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  background-color: color-mix(in srgb, var(--wash) calc(var(--readonly-a) * 1.4), var(--card));
+  transition:
+    background-color var(--transition-duration-150) var(--ease-out),
+    border-color var(--transition-duration-150) var(--ease-out);
+}
+:is(:root:not(.dark), .light) [data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border.border-border:not(.border-dashed, .bg-control-readonly, .bg-muted) > .min-w-0 > div:has(> .font-mono):has(> button[data-size="icon-sm"]) {
+  background-color: color-mix(in srgb, var(--wash) calc(var(--readonly-a) * 1.2), var(--card));
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border.border-border:not(.border-dashed, .bg-control-readonly, .bg-muted) > .min-w-0 > div:has(> .font-mono):has(> button[data-size="icon-sm"]) > .font-mono {
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 0.1875rem 0.625rem;
+  font-size: 0.8125rem;
+  line-height: 1.25rem;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "zero" 1;
+  user-select: all;
+  color: color-mix(in oklab, var(--foreground) 88%, var(--muted-foreground));
+  transition: color var(--transition-duration-150) var(--ease-out);
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border.border-border:not(.border-dashed, .bg-control-readonly, .bg-muted) > .min-w-0 > div:has(> .font-mono):has(> button[data-size="icon-sm"]) > button[data-size="icon-sm"] {
+  flex-shrink: 0;
+  width: 1.75rem;
+  height: 1.625rem;
+  margin: 0;
+  border: 0;
+  border-inline-start: 1px solid color-mix(in srgb, var(--line-ink) calc(var(--line-a) * 0.72), transparent);
+  border-radius: 0 max(0px, calc(var(--radius-md) - 1px)) max(0px, calc(var(--radius-md) - 1px)) 0;
+  background-color: transparent;
+  color: var(--muted-foreground);
+  box-shadow: none;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border.border-border:not(.border-dashed, .bg-control-readonly, .bg-muted) > .min-w-0 > div:has(> .font-mono):has(> button[data-size="icon-sm"]:focus-visible) {
+  border-color: var(--input);
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border.border-border:not(.border-dashed, .bg-control-readonly, .bg-muted) > .min-w-0 > div:has(> .font-mono):has(> button[data-size="icon-sm"]:focus-visible) > .font-mono {
+  color: var(--foreground);
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border.border-border:not(.border-dashed, .bg-control-readonly, .bg-muted) > .min-w-0 > div:has(> .font-mono):has(> button[data-size="icon-sm"]) > button[data-size="icon-sm"]:focus-visible {
+  border-inline-start-color: var(--input);
+  background-color: var(--state-hover);
+  color: var(--foreground);
+}
+@media (hover: hover) {
+  [data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border.border-border:not(.border-dashed, .bg-control-readonly, .bg-muted) > .min-w-0 > div:has(> .font-mono):has(> button[data-size="icon-sm"]:hover) {
+    border-color: var(--input);
+  }
+  [data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border.border-border:not(.border-dashed, .bg-control-readonly, .bg-muted) > .min-w-0 > div:has(> .font-mono):has(> button[data-size="icon-sm"]:hover) > .font-mono {
+    color: var(--foreground);
+  }
+  [data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border.border-border:not(.border-dashed, .bg-control-readonly, .bg-muted) > .min-w-0 > div:has(> .font-mono):has(> button[data-size="icon-sm"]) > button[data-size="icon-sm"]:hover {
+    border-inline-start-color: var(--input);
+    background-color: var(--state-hover);
+    color: var(--foreground);
+  }
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border.border-border:not(.border-dashed, .bg-control-readonly, .bg-muted) > .text-right {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.3125rem;
+  text-align: left;
+  line-height: 1.125rem;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+  min-width: 12.25rem;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border.border-border:not(.border-dashed, .bg-control-readonly, .bg-muted) > .text-right > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.875rem;
+  font-size: 0.6875rem;
+  font-weight: var(--font-weight-medium, 500);
+  text-transform: uppercase;
+  letter-spacing: 0.055em;
+}
+[data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border.border-border:not(.border-dashed, .bg-control-readonly, .bg-muted) > .text-right time {
+  font-size: 0.75rem;
+  font-weight: var(--font-weight-medium, 500);
+  text-transform: none;
+  letter-spacing: normal;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+@media (min-width: 40rem) {
+  [data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border.border-border:not(.border-dashed, .bg-control-readonly, .bg-muted) > .text-right {
+    align-self: stretch;
+    padding-inline-start: 1.125rem;
+  }
+  [data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border.border-border:not(.border-dashed, .bg-control-readonly, .bg-muted) > .text-right::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: 0;
+    inset-block: 0;
+    width: 1px;
+    background-color: var(--divider);
+  }
+}
+
+/* The kicker: the small caps label over a figure or a value (KpiCard, Facts,
+   StatGrid, DefinitionList). The one place capitals and 11px are allowed. */
+@utility kicker {
+  font-size: 0.6875rem;
+  line-height: 1rem;
+  font-weight: var(--font-weight-medium, 500);
+  letter-spacing: 0.055em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+
+/* StatGrid kicker labels & 13px optical mono parity inside cards/Facts/Definitions */
+[data-slot="stat-grid-list"] > div > [data-slot="cut-text"]:first-child {
+  font-size: 0.6875rem;
+  line-height: 1rem;
+  height: auto;
+  font-weight: var(--font-weight-medium, 500);
+  text-transform: uppercase;
+  letter-spacing: 0.055em;
+  color: var(--muted-foreground);
+}
+[data-slot="facts-list"] [data-slot="figure-line"] > span:first-child .font-mono,
+[data-slot="definition-list"] .font-mono:not(input, textarea),
+[data-slot="card-content"] .font-mono:not(input, textarea):not(pre):not(pre *):not([data-slot="tag"]) {
+  font-size: 0.8125rem;
+  line-height: 1.25rem;
+  letter-spacing: -0.01em;
+  font-feature-settings: "zero" 1;
+}
+[data-slot="facts-list"] [data-slot="figure-line"] > span:first-child .font-mono {
+  font-weight: var(--font-weight-medium, 500);
+}
+[data-slot="facts-list"] [data-slot="figure-note"] .font-mono {
+  font-size: 0.75rem;
+  font-feature-settings: "zero" 1;
+}
+
+/* ── A strip of figures (Facts, StatGrid, KpiStrip): one look. A cell is 69px with
+   one line of figure; the label and the figure stand in its optical middle. In one
+   row of three or four the hairlines meet the gaps of the cards below. ── */
+:is([data-slot="facts"], [data-slot="stat-grid"], [data-slot="kpi-strip"]) > .surface-divided > * {
+  row-gap: 0.0625rem;
+  padding-top: calc(var(--strip-py) + 0.1875rem);
+  padding-bottom: calc(var(--strip-py) + 0.0625rem);
+}
+/* A chip's outline stands 9px under the label's letters: four more pixels than a
+   line of text gets, and no more, or the plain values beside it drift off their
+   labels. The whole strip takes them, so its values stay on one line. */
+:is([data-slot="facts"], [data-slot="stat-grid"], [data-slot="kpi-strip"])
+  > .surface-divided:has([data-slot="figure-line"] > :first-child :is([data-slot="entity-chip"], [data-slot="badge"], [data-slot="tag"], [data-slot="avatar"], [data-boxed]))
+  > * {
+  row-gap: 0.3125rem;
+}
+/* The same 9px over a chip in a list of definitions: its own pair in one column,
+   all of them where pairs share a row (from the widths DefinitionList has columns). */
+[data-slot="definition"]:has(dd :is([data-slot="entity-chip"], [data-slot="badge"], [data-slot="tag"], [data-slot="avatar"], [data-boxed])) {
+  row-gap: 0.4375rem;
+}
+@container (min-width: 22rem) {
+  [data-slot="definition-list"]:not([data-columns="1"]):has(dd :is([data-slot="entity-chip"], [data-slot="badge"], [data-slot="tag"], [data-slot="avatar"], [data-boxed])) > [data-slot="definition"] {
+    row-gap: 0.4375rem;
+  }
+}
+@container (min-width: 18rem) {
+  [data-slot="definition-list"]:not([data-columns="1"], :has([data-slot="entity-chip"])):has(dd :is([data-slot="entity-chip"], [data-slot="badge"], [data-slot="tag"], [data-slot="avatar"], [data-boxed])) > [data-slot="definition"] {
+    row-gap: 0.4375rem;
+  }
+}
+@container (min-width: 48rem) {
+  :is([data-slot="facts"], [data-slot="stat-grid"], [data-slot="kpi-strip"]) > .surface-divided:not([data-wide]) {
+    --strip-3: calc((100% - 2 * var(--card-gap)) / 3);
+    --strip-4: calc((100% - 3 * var(--card-gap)) / 4);
+    &:has(> :nth-child(3):last-child) {
+      grid-auto-flow: row;
+      grid-template-columns:
+        calc(var(--strip-3) + var(--card-gap) / 2)
+        calc(var(--strip-3) + var(--card-gap) - 1px)
+        minmax(0, 1fr);
+    }
+    &:has(> :nth-child(4):last-child) {
+      grid-auto-flow: row;
+      grid-template-columns:
+        calc(var(--strip-4) + var(--card-gap) / 2)
+        repeat(2, calc(var(--strip-4) + var(--card-gap) - 1px))
+        minmax(0, 1fr);
+    }
+  }
+  /* Beside a wide fact the hairlines lie on their neighbour and take no room,
+     so chips that fit its two shares do not fold for a pixel. */
+  [data-slot="facts"] > .surface-divided[data-wide] {
+    gap: 0;
+    & > :not(:first-child) {
+      box-shadow: -1px 0 var(--surface-line);
+    }
+  }
+}
+
+/* ── ItemList 2-Up Hairline Directory on wide cards (odd last item stays 1-col with empty right space) ── */
+[data-slot="card"] > [data-slot="card-content"]:has(> [data-slot="item-list"]) {
+  container: item-list-host / inline-size;
+}
+@container item-list-host (min-width: 50rem) {
+  [data-slot="card"] [data-slot="item-list"]:has(> li:nth-child(2)) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  [data-slot="card"] [data-slot="item-list"]:has(> li:nth-child(2)) > li {
+    padding-block: 0.75rem;
+    border-bottom: 1px solid var(--divider);
+    border-inline-end: 0;
+    border-radius: 0;
+  }
+  [data-slot="card"] [data-slot="item-list"]:has(> li:nth-child(2)) > li > svg {
+    align-self: center;
+    margin-top: 0;
+  }
+  [data-slot="card"] [data-slot="item-list"]:has(> li:nth-child(2)) > li:nth-child(odd) {
+    border-inline-end: 1px solid var(--divider);
+  }
+  [data-slot="card"] [data-slot="item-list"]:has(> li:nth-child(2)) > li:last-child,
+  [data-slot="card"] [data-slot="item-list"]:has(> li:nth-child(2)) > li:nth-last-child(2):nth-child(odd) {
+    border-bottom-width: 0;
+  }
+  [data-slot="card"]:not(:has(> [data-slot="card-footer"])) > [data-slot="card-content"] > [data-slot="item-list"]:has(> li:nth-child(2)):last-child > li:nth-last-child(2):nth-child(odd),
+  [data-slot="card"]:not(:has(> [data-slot="card-footer"])) > [data-slot="card-content"] > [data-slot="item-list"]:has(> li:nth-child(2)):last-child > li:last-child:nth-child(odd) {
+    border-bottom-left-radius: var(--radius-xl);
+    border-bottom-right-radius: 0;
+  }
+  [data-slot="card"]:not(:has(> [data-slot="card-footer"])) > [data-slot="card-content"] > [data-slot="item-list"]:has(> li:nth-child(2)):last-child > li:last-child:nth-child(even) {
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: var(--radius-xl);
+  }
 }

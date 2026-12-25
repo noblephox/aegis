@@ -43,7 +43,7 @@ export const ACCENT_DATA = [
   {
     "id": "ash",
     "label": "Ash",
-    "description": "The base itself: its text colour as the button.",
+    "description": "The base itself: a button in its text colour, a step softer in Dark.",
     "swatch": {
       "light": {
         "crisp": {
@@ -61,16 +61,16 @@ export const ACCENT_DATA = [
       },
       "dark": {
         "crisp": {
-          "fill": "oklch(0.936 0 0)",
-          "ink": "oklch(0.205 0 0)"
+          "fill": "oklch(0.875 0 0)",
+          "ink": "oklch(0.214 0 0)"
         },
         "balanced": {
-          "fill": "oklch(0.92 0 0)",
-          "ink": "oklch(0.226 0 0)"
+          "fill": "oklch(0.875 0 0)",
+          "ink": "oklch(0.235 0 0)"
         },
         "soft": {
-          "fill": "oklch(0.909 0 0)",
-          "ink": "oklch(0.252 0 0)"
+          "fill": "oklch(0.875 0 0)",
+          "ink": "oklch(0.258 0 0)"
         }
       }
     }
@@ -837,66 +837,66 @@ export const LEVEL_DATA = [
 export const PAGE_BG = {
   "light": {
     "crisp": {
-      "graphite": "#efefef",
-      "clay": "#f2efed",
-      "sand": "#f1efec",
-      "moss": "#eef0ed",
-      "mist": "#ecf1f0",
-      "steel": "#ecf0f2",
-      "dusk": "#efeff2",
-      "heather": "#f2eff2"
+      "graphite": "#eeeeee",
+      "clay": "#f1edeb",
+      "sand": "#f0eeea",
+      "moss": "#ecefeb",
+      "mist": "#eaefee",
+      "steel": "#ebeff1",
+      "dusk": "#edeef1",
+      "heather": "#f0edf0"
     },
     "balanced": {
-      "graphite": "#f2f2f2",
-      "clay": "#f9f0ea",
-      "sand": "#f7f1e7",
-      "moss": "#edf4eb",
-      "mist": "#e7f4f2",
-      "steel": "#e9f3f9",
-      "dusk": "#f0f1f9",
-      "heather": "#f8eff8"
+      "graphite": "#f0f0f0",
+      "clay": "#f8efe9",
+      "sand": "#f5f0e6",
+      "moss": "#ebf2e9",
+      "mist": "#e6f3f1",
+      "steel": "#e7f2f7",
+      "dusk": "#eef0f8",
+      "heather": "#f6eef6"
     },
     "soft": {
-      "graphite": "#f3f3f3",
-      "clay": "#fef1e8",
-      "sand": "#fbf2e2",
-      "moss": "#ebf7e8",
-      "mist": "#e2f8f4",
-      "steel": "#e5f6fe",
-      "dusk": "#f0f3fe",
-      "heather": "#fdeffd"
+      "graphite": "#f2f2f2",
+      "clay": "#feefe5",
+      "sand": "#faf1e1",
+      "moss": "#eaf5e6",
+      "mist": "#e1f7f3",
+      "steel": "#e3f5fd",
+      "dusk": "#eff2fe",
+      "heather": "#fceefc"
     }
   },
   "dark": {
     "crisp": {
-      "graphite": "#050505",
-      "clay": "#050404",
-      "sand": "#050504",
-      "moss": "#040504",
-      "mist": "#040505",
-      "steel": "#040506",
-      "dusk": "#040506",
-      "heather": "#050405"
+      "graphite": "#070707",
+      "clay": "#070606",
+      "sand": "#070605",
+      "moss": "#060706",
+      "mist": "#060707",
+      "steel": "#060708",
+      "dusk": "#060608",
+      "heather": "#070607"
     },
     "balanced": {
-      "graphite": "#0e0e0e",
-      "clay": "#120d0a",
-      "sand": "#110e0a",
-      "moss": "#0c100c",
-      "mist": "#0a100f",
-      "steel": "#0a0f12",
-      "dusk": "#0d0e13",
-      "heather": "#100d10"
+      "graphite": "#0d0d0d",
+      "clay": "#100b09",
+      "sand": "#0f0c08",
+      "moss": "#0b0e0a",
+      "mist": "#080e0d",
+      "steel": "#090e10",
+      "dusk": "#0b0c11",
+      "heather": "#0f0b0f"
     },
     "soft": {
-      "graphite": "#181818",
-      "clay": "#1e1611",
-      "sand": "#1c1810",
-      "moss": "#151a13",
-      "mist": "#101b19",
-      "steel": "#101a1e",
-      "dusk": "#161820",
-      "heather": "#1c151c"
+      "graphite": "#151515",
+      "clay": "#1b130e",
+      "sand": "#19150d",
+      "moss": "#121810",
+      "mist": "#0d1817",
+      "steel": "#0e171b",
+      "dusk": "#13151d",
+      "heather": "#191319"
     }
   }
 } as const

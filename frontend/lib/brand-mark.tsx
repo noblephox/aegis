@@ -6,9 +6,11 @@ const DEFAULT_TILE = "#18181b"
 const DEFAULT_GLYPH = "#fafafa"
 
 /**
- * Generates the favicon (`app/icon.tsx`) and Apple touch icon
- * (`app/apple-icon.tsx`) using pure SVG geometry — no dependency on
- * `lucide-react` internals and configurable through `ashyMeta.brand`.
+ * Draws the product's tile as a picture, in the colours of `ashyMeta.brand`.
+ * Nothing uses it as shipped: the favicon and the Apple touch icon are the
+ * files `app/icon.svg` and `app/apple-icon.png`. To draw them instead, delete
+ * the two and add `app/icon.tsx` (`export default () => brandMark(32)`) and
+ * `app/apple-icon.tsx` (`brandMark(180, { rounded: false })`).
  */
 export function brandMark(
   size: number,

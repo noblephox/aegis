@@ -3,7 +3,6 @@
 import { type CSSProperties, useCallback, useId, useState } from "react"
 import dynamic from "next/dynamic"
 
-import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 
 import type { CodeLanguage, CompletionSource } from "./code-editor-impl"
@@ -13,19 +12,15 @@ export type { CodeLanguage, CompletionSource } from "./code-editor-impl"
 /**
  * CodeMirror is ~150 kB gzipped: it loads only on the screens that render a
  * CodeEditor, in its own chunk, never in the shared bundle; each language's
- * grammar is a chunk of its own. The frame below already holds the editor's
- * final height; the loading state only fills it, so nothing under the editor
- * moves when CodeMirror arrives.
+ * grammar is a chunk of its own. Until then the frame shows the code itself, in
+ * plain ink on the editor's lines: no placeholder after the page's own, and
+ * nothing under the editor moves when CodeMirror arrives.
  */
 const loading = () => (
-  <div
-    role="status"
-    className="grid animate-skeleton-in content-start p-2.5"
-  >
-    {/* A live region reads its contents, not its label. */}
-    <span className="sr-only">Loading the editor...</span>
-    <Skeleton className="h-16 w-full rounded-md" />
-  </div>
+  // A live region reads its contents, not its label.
+  <span role="status" className="sr-only">
+    Loading the editor...
+  </span>
 )
 
 const Impl = {
@@ -39,8 +34,8 @@ const Impl = {
 
 /**
  * Mirrors CodeMirror's gutter + wrapped line geometry (12px mono on a 20px line,
- * 8px vertical padding, hanging indent on md+) so the frame reserves the exact
- * final height — including wrapped lines — while the dynamic chunk loads.
+ * 8px vertical padding, hanging indent on md+) so the code stands where the editor
+ * will put it, wrapped lines too, while the dynamic chunk loads.
  */
 const INDENT_STEP: Record<CodeLanguage, number> = { python: 4, json: 2 }
 const MAX_RESERVE_LINES = 23
@@ -97,7 +92,7 @@ export function CodeEditor({
       data-invalid={invalid || undefined}
       translate="no"
       className={cn(
-        "relative grid min-w-0 grid-cols-[minmax(0,1fr)] overflow-clip rounded-lg border border-input bg-control bg-clip-padding shadow-control transition-[color,background-color,border-color,box-shadow] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] not-has-[.cm-search:focus-within]:focus-within:border-ring not-has-[.cm-search:focus-within]:focus-within:ring-3 not-has-[.cm-search:focus-within]:focus-within:ring-halo",
+        "relative grid min-w-0 grid-cols-[minmax(0,1fr)] overflow-clip rounded-lg border border-input bg-control bg-clip-border shadow-control transition-[color,background-color,border-color,box-shadow] duration-150 ease-out not-has-[.cm-search:focus-within]:focus-within:border-ring not-has-[.cm-search:focus-within]:focus-within:ring-3 not-has-[.cm-search:focus-within]:focus-within:ring-halo",
         !readOnly && !invalid && "hover:not-focus-within:border-control-set-line",
         readOnly && "border-border bg-control-readonly",
         invalid &&
@@ -114,11 +109,13 @@ export function CodeEditor({
         <div
           aria-hidden="true"
           data-slot="code-editor-sizer"
-          style={{ minHeight: minHeight ?? "16rem" }}
-          className="pointer-events-none invisible col-start-1 row-start-1 flex min-w-0 select-none font-mono text-xs leading-5"
+          // CodeMirror's own size: `text-xs` is 13px in a card's content.
+          style={{ minHeight: minHeight ?? "16rem", fontSize: "0.75rem" }}
+          className="pointer-events-none col-start-1 row-start-1 flex min-w-0 font-mono text-xs leading-5 select-none"
         >
-          <div className="shrink-0 border-r border-transparent py-2 pr-[3px] pl-[5px] min-w-5 text-right whitespace-nowrap">
-            {allLines.length}
+          {/* As wide as the last number; a line's own number stands with it. */}
+          <div className="min-w-5 shrink-0 border-r border-border py-2 pr-[3px] pl-[5px] text-right whitespace-nowrap">
+            <span className="invisible">{allLines.length}</span>
           </div>
           <div className="min-w-0 flex-1 py-2">
             {reserveLines.map((line, index) => {
@@ -128,12 +125,13 @@ export function CodeEditor({
                 "--cm-ti": `-${cols}ch`,
               } as CSSProperties
               return (
-                <div
-                  key={index}
-                  style={style}
-                  className="min-h-5 overflow-hidden pr-0.5 pl-1.5 whitespace-pre md:overflow-visible md:pl-(--cm-pl) md:whitespace-break-spaces md:[overflow-wrap:anywhere] md:[text-indent:var(--cm-ti)]"
-                >
-                  {line || "\u200b"}
+                <div key={index} style={style} className="relative">
+                  <span className="absolute right-[calc(100%+4px)] text-placeholder">
+                    {index + 1}
+                  </span>
+                  <div className="min-h-5 overflow-hidden pr-0.5 pl-1.5 whitespace-pre md:overflow-visible md:pl-(--cm-pl) md:[text-indent:var(--cm-ti)] md:[overflow-wrap:anywhere] md:whitespace-break-spaces">
+                    {line || "\u200b"}
+                  </div>
                 </div>
               )
             })}

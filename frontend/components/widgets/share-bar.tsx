@@ -103,7 +103,7 @@ export function ShareBar({
               aria-hidden
               data-empty={active ? undefined : ""}
               className={cn(
-                "rounded-full transition-[width,opacity,margin-left] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+                "rounded-full transition-[width,opacity,margin-left] duration-300 ease-out motion-reduce:transition-none",
                 active ? "min-w-1 opacity-100" : "min-w-0 opacity-0",
                 active && index > firstActiveIndex && "ml-0.5"
               )}

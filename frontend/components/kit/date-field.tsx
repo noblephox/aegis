@@ -28,7 +28,7 @@ import {
   filterTriggerClass,
   useFilterField,
 } from "@/components/kit/filter-context"
-import { useFormPopoverLayout } from "@/components/kit/form-bar"
+import { isSaveChord, useFormPopoverLayout } from "@/components/kit/form-bar"
 import {
   useFormFieldCheck,
   useFormFieldDirty,
@@ -69,16 +69,29 @@ export function UnifiedCalendarSkeleton({
     <div
       aria-busy="true"
       className={cn(
-        "flex w-[294px] flex-col overflow-clip rounded-[inherit] pointer-coarse:w-[322px] sm:h-[min(337px,var(--available-height,337px))] sm:w-[430px] sm:flex-row sm:pointer-coarse:h-auto sm:pointer-coarse:w-[458px]",
+        "flex w-[294px] flex-col overflow-clip rounded-[inherit] sm:h-[min(337px,var(--available-height,337px))] sm:w-[430px] sm:flex-row pointer-coarse:w-[322px] sm:pointer-coarse:h-auto sm:pointer-coarse:w-[458px]",
         delayed && "animate-skeleton-in"
       )}
     >
-      <div className="order-2 flex w-[294px] shrink-0 flex-col border-t border-border bg-overlay-band p-2 max-sm:pointer-coarse:w-[322px] sm:order-1 sm:w-[136px] sm:border-t-0 sm:border-r">
-        <Skeleton className="h-14 w-full rounded-lg sm:h-full" />
+      {/* The rail of presets with its button, as high as the calendar's own. */}
+      <div className="order-2 flex w-[294px] shrink-0 flex-col gap-1.5 border-t border-border bg-overlay-band p-2 sm:order-1 sm:w-[136px] sm:border-t-0 sm:border-r max-sm:pointer-coarse:w-[322px]">
+        <div className="grid grid-cols-3 gap-1 sm:grid-cols-1 sm:gap-0.5 sm:pointer-coarse:gap-1">
+          {Array.from({ length: 6 }, (_, index) => (
+            <div
+              key={index}
+              className="flex h-8 items-center px-2 pointer-coarse:h-10"
+            >
+              <Skeleton className="h-3.5 w-full" />
+            </div>
+          ))}
+        </div>
+        <div className="border-t border-border pt-1.5 sm:mt-auto sm:pt-2">
+          <Skeleton className="h-8 w-full rounded-lg pointer-coarse:h-10" />
+        </div>
       </div>
-      <div className="order-1 flex w-[294px] flex-1 flex-col gap-3 p-3 pointer-coarse:w-[322px] sm:order-2">
+      <div className="order-1 flex w-[294px] flex-1 flex-col gap-3 p-3 sm:order-2 pointer-coarse:w-[322px]">
         <Skeleton className="h-7 w-32 shrink-0 rounded-md" />
-        <Skeleton className="min-h-60 w-full flex-1 rounded-lg" />
+        <Skeleton className="min-h-68.25 w-full flex-1 rounded-lg sm:not-pointer-coarse:min-h-0 pointer-coarse:min-h-76.25" />
       </div>
     </div>
   )
@@ -137,7 +150,7 @@ export function LazyUnifiedCalendar(
       delayMs={150}
       minVisibleMs={450}
       fadeOutMs={200}
-      className="min-h-[min(337px,var(--available-height,337px))] w-[294px] pointer-coarse:w-[322px] sm:w-[430px] sm:pointer-coarse:w-[458px]"
+      className="min-h-[min(337px,var(--available-height,337px))] w-[294px] sm:w-[430px] pointer-coarse:w-[322px] sm:pointer-coarse:w-[458px]"
     >
       {Panel ? <Panel {...props} /> : null}
     </LoadingGate>
@@ -169,12 +182,12 @@ export function longestDayLength() {
 }
 
 /**
- * How wide a date field grows in a form column: its longest text, the icon
- * and the ×, never the column's 700px (docs/DESIGN_GUIDELINES.md §5). A phone
- * gives it the full width; a caller widens it with `max-w-none`.
+ * How wide a date field grows: its longest text, the icon and the ×. A form
+ * (`FieldRow`, `FieldGroup`) sets its width instead (`--field-w`), so it ends
+ * where its neighbours do; a phone gives it the full width.
  */
 export const DATE_FIELD_CAP =
-  "max-w-[min(100%,var(--date-field-w))] max-sm:max-w-full"
+  "max-w-[min(100%,var(--field-w,var(--date-field-w)))] max-sm:max-w-full"
 export function dateFieldCap(chars: number) {
   return {
     "--date-field-w": `calc(${chars}ch + 4.5rem)`,
@@ -277,7 +290,11 @@ export function DateField({
   const invalid = invalidProp ?? ariaInvalid
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
   const isOpenControlled = openProp !== undefined
-  const open = isDisabled ? false : isOpenControlled ? openProp : uncontrolledOpen
+  const open = isDisabled
+    ? false
+    : isOpenControlled
+      ? openProp
+      : uncontrolledOpen
   const setOpen = useCallback(
     (next: boolean) => {
       if (!isOpenControlled) setUncontrolledOpen(next)
@@ -457,11 +474,13 @@ export function DateField({
             "has-[>svg:first-child:not(:last-child)]:pl-2.5 has-[>svg:last-child:not(:first-child)]:pr-2",
             showTriggerClear
               ? cn(
-                  "pr-8 in-data-[slot=date-time-field]:pointer-fine:pr-7",
-                  size === "default" && TOUCH_CLEAR_PADDING
+                  "pr-8 in-data-[slot=date-time-field]:sm:pointer-fine:pr-[27px]",
+                  size === "default" && TOUCH_CLEAR_PADDING,
+                  // Beside a time the date ends where the × begins.
+                  "in-data-[slot=date-time-field]:sm:pointer-coarse:pr-8"
                 )
               : !field && "pr-2",
-            "justify-start gap-1.5 border-input text-sm font-normal tabular-nums disabled:cursor-not-allowed disabled:opacity-(--disabled-opacity) in-data-[slot=date-time-field]:gap-1 in-data-[slot=date-time-field]:pl-2 in-data-[slot=date-time-field]:has-[>svg:first-child:not(:last-child)]:pl-2",
+            "justify-start gap-1.5 border-input text-sm font-normal tabular-nums disabled:cursor-not-allowed disabled:opacity-(--disabled-opacity)",
             !field && "text-foreground",
             !field && size === "default" && TOUCH_FIELD,
             !effectiveClearable && !field && DATE_FIELD_CAP,
@@ -475,17 +494,18 @@ export function DateField({
       {!field?.valueOnly ? (
         <CalendarIcon
           className={cn(
-            "size-3.5 shrink-0 transition-colors duration-150",
-            field
-              ? "text-current"
-              : cn(
-                  "text-muted-foreground",
-                  !isDisabled &&
-                    (effectiveClearable
-                      ? "group-hover/date-field:text-foreground"
-                      : "group-hover/button:text-foreground"),
-                  (Boolean(display) || open) && "text-foreground"
-                )
+            "size-3.5 shrink-0",
+            // On touch, a date and time too narrow for both keep the date whole.
+            "sm:pointer-coarse:@max-[231px]/date-time:hidden",
+            !field &&
+              cn(
+                "text-muted-foreground transition-colors duration-150",
+                !isDisabled &&
+                  (effectiveClearable
+                    ? "group-hover/date-field:text-foreground"
+                    : "group-hover/button:text-foreground"),
+                (Boolean(display) || open) && "text-foreground"
+              )
           )}
           aria-hidden="true"
         />
@@ -536,11 +556,11 @@ export function DateField({
       !(field?.active && field.clearable) ? (
         <ChevronDownIcon
           className={cn(
-            "ml-auto size-4 shrink-0 transition-[color,rotate] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
+            "ml-auto size-4 shrink-0 duration-150 ease-out",
             field
-              ? "text-current"
+              ? "transition-[rotate]"
               : cn(
-                  "text-muted-foreground",
+                  "text-muted-foreground transition-[color,rotate]",
                   !isDisabled &&
                     (effectiveClearable
                       ? "group-hover/date-field:text-foreground"
@@ -587,7 +607,7 @@ export function DateField({
                 triggerRef.current?.focus()
               }}
               className={cn(
-                "absolute right-[3px]",
+                "absolute right-1",
                 size === "default" && TOUCH_CLEAR
               )}
             />
@@ -636,15 +656,26 @@ export function DateField({
 /** 24-hour "HH:MM". */
 const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/
 
+/**
+ * "0930", "930", "9:30" and "09.30" as "09:30", or nothing: a phone's number
+ * keypad has no colon.
+ */
+function readTime(text: string): string | null {
+  const [, hours, minutes] = /^(\d{1,2})[:.]?(\d{2})$/.exec(text) ?? []
+  const time = `${hours?.padStart(2, "0")}:${minutes}`
+  return TIME.test(time) ? time : null
+}
+
 function invalidTimeMessage(committedTime: string): string {
   return committedTime
-    ? `A time from 00:00 to 23:59; ${committedTime} is still set.`
-    : "Enter a time from 00:00 to 23:59."
+    ? `A time from 00:00 to 23:59; ${committedTime} is still set`
+    : "Enter a time from 00:00 to 23:59"
 }
 
 /**
  * A UTC day + time: `DateField` and a 5-character `HH:MM` text input, one
- * row, both the same height. Value `"YYYY-MM-DDTHH:MM"`, `""` = none.
+ * row, both the same height. Value `"YYYY-MM-DDTHH:MM"`, `""` = none. Digits
+ * alone are enough: "930" becomes "09:30" on leaving the box, Enter or ⌘S.
  */
 export function DateTimeField({
   id,
@@ -727,6 +758,8 @@ export function DateTimeField({
   const timeErrorMessage = timeError ? invalidTimeMessage(time) : null
   const draftRef = useRef<string | null>(null)
   const timeRef = useRef(time)
+  /** The press under way brings the focus into the time box. */
+  const entersRef = useRef(false)
   const latestOnTimeErrorChange = useRef(onTimeErrorChange)
   const lastReportedError = useRef<string | null | undefined>(undefined)
 
@@ -753,7 +786,7 @@ export function DateTimeField({
     []
   )
 
-  useFormFieldDirty(draft !== null && draft !== "" && draft !== time)
+  useFormFieldDirty(Boolean(draft) && (readTime(draft!) ?? draft) !== time)
 
   useFormFieldReset(() => {
     draftRef.current = null
@@ -782,6 +815,33 @@ export function DateTimeField({
     return null
   })
 
+  const commitTime = (next: string) => {
+    const targetDay = day || clampedTodayIso
+    // Without a day to put it on, the time waits in the box.
+    draftRef.current = targetDay ? null : next
+    setDraft(draftRef.current)
+    setTimeError(false)
+    reportTimeError(null)
+    if (targetDay) onChange(`${targetDay}T${next}`)
+  }
+
+  /** Typing is done: read the box, or say what is wrong with it. */
+  const finishTime = () => {
+    const text = draftRef.current
+    const read = text && readTime(text)
+    if (read) {
+      commitTime(read)
+    } else if (text) {
+      setTimeError(true)
+      reportTimeError(invalidTimeMessage(timeRef.current))
+    } else {
+      draftRef.current = null
+      setDraft(null)
+      setTimeError(false)
+      reportTimeError(null)
+    }
+  }
+
   const errorId = useId()
   const timeDescribedBy =
     [describedBy, timeError && !onTimeErrorChange ? errorId : null]
@@ -794,7 +854,14 @@ export function DateTimeField({
         role="group"
         aria-label={label}
         title={title}
-        className="flex min-w-0 items-center gap-1"
+        className={cn(
+          "flex min-w-0 items-center gap-1",
+          // In a form the pair takes the width, and the date what the time leaves.
+          "in-data-[slot=field-group]:*:[--field-w:100%] in-data-[slot=field-row]:*:[--field-w:100%] sm:max-w-(--field-w)",
+          // A container has no width of its own: the second class gives it one
+          // where the field is as wide as its content.
+          "in-data-[slot=field]:sm:pointer-coarse:@container/date-time in-data-[slot=field]:sm:pointer-coarse:[contain-intrinsic-inline-size:14.5rem]"
+        )}
       >
         <DateField
           id={id}
@@ -822,8 +889,7 @@ export function DateTimeField({
               onChange("")
               return
             }
-            const pickedTime =
-              draft !== null && TIME.test(draft) ? draft : time || defaultTime
+            const pickedTime = (draft && readTime(draft)) || time || defaultTime
             draftRef.current = null
             setDraft(null)
             setTimeError(false)
@@ -837,6 +903,16 @@ export function DateTimeField({
           inputMode="numeric"
           autoComplete="off"
           spellCheck={false}
+          // The press that enters the box takes the whole time, as Tab does: it is
+          // full, and a cursor in it would let nothing in. The next one sets it.
+          onPointerDown={(event) => {
+            entersRef.current = document.activeElement !== event.currentTarget
+          }}
+          onClick={(event) => {
+            if (entersRef.current) event.currentTarget.select()
+            entersRef.current = false
+          }}
+          onDoubleClick={(event) => event.currentTarget.select()}
           maxLength={5}
           placeholder="HH:MM"
           disabled={disabled}
@@ -847,37 +923,30 @@ export function DateTimeField({
             const text = event.target.value
             draftRef.current = text
             setDraft(text)
-            const targetDay = day || clampedTodayIso
-            if (TIME.test(text) && targetDay) {
-              draftRef.current = null
-              setDraft(null)
-              setTimeError(false)
-              reportTimeError(null)
-              onChange(`${targetDay}T${text}`)
-            } else if (timeError && (text === "" || TIME.test(text))) {
+            const read = readTime(text)
+            // Rewritten only once whole or out of focus (typed before the
+            // page had loaded): "123" may become "1230".
+            if (
+              read &&
+              (read === text || event.target !== document.activeElement)
+            ) {
+              commitTime(read)
+            } else if (timeError && (text === "" || read)) {
               setTimeError(false)
               reportTimeError(null)
             }
           }}
-          onBlur={() => {
-            const currentDraft = draftRef.current
-            if (currentDraft === null || currentDraft === "") {
-              draftRef.current = null
-              setDraft(null)
-              setTimeError(false)
-              reportTimeError(null)
-            } else if (!TIME.test(currentDraft)) {
-              setTimeError(true)
-              reportTimeError(invalidTimeMessage(timeRef.current))
-            } else if (day) {
-              draftRef.current = null
-              setDraft(null)
-            }
+          onKeyDown={(event) => {
+            // Before the form is sent: it sends what is committed.
+            if (event.key === "Enter" || isSaveChord(event.nativeEvent))
+              finishTime()
           }}
+          onBlur={finishTime}
           className={cn(
-            "w-15 shrink-0 px-1.5 text-center tabular-nums max-sm:w-20 pointer-coarse:w-20",
+            // No side padding: all of "HH:MM" fits, at 16px too.
+            "w-15 shrink-0 px-0 text-center tabular-nums max-sm:w-20",
             size === "sm"
-              ? "h-7 text-sm max-sm:text-sm pointer-coarse:text-sm in-data-[slot=field]:max-sm:h-7 in-data-[slot=field]:max-sm:text-sm in-data-[slot=field]:pointer-coarse:h-7 in-data-[slot=field]:pointer-coarse:text-sm"
+              ? "h-7 text-sm max-sm:text-sm in-data-[slot=field]:max-sm:h-7 in-data-[slot=field]:max-sm:text-sm pointer-coarse:text-sm in-data-[slot=field]:pointer-coarse:h-7 in-data-[slot=field]:pointer-coarse:text-sm"
               : "h-8"
           )}
         />

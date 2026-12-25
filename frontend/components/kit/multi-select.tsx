@@ -49,7 +49,7 @@ function optionText(option: SelectOption): string {
  * - No internal `Select all` / `Clear` dropdown footer: clearable filters use
  *   the `FilterField` pill's `×` button.
  * - Inside a `FilterField`, drops its own frame in the content-sized pill
- *   (`min-w-[104px]`, growing to fit its value) and sizes its popover to its
+ *   (as wide as its word or its value) and sizes its popover to its
  *   longest option: never narrower than the pill, 208px at least when it
  *   holds a search box, 352px at most. As a form field the list is 208px
  *   (at least its trigger) and never shrinks while open.
@@ -220,7 +220,7 @@ export function MultiSelect({
         ) : asTags ? (
           <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1 py-1">
             {value.map((v) => (
-              <Tag key={v} size="compact" className="bg-label">
+              <Tag key={v} size="compact">
                 {textOf(v)}
               </Tag>
             ))}

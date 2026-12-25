@@ -1,6 +1,6 @@
 /**
- * Row selection, as pure set operations over row ids (DESIGN.md §7
- * Tables). `useRowSelection` wraps these in state; DataTable and ListTable
+ * Row selection, as pure set operations over row ids
+ * (docs/DESIGN_GUIDELINES.md §6). `useRowSelection` wraps these in state; DataTable and ListTable
  * draw the checkboxes.
  *
  * The rules:
@@ -107,27 +107,14 @@ export function prune(
   return rowIds.filter((id) => selected.has(id))
 }
 
-/**
- * Bulk destructive actions over this many rows ask the reader to type the
- * phrase (ConfirmDialog `typeToConfirm`): "delete 12 items".
- */
+/** More rows than this and any bulk action confirms first (`bulkNeedsConfirm`). */
 export const BULK_TYPE_THRESHOLD = 10
-
-export function bulkConfirmPhrase(
-  verb: string,
-  count: number,
-  noun: { one: string; other: string },
-  threshold = BULK_TYPE_THRESHOLD
-): string | undefined {
-  if (count <= threshold) return undefined
-  return `${verb.toLowerCase()} ${count} ${count === 1 ? noun.one : noun.other}`
-}
 
 /**
  * The selected ids that are not among `pageIds` (the rows on screen), in
  * selection order. A server-paged table keeps a selection across pages, so
  * a bulk action can reach rows the operator no longer sees: BulkBar counts
- * them, and the bulk confirm names them (`offPageNote`).
+ * them, and so does the bulk confirm (`confirmNames`, `offPageNote`).
  */
 export function offPage(
   ids: readonly string[],
@@ -143,17 +130,41 @@ export function offPageCount(count: number): string {
   return count === 1 ? "1 on another page" : `${num(count)} on other pages`
 }
 
+/** The first `max` names, then "and N more". */
+function nameList(names: readonly string[], max: number): string {
+  const named = names.slice(0, max).join(", ")
+  return names.length > max
+    ? `${named} and ${num(names.length - max)} more`
+    : named
+}
+
 /**
- * The bulk confirm's line about rows not on screen: "2 of them are on other
- * pages: item-07, item-31." Names up to `max`, then "and N more". "" when none.
+ * What a bulk delete's confirm says goes, inside its sentence: "cache-warmer,
+ * sku-indexer and 10 more (12 on other pages)". Takes the names as the list
+ * shows them, not ids, and how many of them are not on screen.
+ */
+export function confirmNames(
+  names: readonly string[],
+  offPage = 0,
+  max = 10
+): string {
+  const named = nameList(names, max)
+  if (offPage <= 0) return named
+  return `${named} (${names.length === 1 ? "on another page" : offPageCount(offPage)})`
+}
+
+/**
+ * For a confirm that names nothing else, its line about rows not on screen:
+ * "2 of them are on other pages: cache-warmer, tag-classifier." Takes their
+ * names as the list shows them, not ids. Up to `max`, then "and N more". ""
+ * when none.
  */
 export function offPageNote(off: readonly string[], max = 10): string {
   if (!off.length) return ""
-  const named = off.slice(0, max).join(", ")
-  const more = off.length > max ? ` and ${num(off.length - max)} more` : ""
+  const named = nameList(off, max)
   return off.length === 1
     ? `1 of them is on another page: ${named}.`
-    : `${num(off.length)} of them are on other pages: ${named}${more}.`
+    : `${num(off.length)} of them are on other pages: ${named}.`
 }
 
 /** What DataTable / ListTable pass `bulkActions` after the ids. */
@@ -176,7 +187,7 @@ export function bulkNeedsConfirm(
 }
 
 /**
- * A bulk toast's names (DESIGN.md §13: the object in the description):
+ * A bulk toast's names (docs/DESIGN_GUIDELINES.md §8):
  * "item-01, item-02, item-03 +7". The first `max`, then how many more.
  */
 export function namesSummary(ids: readonly string[], max = 3): string {

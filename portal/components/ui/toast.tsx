@@ -1,7 +1,6 @@
 "use client"
 
 import * as React from "react"
-import { ViewTransition } from "react"
 import { Toast as ToastPrimitive } from "@base-ui/react/toast"
 import { cn } from "cn"
 
@@ -20,31 +19,51 @@ const manager = ToastPrimitive.createToastManager()
 
 // Local edit: a toast belongs to the page it was raised on (or the
 // page a create/save redirects to). Each one counts page changes; the
-// second one closes it, so "Selector created" doesn't ride along to the
-// next form as if it were news about that page.
-const pageChanges = new Map<string, number>()
+// second one closes it, so "Created selector" doesn't ride along to the
+// next form as if it were news about that page. One that is updated
+// (Undo: "Restored ...") is news again and starts over.
+const live = new Map<string, { pages: number; timeout?: number }>()
+let held = false
 const toast: typeof manager = {
   ...manager,
   add: (options) => {
-    const id = manager.add(options)
-    pageChanges.set(id, 0)
+    const id = manager.add(held ? { ...options, timeout: 0 } : options)
+    live.set(id, { pages: 0, timeout: options.timeout })
     return id
   },
+  update: (id, updates) => {
+    const entry = live.get(id)
+    if (typeof updates === "function" || !entry)
+      return manager.update(id, updates)
+    entry.pages = 0
+    if ("timeout" in updates) entry.timeout = updates.timeout
+    manager.update(id, held ? { ...updates, timeout: 0 } : updates)
+  },
   close: (id) => {
-    if (id) pageChanges.delete(id)
-    else pageChanges.clear()
+    if (id) live.delete(id)
+    else live.clear()
     manager.close(id)
   },
 }
 
 /** Call on every pathname change (the shell does). */
 function toastsOnPageChange() {
-  for (const [id, seen] of pageChanges) {
-    if (seen >= 1) {
-      pageChanges.delete(id)
-      manager.close(id)
-    } else pageChanges.set(id, seen + 1)
+  for (const [id, entry] of live) {
+    if (entry.pages >= 1) toast.close(id)
+    else entry.pages += 1
   }
+}
+
+/**
+ * While a page is on its way (the shell says so) no toast runs out: after a
+ * delete on a slow line, Undo was gone before the list had arrived. Each has
+ * its whole time again from then on.
+ */
+function toastsWaitForPage(waiting: boolean) {
+  if (held === waiting) return
+  held = waiting
+  for (const [id, { timeout }] of live)
+    manager.update(id, { timeout: held ? 0 : timeout })
 }
 
 function ToastProvider({ ...props }: ToastPrimitive.Provider.Props) {
@@ -52,11 +71,7 @@ function ToastProvider({ ...props }: ToastPrimitive.Provider.Props) {
 }
 
 function ToastPortal({ ...props }: ToastPrimitive.Portal.Props) {
-  return (
-    <ViewTransition default="none">
-      <ToastPrimitive.Portal data-slot="toast-portal" {...props} />
-    </ViewTransition>
-  )
+  return <ToastPrimitive.Portal data-slot="toast-portal" {...props} />
 }
 
 // Local edit: F6 (Base UI's region key) lands on the frontmost toast's
@@ -94,10 +109,30 @@ function useF6ToAction() {
   }, [])
 }
 
+// Local edit: Base UI gives focus back only to where F6 was pressed. Whoever
+// came with Tab and closes the last toast goes back to where Tab was pressed.
+function useReturnFocus() {
+  const { toasts } = ToastPrimitive.useToastManager()
+  const cameFrom = React.useRef<HTMLElement | null>(null)
+  const allClosing = toasts.every((one) => one.transitionStatus === "ending")
+  React.useEffect(() => {
+    if (allClosing && document.activeElement?.closest("[data-slot=toast]"))
+      cameFrom.current?.focus({ preventScroll: true })
+  }, [allClosing])
+  return (event: React.FocusEvent<HTMLElement>) => {
+    const from = event.relatedTarget
+    if (from instanceof HTMLElement && !event.currentTarget.contains(from))
+      cameFrom.current = from
+  }
+}
+
 const PHONE_TOAST_QUERY = "(max-width: 639.98px)"
 
 function subscribePhone(onChange: () => void) {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+  if (
+    typeof window === "undefined" ||
+    typeof window.matchMedia !== "function"
+  ) {
     return () => {}
   }
   const mql = window.matchMedia(PHONE_TOAST_QUERY)
@@ -106,7 +141,10 @@ function subscribePhone(onChange: () => void) {
 }
 
 function getPhoneSnapshot() {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+  if (
+    typeof window === "undefined" ||
+    typeof window.matchMedia !== "function"
+  ) {
     return false
   }
   return window.matchMedia(PHONE_TOAST_QUERY).matches
@@ -126,9 +164,11 @@ function useIsPhone() {
 
 function ToastViewport({ className, ...props }: ToastPrimitive.Viewport.Props) {
   useF6ToAction()
+  const returnFocus = useReturnFocus()
   return (
     <ToastPrimitive.Viewport
       data-slot="toast-viewport"
+      onFocus={returnFocus}
       className={cn(
         "pointer-events-none fixed top-[calc(env(safe-area-inset-top,0px)+var(--shell-bar-h,0px)+0.75rem)] right-[max(1rem,env(safe-area-inset-right,0px))] bottom-auto left-[max(1rem,env(safe-area-inset-left,0px))] z-70 mx-auto w-auto max-w-sm outline-hidden sm:top-auto sm:right-4 sm:bottom-4 sm:left-auto sm:mx-0 sm:w-full",
         className
@@ -150,15 +190,23 @@ function Toast({
       swipeDirection={
         swipeDirection ?? (isPhone ? ["up", "right"] : ["down", "right"])
       }
+      // Local edit: a press on a toast leaves the cursor where it was, in the
+      // field of an open dialog too.
+      onMouseDown={(event) => event.preventDefault()}
+      // Local edit: Escape closes this toast and nothing behind it: a dialog
+      // listens on the document. Base UI's own handler still runs.
+      onKeyDown={(event) => {
+        if (event.key === "Escape") event.stopPropagation()
+      }}
       className={cn(
-        "group/toast pointer-events-auto absolute top-0 right-0 bottom-auto z-[calc(1000-var(--toast-index))] w-full origin-top rounded-xl border border-popup-line bg-popover bg-clip-border text-popover-foreground shadow-toast data-starting-style:will-change-transform data-ending-style:will-change-transform data-swiping:will-change-transform outline-hidden select-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-halo data-behind:shadow-toast-behind data-[type=error]:not-focus-visible:border-danger-button-edge sm:top-auto sm:bottom-0 sm:origin-bottom",
+        "group/toast pointer-events-auto absolute top-0 right-0 bottom-auto z-[calc(1000-var(--toast-index))] w-full origin-top rounded-xl border border-popup-line bg-popover bg-clip-border text-popover-foreground shadow-toast outline-hidden select-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-halo data-behind:shadow-toast-behind data-ending-style:will-change-transform data-starting-style:will-change-transform data-swiping:will-change-transform data-[type=error]:not-focus-visible:border-danger-button-edge sm:top-auto sm:bottom-0 sm:origin-bottom",
         "[--gap:0.75rem] [--height:var(--toast-frontmost-height,var(--toast-height))] [--offset-y:calc(var(--toast-offset-y)+calc(var(--toast-index)*var(--gap))+var(--toast-swipe-movement-y))] [--peek:0.5rem] [--scale:calc(max(0,1-(var(--toast-index)*0.1)))] [--shrink:calc(1-var(--scale))] sm:[--offset-y:calc(var(--toast-offset-y)*-1+calc(var(--toast-index)*var(--gap)*-1)+var(--toast-swipe-movement-y))]",
-        "h-(--height) [transform:translateX(var(--toast-swipe-movement-x))_translateY(calc(var(--toast-swipe-movement-y)+(var(--toast-index)*var(--peek))+(var(--shrink)*var(--height))))_scale(var(--scale))] [transition:transform_200ms_cubic-bezier(0.22,1,0.36,1),opacity_200ms_cubic-bezier(0.22,1,0.36,1),height_200ms_cubic-bezier(0.22,1,0.36,1)] sm:[transform:translateX(var(--toast-swipe-movement-x))_translateY(calc(var(--toast-swipe-movement-y)-(var(--toast-index)*var(--peek))-(var(--shrink)*var(--height))))_scale(var(--scale))]",
+        "h-(--height) [transform:translateX(var(--toast-swipe-movement-x))_translateY(calc(var(--toast-swipe-movement-y)+(var(--toast-index)*var(--peek))+(var(--shrink)*var(--height))))_scale(var(--scale))] [transition:transform_var(--transition-duration-200)_var(--ease-out),opacity_var(--transition-duration-200)_var(--ease-out),height_var(--transition-duration-200)_var(--ease-out)] sm:[transform:translateX(var(--toast-swipe-movement-x))_translateY(calc(var(--toast-swipe-movement-y)-(var(--toast-index)*var(--peek))-(var(--shrink)*var(--height))))_scale(var(--scale))]",
         "after:absolute after:top-full after:left-0 after:h-[calc(var(--gap)+1px)] after:w-full after:content-['']",
         "data-expanded:h-(--toast-height) data-expanded:[transform:translateX(var(--toast-swipe-movement-x))_translateY(var(--offset-y))]",
         // Behind stacked cards stay opaque (content hides via ToastContent, limit hides via data-limited).
         "data-expanded:opacity-100",
-        "data-limited:opacity-0 data-starting-style:opacity-0 data-starting-style:[transform:translateY(-100%)] data-ending-style:pointer-events-none data-ending-style:opacity-0 data-expanded:data-ending-style:opacity-0 sm:data-starting-style:[transform:translateY(100%)]",
+        "data-ending-style:pointer-events-none data-ending-style:opacity-0 data-expanded:data-ending-style:opacity-0 data-limited:opacity-0 data-starting-style:[transform:translateY(-100%)] data-starting-style:opacity-0 sm:data-starting-style:[transform:translateY(100%)]",
         "[&[data-ending-style]:not([data-limited]):not([data-swipe-direction]):not([data-expanded])]:[transform:translateY(-100%)] sm:[&[data-ending-style]:not([data-limited]):not([data-swipe-direction]):not([data-expanded])]:[transform:translateY(100%)]",
         "[&[data-ending-style][data-expanded]:not([data-limited]):not([data-swipe-direction])]:[transform:translateY(calc(var(--offset-y)-0.5rem))_scale(0.96)]",
         "data-ending-style:data-[swipe-direction=down]:[transform:translateY(calc(var(--toast-swipe-movement-y)+150%))]",
@@ -181,7 +229,7 @@ function ToastContent({ className, ...props }: ToastPrimitive.Content.Props) {
     <ToastPrimitive.Content
       data-slot="toast-content"
       className={cn(
-        "flex h-full items-start gap-3 overflow-clip px-4 py-3 transition-opacity duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] data-behind:opacity-0 data-expanded:opacity-100",
+        "flex h-full items-start gap-3 overflow-clip p-3 transition-opacity duration-150 ease-out data-behind:opacity-0 data-expanded:opacity-100",
         className
       )}
       {...props}
@@ -210,7 +258,7 @@ function ToastDescription({
     <ToastPrimitive.Description
       data-slot="toast-description"
       className={cn(
-        "text-xs leading-normal text-muted-foreground [overflow-wrap:anywhere]",
+        "text-xs leading-normal [overflow-wrap:anywhere] text-muted-foreground",
         className
       )}
       {...props}
@@ -220,7 +268,7 @@ function ToastDescription({
 
 function ToastAction({
   className,
-  render = <Button variant="outline" size="sm" />,
+  render = <Button variant="outline" />,
   ...props
 }: ToastPrimitive.Action.Props) {
   return (
@@ -236,7 +284,7 @@ function ToastAction({
 function ToastClose({
   className,
   children,
-  render = <Button variant="ghost" size="icon-sm" />,
+  render = <Button variant="ghost" size="icon" />,
   ...props
 }: ToastPrimitive.Close.Props) {
   return (
@@ -245,12 +293,14 @@ function ToastClose({
       aria-label="Close toast"
       render={render}
       className={cn(
-        "relative shrink-0 text-muted-foreground hover:text-foreground",
+        // As far from the end side as from the top: 10px round its square.
+        "relative -mr-0.5 shrink-0 text-muted-foreground hover:text-foreground",
         className
       )}
       {...props}
     >
-      {children ?? <XIcon aria-hidden="true" />}
+      {/* Local edit: as large as the title's letters (14px). */}
+      {children ?? <XIcon className="size-3.5" aria-hidden="true" />}
     </ToastPrimitive.Close>
   )
 }
@@ -315,14 +365,16 @@ function ToastList() {
     <Toast key={toastItem.id} toast={toastItem}>
       <ToastContent>
         <ToastIcon type={toastItem.type} />
-        <div className="flex min-w-0 flex-1 flex-col gap-1 pt-1">
+        <div className="flex min-w-0 flex-1 flex-col gap-1 py-1">
           <ToastTitle />
           <ToastDescription />
           {toastItem.actionProps ? (
             <span className="sr-only">Press F6 to reach it.</span>
           ) : null}
         </div>
-        <div className="flex shrink-0 items-center gap-1.5 pointer-coarse:gap-2">
+        {/* As high as the title's line, whatever is in it: an action is centred
+            on that line, and the cross stays where it is without one. */}
+        <div className="flex h-7 shrink-0 items-center gap-1.5 pointer-coarse:gap-2">
           {toastItem.actionProps ? (
             // Local edit: the key that reaches the action, for keyboard
             // users who can see; hidden on touch screens.
@@ -375,5 +427,6 @@ export {
   createToastManager,
   toast,
   toastsOnPageChange,
+  toastsWaitForPage,
   useToastManager,
 }

@@ -15,8 +15,8 @@ export function Meter({
   label,
   value,
   max,
-  /** Fraction of `max` from which the bar turns warn. */
-  warnAt = 1,
+  /** Fraction of `max` from which the bar turns warn. Left out, it never does. */
+  warnAt,
   /** Fraction of `max` from which the bar turns danger (takes precedence over `warnAt`). */
   dangerAt,
   format,
@@ -47,7 +47,8 @@ export function Meter({
   const safeMax = max > 0 ? max : 1
   const fraction = max > 0 ? Math.min(1, Math.max(0, value / max)) : 0
   const critical = dangerAt !== undefined && max > 0 && value / max >= dangerAt
-  const hot = !critical && max > 0 && value / max >= warnAt
+  const hot =
+    !critical && warnAt !== undefined && max > 0 && value / max >= warnAt
   const barTone = critical
     ? "bg-chart-danger"
     : hot
@@ -61,6 +62,9 @@ export function Meter({
   // Out of 100 it is a percentage: "47%" says what "47/100" does.
   const ofHundred = max === 100 && !format
   const valueNow = max > 0 ? Math.min(Math.max(value, 0), max) : 0
+  // The colour of a bar past its limit, in a word for who does not see it.
+  const state = critical ? ", critical" : hot ? ", high" : ""
+  const valueText = `${fmt(value)} of ${fmt(max)}${state}`
   const pct = max > 0 && value > 0 ? Math.max(fraction * 100, 4) : 0
 
   if (variant === "inline") {
@@ -99,12 +103,12 @@ export function Meter({
           aria-valuemax={safeMax}
           aria-valuenow={valueNow}
           aria-labelledby={id}
-          aria-valuetext={`${fmt(value)} of ${fmt(max)}`}
+          aria-valuetext={valueText}
           className="h-1.5 min-w-24 flex-1 overflow-hidden rounded-full bg-track group-data-[slot=meter-stack]/meter-stack:min-w-4 group-has-[>[data-slot=meter]:not([data-hide-label])]/meter-stack:col-start-2 in-[[data-slot=table-cell]]:min-w-4"
         >
           <div
             className={cn(
-              "h-full rounded-full transition-[width,background-color] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+              "h-full rounded-full transition-[width,background-color] duration-300 ease-out motion-reduce:transition-none",
               barTone
             )}
             style={{ width: `${pct}%` }}
@@ -112,7 +116,7 @@ export function Meter({
         </div>
         <span
           className={cn(
-            "min-w-8 shrink-0 text-right text-xs leading-4 font-medium tabular-nums transition-colors duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] group-has-[>[data-slot=meter]:not([data-hide-label])]/meter-stack:col-start-3",
+            "min-w-8 shrink-0 text-right text-xs leading-4 font-medium tabular-nums transition-colors duration-300 ease-out group-has-[>[data-slot=meter]:not([data-hide-label])]/meter-stack:col-start-3",
             valueTone ?? "text-foreground"
           )}
         >
@@ -123,7 +127,7 @@ export function Meter({
   }
 
   return (
-    <div data-slot="meter" className={cn("grid gap-1.5", className)}>
+    <div data-slot="meter" className={cn("grid content-start gap-1.5", className)}>
       <div className="flex items-center justify-between gap-2 text-sm">
         <CutText id={id} className="font-medium">
           {label}
@@ -131,7 +135,7 @@ export function Meter({
         <span className="shrink-0 tabular-nums">
           <span
             className={cn(
-              "font-medium transition-colors duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]",
+              "font-medium transition-colors duration-300 ease-out",
               valueTone
             )}
           >
@@ -148,12 +152,12 @@ export function Meter({
         aria-valuemax={safeMax}
         aria-valuenow={valueNow}
         aria-labelledby={id}
-        aria-valuetext={`${fmt(value)} of ${fmt(max)}`}
+        aria-valuetext={valueText}
         className="h-1.5 w-full overflow-hidden rounded-full bg-track"
       >
         <div
           className={cn(
-            "h-full rounded-full transition-[width,background-color] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+            "h-full rounded-full transition-[width,background-color] duration-300 ease-out motion-reduce:transition-none",
             barTone
           )}
           // A floor keeps a non-zero value visible.

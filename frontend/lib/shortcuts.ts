@@ -15,6 +15,14 @@
  * or Ctrl work everywhere, inputs included, as they do in every editor.
  */
 
+/**
+ * Runs inline in the root layout (with the CSP nonce): off a Mac it marks the
+ * page `data-mod-key="ctrl"`, so a key hint says Ctrl from the first paint.
+ * Such a hint holds both words and CSS shows one (kit/command-palette.tsx).
+ */
+export const MOD_KEY_SCRIPT =
+  "(function(){try{if(!/Mac|iPhone|iPad/.test(navigator.platform||navigator.userAgent)){document.documentElement.dataset.modKey='ctrl'}}catch(e){}})()"
+
 /** Typing into a field, or in a widget whose letters are typeahead. */
 export function isTypingTarget(target: EventTarget | null): boolean {
   if (typeof HTMLElement === "undefined" || !(target instanceof HTMLElement))
