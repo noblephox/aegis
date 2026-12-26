@@ -24,6 +24,10 @@ sudo aegis init            # asks for your base domain, e.g. example.com
 
 (`... | sudo bash -s -- --domain example.com` does both in one go.)
 
+**Caddy is already on the server?** The installer never changes it. It needs version 2.10 or newer (the packages of Debian and Ubuntu are older). If something is missing for Aegis, the installer stops and lists the lines to add to your Caddyfile and to Caddy's service. Add them, then run it again.
+
+**Own settings for a service** that Aegis installed belong in a drop-in, for example `sudo systemctl edit caddy.service`. The unit files themselves are replaced by updates.
+
 ### 2. Groups, users and projects
 
 `sudo aegis` opens a menu for all of this: pick a user or project, then what to change. Any command that is missing a name or a value asks for it, for example `sudo aegis projects edit`. In scripts nothing asks; pass everything as below.
@@ -47,7 +51,8 @@ sudo aegis projects edit grafana --auth mtls
 
 ```sh
 sudo mkdir -p /opt/aegis-frontend && cd /opt/aegis-frontend
-# From the release: webpanel-docker-compose.yml -> docker-compose.yml, webpanel.env.example -> .env
+sudo curl -fsSL https://github.com/noblephox/aegis/releases/latest/download/webpanel-docker-compose.yml -o docker-compose.yml
+sudo curl -fsSL https://github.com/noblephox/aegis/releases/latest/download/webpanel.env.example -o .env
 sudo aegis init webpanel                 # asks for subdomain, port and the group allowed in (default sudo)
 sudo docker compose up -d
 ```
@@ -56,12 +61,65 @@ sudo docker compose up -d
 
 ```sh
 sudo mkdir -p /opt/aegis-sso && cd /opt/aegis-sso
-# From the release: sso-docker-compose.yml -> docker-compose.yml, sso.env.example -> .env
+sudo curl -fsSL https://github.com/noblephox/aegis/releases/latest/download/sso-docker-compose.yml -o docker-compose.yml
+sudo curl -fsSL https://github.com/noblephox/aegis/releases/latest/download/sso.env.example -o .env
 sudo aegis init sso                      # asks for subdomain (default auth) and port
 sudo docker compose up -d
 ```
 
+People keep the browser's password prompt until the portal answers for the first time. It then takes over by itself.
+
 The panel and the portal are completely optional and independent: core Aegis (including `--auth sso` via HTTP Basic Auth fallback) works without either, and any custom web app implementing the backend contract can replace `aegis-sso`. `aegis webpanel status|remove` and `aegis sso status|remove` show or undo them.
+
+## Upgrade, back up, restore
+
+### Upgrade
+
+Make a backup first, then run the installer again. Everything you set up stays.
+
+```sh
+sudo aegis backup -o aegis-backup.enc    # asks for a passphrase
+curl -fsSL https://github.com/noblephox/aegis/releases/latest/download/install.sh | sudo bash
+```
+
+If you use the web panel or the SSO portal, update them too:
+
+```sh
+cd /opt/aegis-frontend && sudo docker compose pull && sudo docker compose up -d
+cd /opt/aegis-sso && sudo docker compose pull && sudo docker compose up -d
+```
+
+### Back up
+
+```sh
+sudo aegis backup -o aegis-backup.enc
+```
+
+The file holds the users, groups, projects, settings and the CA, encrypted with your passphrase. Without the passphrase nobody can open it, you included. Keep both away from this server. Your own sites in `/etc/caddy/Caddyfile` are not in it.
+
+### Restore on the same server
+
+```sh
+sudo systemctl stop aegis                # protected sites are closed until it runs again
+sudo aegis restore aegis-backup.enc      # says what it replaces, and asks
+```
+
+This starts Aegis again. The data from before is kept in a dated folder, `/var/lib/aegis-before-restore-...`. Everybody has to sign in again.
+
+### Restore on a new server
+
+1. Copy `aegis-backup.enc` to the new server.
+2. Install Aegis there, without `aegis init`, and restore:
+
+   ```sh
+   curl -fsSL https://github.com/noblephox/aegis/releases/latest/download/install.sh | sudo bash
+   sudo aegis restore aegis-backup.enc
+   ```
+
+3. If you use the web panel or the SSO portal, do steps 3 and 4 from above again. `aegis init webpanel` and `aegis init sso` keep the restored settings and write the new `.env`.
+4. Start your apps, then point the domains to the new server.
+
+Client certificates, passwords and API tokens go on working.
 
 ## Documentation
 

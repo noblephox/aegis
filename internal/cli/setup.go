@@ -1,14 +1,17 @@
 package cli
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,7 +27,7 @@ import (
 //
 //	aegis init            the server itself: domain, database, CA, daemon
 //	aegis init webpanel   the optional web panel (its own service)
-//	aegis init sso        the optional SSO login portal (its own service)
+//	aegis init sso        the optional SSO portal (its own service)
 //
 // The panel and the portal don't depend on each other.
 
@@ -45,7 +48,7 @@ again; an existing setup is kept.
 
 The optional parts are set up separately, in any order:
   aegis init webpanel   the web panel, for managing Aegis in a browser
-  aegis init sso        the SSO login portal, for projects that use --auth sso`,
+  aegis init sso        the SSO portal, for projects that use --auth sso`,
 		Example: `  sudo aegis init
   sudo aegis init --domain example.com`,
 		Annotations: map[string]string{annoNoDaemon: "1"},
@@ -62,7 +65,7 @@ The optional parts are set up separately, in any order:
 				opts.Domain = d
 			}
 			if existing != "" && !strings.EqualFold(existing, opts.Domain) {
-				return fmt.Errorf("already set up for %s; the domain can't be changed in place (back up, then reinstall)", existing)
+				return fmt.Errorf("already set up for %[1]s, and the domain can't be changed later. A new domain needs a fresh setup, with a new CA: stop aegis.service, move %[2]s away, then run this again. A backup brings the old domain back", existing, opts.DataDir)
 			}
 			opts.Version = f.version
 			st, _, _, err := daemon.Bootstrap(cmd.Context(), opts)
@@ -78,7 +81,9 @@ The optional parts are set up separately, in any order:
 			}
 			started := false
 			if !noStart {
-				started = startService("aegis.service")
+				if started, err = startAegis(cmd.Context()); err != nil {
+					return fmt.Errorf("Aegis is set up for %s, but %w", opts.Domain, err)
+				}
 			}
 
 			if f.asJSON {
@@ -102,7 +107,7 @@ The optional parts are set up separately, in any order:
 			fmt.Println("\nNext, any of:")
 			fmt.Println("  sudo aegis users new            add a user")
 			fmt.Println("  sudo aegis init webpanel        manage Aegis in a browser")
-			fmt.Println("  sudo aegis init sso             SSO login portal for your apps")
+			fmt.Println("  sudo aegis init sso             SSO portal for your apps")
 			return nil
 		},
 	}
@@ -167,21 +172,33 @@ func handToServiceUser(dataDir string) (string, error) {
 	return "aegis", nil
 }
 
-// startService enables and (re)starts a systemd unit when there is one.
-func startService(unit string) bool {
+// startAegis enables and (re)starts aegis.service and waits until the daemon
+// answers, so the next command works. It returns false without an error where
+// there is no such service (a development machine, a container).
+func startAegis(ctx context.Context) (bool, error) {
+	const unit = "aegis.service"
 	if os.Geteuid() != 0 {
-		return false
+		return false, nil
 	}
 	if _, err := exec.LookPath("systemctl"); err != nil {
-		return false
+		return false, nil
 	}
 	if _, err := os.Stat(filepath.Join("/etc/systemd/system", unit)); err != nil {
-		return false
+		return false, nil
 	}
-	if err := exec.Command("systemctl", "enable", unit).Run(); err != nil {
-		return false
+	for _, verb := range []string{"enable", "restart"} {
+		if out, err := exec.Command("systemctl", verb, unit).CombinedOutput(); err != nil {
+			return false, fmt.Errorf("systemctl %s %s failed: %s", verb, unit, strings.TrimSpace(string(out)))
+		}
 	}
-	return exec.Command("systemctl", "restart", unit).Run() == nil
+	// Starting takes as long as Caddy needs to load the config.
+	c := NewClient(defaultSocket())
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if c.DoJSON(ctx, http.MethodGet, "/api/v1/status", nil, nil) == nil {
+			return true, nil
+		}
+	}
+	return false, fmt.Errorf("%s does not answer; see: sudo journalctl -u aegis -n 50", unit)
 }
 
 // serverDomain asks the daemon for the base domain.
@@ -236,33 +253,59 @@ func writeEnvOrPrint(path string, lines []string, keys []string, service string)
 	return nil
 }
 
-// currentPanel returns the panel's address and group, or the defaults when it
-// has not been set up.
-func currentPanel(cmd *cobra.Command, f *appFlags) (sub string, port int, group string, err error) {
-	sub, port, group = "aegis", 3100, store.ReservedSudoGroup
+// currentPanel returns the panel's project, or nil when it has not been set up.
+func currentPanel(cmd *cobra.Command, f *appFlags) (*projectItemResp, error) {
 	s, err := fetchStatus(cmd, f)
 	if err != nil || s.PanelDomain == "" {
-		return sub, port, group, err
+		return nil, err
 	}
-	sub = s.PanelDomain
 	projects, err := fetchProjects(cmd, f)
 	if err != nil {
-		return sub, port, group, err
+		return nil, err
 	}
-	for _, p := range projects {
-		if p.Domain != s.PanelDomain {
-			continue
-		}
-		if _, raw, ok := strings.Cut(p.Upstream, ":"); ok {
-			if n, err := strconv.Atoi(raw); err == nil {
-				port = n
-			}
-		}
-		if len(p.Groups) > 0 {
-			group = p.Groups[0]
+	for i := range projects {
+		if projects[i].Domain == s.PanelDomain {
+			return &projects[i], nil
 		}
 	}
-	return sub, port, group, nil
+	return nil, nil
+}
+
+// upstreamPort reads the port of 127.0.0.1:3100 or http://127.0.0.1:3100/x.
+func upstreamPort(upstream string, def int) int {
+	if !strings.Contains(upstream, "://") {
+		upstream = "http://" + upstream
+	}
+	if u, err := url.Parse(upstream); err == nil {
+		if n, err := strconv.Atoi(u.Port()); err == nil {
+			return n
+		}
+	}
+	return def
+}
+
+// keepPanel puts back what setting the panel up again resets although nobody
+// asked for it: its groups, its upstream as written, and being disabled.
+func keepPanel(cmd *cobra.Command, f *appFlags, before, after projectItemResp, keepGroups, keepUpstream bool) (projectItemResp, error) {
+	change := map[string]any{}
+	if before.Enabled != after.Enabled {
+		change["enabled"] = before.Enabled
+	}
+	if keepGroups && !slices.Equal(before.Groups, after.Groups) {
+		change["groups"] = append([]string{}, before.Groups...)
+	}
+	if keepUpstream && before.Upstream != after.Upstream {
+		change["upstream"] = before.Upstream
+	}
+	if len(change) == 0 {
+		return after, nil
+	}
+	var saved projectSaved
+	if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPut, fmt.Sprintf("/api/v1/projects/%d", after.ID), change, &saved); err != nil {
+		return after, fmt.Errorf("the panel was set up again, but its groups (%s), upstream (%s) or status (%s) could not be put back; check: sudo aegis projects %s (%w)",
+			listOr(before.Groups, "none"), before.Upstream, enabledWord(before.Enabled), after.Domain, err)
+	}
+	return saved.Project, nil
 }
 
 func newInitWebpanelCmd(f *appFlags) *cobra.Command {
@@ -274,8 +317,9 @@ func newInitWebpanelCmd(f *appFlags) *cobra.Command {
 		Long: `Creates the panel access group (default sudo, or --group override), registers
 the web panel as a normal Caddy project, and writes its secrets into the
 panel's .env. Once created, you can edit the panel project like any other
-project (e.g. add SSO, change groups, or make it public). Run again to update
-the subdomain, port, or group.`,
+project (e.g. add SSO, change groups, or make it public). Run again to change
+the subdomain, port or group, or to write the .env again: what you don't name
+stays as it is. --group then replaces all of the panel's groups.`,
 		Example: `  sudo aegis init webpanel
   sudo aegis init webpanel --subdomain aegis --port 3100 --group sudo
   cd /opt/aegis-frontend && sudo docker compose up -d`,
@@ -284,10 +328,18 @@ the subdomain, port, or group.`,
 			if err != nil {
 				return err
 			}
-			// Running it again starts from the current address.
-			defSub, defPort, defGroup, err := currentPanel(cmd, f)
+			target := envTarget(cmd, envPath, defaultPanelEnv)
+			if err := checkTarget(target); err != nil {
+				return err
+			}
+			// Running it again starts from what there is.
+			cur, err := currentPanel(cmd, f)
 			if err != nil {
 				return err
+			}
+			defSub, defPort := "aegis", 3100
+			if cur != nil {
+				defSub, defPort = cur.Domain, upstreamPort(cur.Upstream, defPort)
 			}
 			if sub, err = askIfUnset(cmd, "subdomain", sub, "Panel subdomain", defSub); err != nil {
 				return err
@@ -295,23 +347,32 @@ the subdomain, port, or group.`,
 			if port, err = askIntIfUnset(cmd, "port", port, "Panel port on 127.0.0.1", defPort); err != nil {
 				return err
 			}
-			if group, err = askIfUnset(cmd, "group", group, "Group allowed to use the panel", defGroup); err != nil {
-				return err
+			if cur == nil {
+				if group, err = askIfUnset(cmd, "group", group, "Group allowed to use the panel", store.ReservedSudoGroup); err != nil {
+					return err
+				}
+			} else if !cmd.Flags().Changed("group") && len(cur.Groups) > 0 {
+				group = cur.Groups[0] // the others follow in keepPanel
 			}
 			var resp struct {
-				Project      store.Project `json:"project"`
-				Host         string        `json:"host"`
-				Port         int           `json:"port"`
-				Group        string        `json:"group"`
-				BackendURL   string        `json:"backend_url"`
-				BackendToken string        `json:"backend_token"`
-				ProxySecret  string        `json:"proxy_secret"`
-				AuthMode     string        `json:"auth_mode"`
+				Project      projectItemResp `json:"project"`
+				Host         string          `json:"host"`
+				Port         int             `json:"port"`
+				Group        string          `json:"group"`
+				BackendURL   string          `json:"backend_url"`
+				BackendToken string          `json:"backend_token"`
+				ProxySecret  string          `json:"proxy_secret"`
+				AuthMode     string          `json:"auth_mode"`
 			}
 			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPost, "/api/v1/frontend", map[string]any{
 				"host": hostFor(sub, domain), "port": port, "group": group,
 			}, &resp); err != nil {
 				return err
+			}
+			if cur != nil {
+				if resp.Project, err = keepPanel(cmd, f, *cur, resp.Project, !cmd.Flags().Changed("group"), port == defPort); err != nil {
+					return err
+				}
 			}
 			lines := []string{
 				fmt.Sprintf("PORT=%d", resp.Port),
@@ -320,7 +381,6 @@ the subdomain, port, or group.`,
 				"BACKEND_TOKEN=" + resp.BackendToken,
 				"PROXY_SECRET=" + resp.ProxySecret,
 			}
-			target := envTarget(cmd, envPath, defaultPanelEnv)
 			if f.asJSON {
 				if target != "" {
 					if err := upsertEnvFile(target, envMap(lines), panelEnvKeys); err != nil {
@@ -330,12 +390,26 @@ the subdomain, port, or group.`,
 				return printJSON(resp)
 			}
 			fmt.Printf("Web panel at https://%s\n", resp.Host)
-			fmt.Printf("  Upstream:     127.0.0.1:%d\n", resp.Port)
-			fmt.Printf("  Access:       %s + group %s\n", describeAuth(resp.Project), resp.Group)
+			p := resp.Project
+			fmt.Printf("  Upstream:     %s\n", p.Upstream)
+			switch {
+			case p.AuthMode == store.AuthModePublic:
+				fmt.Printf("  Access:       public\n")
+			case len(p.Groups) == 0:
+				fmt.Printf("  Access:       %s, no groups (nobody gets in)\n", describeAuth(p.Project))
+			case len(p.Groups) == 1:
+				fmt.Printf("  Access:       %s + group %s\n", describeAuth(p.Project), p.Groups[0])
+			default:
+				fmt.Printf("  Access:       %s + any of the groups %s\n", describeAuth(p.Project), strings.Join(p.Groups, ", "))
+			}
+			if !p.Enabled {
+				fmt.Printf("  Status:       disabled, as before (turn on: sudo aegis projects enable %s)\n", p.Domain)
+			}
 			if err := writeEnvOrPrint(target, lines, panelEnvKeys, "panel"); err != nil {
 				return err
 			}
 			fmt.Println("\nStart it: cd /opt/aegis-frontend && sudo docker compose up -d")
+			warnNotServed(cmd, p.Project)
 			return nil
 		},
 	}
@@ -350,14 +424,18 @@ func newInitSSOCmd(f *appFlags) *cobra.Command {
 	var sub, envPath string
 	var port int
 	var ttl time.Duration
+	var noWait bool
 	cmd := &cobra.Command{
 		Use:   "sso",
-		Short: "Set up the optional SSO login portal (its own service)",
-		Long: `Registers the optional login portal's site in Caddy (auth.<domain> by default)
+		Short: "Set up the optional SSO portal (its own service)",
+		Long: `Registers the optional SSO portal's site in Caddy (auth.<domain> by default)
 and writes its secrets into the portal's .env. With the portal running, projects
 using --auth sso share one cookie session across *.<domain>; without it, they
-automatically fall back to HTTP Basic Auth. Run again to change the subdomain,
-port, or session lifetime.`,
+use the browser's password prompt. Run again to change the subdomain, port or
+session lifetime, or to write the .env again: what you don't name stays.
+
+A new portal is used from the moment it answers; until then people keep the
+password prompt, so nobody is locked out before it runs.`,
 		Example: `  sudo aegis init sso
   sudo aegis init sso --subdomain auth --port 3200 --ttl 24h
   cd /opt/aegis-sso && sudo docker compose up -d`,
@@ -366,13 +444,17 @@ port, or session lifetime.`,
 			if err != nil {
 				return err
 			}
-			// Running it again starts from the current settings.
+			target := envTarget(cmd, envPath, defaultSSOEnv)
+			if err := checkTarget(target); err != nil {
+				return err
+			}
+			// Running it again starts from the current settings, or the last ones.
 			var cur store.SSOConfig
 			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodGet, "/api/v1/sso", nil, &cur); err != nil {
 				return err
 			}
 			defSub, defPort := "auth", store.DefaultSSOPortalPort
-			if cur.Enabled {
+			if cur.Host != "" {
 				defSub, defPort = cur.Host, cur.PortalPort
 				if !cmd.Flags().Changed("ttl") {
 					ttl = time.Duration(cur.SessionTTLSec) * time.Second
@@ -389,14 +471,15 @@ port, or session lifetime.`,
 				CookieDomain  string   `json:"cookie_domain"`
 				SessionTTLSec int      `json:"session_ttl_sec"`
 				PortalPort    int      `json:"portal_port"`
+				State         string   `json:"state,omitempty"`
+				Reason        string   `json:"reason,omitempty"`
 				Env           []string `json:"env"`
 			}
 			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPut, "/api/v1/sso", map[string]any{
-				"host": hostFor(sub, domain), "portal_port": port, "session_ttl_sec": int(ttl.Seconds()),
+				"host": hostFor(sub, domain), "portal_port": port, "session_ttl_sec": int(ttl.Seconds()), "activate": noWait,
 			}, &resp); err != nil {
 				return err
 			}
-			target := envTarget(cmd, envPath, defaultSSOEnv)
 			if f.asJSON {
 				if target != "" {
 					if err := upsertEnvFile(target, envMap(resp.Env), ssoEnvKeys); err != nil {
@@ -411,14 +494,22 @@ port, or session lifetime.`,
 			if err := writeEnvOrPrint(target, resp.Env, ssoEnvKeys, "portal"); err != nil {
 				return err
 			}
+			if resp.State == store.SSOWaiting {
+				fmt.Println("  Status:       waiting for the portal to answer")
+			}
 			fmt.Println("\nStart it: cd /opt/aegis-sso && sudo docker compose up -d")
+			if resp.State == store.SSOWaiting {
+				fmt.Println("Until it answers, people sign in at the browser's password prompt. The portal then takes over by itself.")
+			}
 			fmt.Println("Then give users a password: sudo aegis users <name> --auth sso")
+			warnNotServed(cmd, store.Project{Domain: resp.Host, Enabled: true})
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&sub, "subdomain", "", "Subdomain or full host (default auth)")
 	cmd.Flags().IntVar(&port, "port", 0, "Local port the portal listens on (default 3200)")
 	cmd.Flags().DurationVar(&ttl, "ttl", time.Duration(store.DefaultSSOSessionTTL)*time.Second, "Session lifetime (5m to 2160h)")
+	cmd.Flags().BoolVar(&noWait, "no-wait", false, "Use the portal at once, without waiting for its answer (for a portal of your own that does not send X-Aegis-Portal)")
 	cmd.Flags().StringVar(&envPath, "env", defaultSSOEnv, "The portal's .env file to write the secrets into")
 	return cmd
 }
@@ -505,6 +596,18 @@ func newWebpanelCmd(f *appFlags) *cobra.Command {
 	return wp
 }
 
+// portalLine is the portal's line in `aegis status`.
+func portalLine(s store.SSOConfig) string {
+	switch {
+	case s.State == store.SSOWaiting:
+		return fmt.Sprintf("https://%s does not answer yet, so people sign in at the browser's password prompt\n"+
+			"                   (start it: cd /opt/aegis-sso && sudo docker compose up -d; it then takes over by itself)", s.Host)
+	case s.Enabled:
+		return fmt.Sprintf("https://%s (cookie scope %s)", s.Host, s.CookieDomain)
+	}
+	return "not set up; SSO sites use the browser's password prompt (aegis init sso)"
+}
+
 func newSSOCmd(f *appFlags) *cobra.Command {
 	ssoCmd := &cobra.Command{Use: "sso", Short: "Show or remove the SSO portal (set it up with: aegis init sso)"}
 	ssoCmd.AddCommand(&cobra.Command{
@@ -518,11 +621,23 @@ func newSSOCmd(f *appFlags) *cobra.Command {
 			if f.asJSON {
 				return printJSON(cfg)
 			}
-			if !cfg.Enabled {
-				fmt.Println("SSO portal: not set up (SSO projects use HTTP Basic Auth fallback; run: sudo aegis init sso)")
+			if !cfg.Enabled && cfg.State != store.SSOWaiting {
+				fmt.Println("SSO portal: not set up (SSO projects use the browser's password prompt; run: sudo aegis init sso)")
 				return nil
 			}
-			fmt.Println("SSO portal: enabled")
+			if cfg.State == store.SSOWaiting {
+				fmt.Println("SSO portal: set up, but it does not answer yet")
+				if cfg.Reason != "" {
+					fmt.Printf("  Reason:           %s\n", cfg.Reason)
+				}
+				fmt.Println("  Until it does:    people sign in at the browser's password prompt")
+				if strings.Contains(cfg.Reason, "does not say that it is the portal") {
+					fmt.Println("  Your own portal?  use it without this check: sudo aegis init sso --no-wait")
+				}
+				fmt.Println("  Next step:        cd /opt/aegis-sso && sudo docker compose up -d (it then takes over by itself)")
+			} else {
+				fmt.Println("SSO portal: enabled")
+			}
 			fmt.Printf("  Host:             https://%s\n", cfg.Host)
 			fmt.Printf("  Upstream:         127.0.0.1:%d\n", cfg.PortalPort)
 			fmt.Printf("  Cookie scope:     %s\n", cfg.CookieDomain)
@@ -533,9 +648,9 @@ func newSSOCmd(f *appFlags) *cobra.Command {
 	var yes bool
 	rm := &cobra.Command{
 		Use:   "remove",
-		Short: "Remove the SSO portal from Caddy (SSO projects fall back to HTTP Basic Auth)",
+		Short: "Remove the SSO portal from Caddy (SSO projects go back to the browser's password prompt)",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := confirm(yes, "Turn off the SSO portal? Existing SSO sessions will be revoked and SSO projects will fall back to HTTP Basic Auth."); err != nil {
+			if err := confirm(yes, "Turn off the SSO portal? Existing SSO sessions will be revoked and SSO projects will use the browser's password prompt."); err != nil {
 				return err
 			}
 			var cfg store.SSOConfig
@@ -545,7 +660,7 @@ func newSSOCmd(f *appFlags) *cobra.Command {
 			if f.asJSON {
 				return printDone("sso.remove", cfg.Host, nil)
 			}
-			fmt.Println("Turned off the SSO portal (SSO projects now use HTTP Basic Auth fallback). Stop its container with: docker compose down")
+			fmt.Println("Turned off the SSO portal (SSO projects now use the browser's password prompt). Stop its container with: docker compose down")
 			return nil
 		},
 	}

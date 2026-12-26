@@ -1,19 +1,23 @@
 package cli
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode"
 
 	"github.com/spf13/cobra"
 
-	"github.com/noblephox/aegis/internal/backup"
 	"github.com/noblephox/aegis/internal/ca"
+	"github.com/noblephox/aegis/internal/caddy"
 	"github.com/noblephox/aegis/internal/daemon"
 	"github.com/noblephox/aegis/internal/store"
 )
@@ -45,7 +49,7 @@ themselves, and the server's own certificate authority.
 Set up, in this order; the last two are optional and independent:
   aegis init            the server: domain, database, CA
   aegis init webpanel   a web panel offering everything the CLI does
-  aegis init sso        a login portal for projects using --auth sso
+  aegis init sso        an SSO portal for projects using --auth sso
 
 Run it with sudo. In a terminal, 'sudo aegis' opens a menu, and any command
 that is missing a name or a value asks for it.`,
@@ -155,15 +159,33 @@ func newStatusCmd(f *appFlags) *cobra.Command {
 		Use:   "status",
 		Short: "Show the server's CA, Caddy, SSO portal and counts",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			var raw json.RawMessage
+			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodGet, "/api/v1/status", nil, &raw); err != nil {
+				return err
+			}
 			var resp map[string]any
-			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodGet, "/api/v1/status", nil, &resp); err != nil {
+			if err := json.Unmarshal(raw, &resp); err != nil {
 				return err
 			}
 			if f.asJSON {
 				return printJSON(resp)
 			}
+			var status struct {
+				SSO   store.SSOConfig `json:"sso"`
+				Caddy caddy.SyncState `json:"caddy_sync"`
+			}
+			if err := json.Unmarshal(raw, &status); err != nil {
+				return err
+			}
 			fmt.Printf("Aegis %v for %v\n", resp["version"], resp["domain"])
 			fmt.Printf("  Caddy reachable: %s\n", yesNo(resp["caddy_reachable"]))
+			if status.Caddy.State == "waiting" {
+				since := ""
+				if status.Caddy.Since != nil {
+					since = " since " + fmtTime(*status.Caddy.Since)
+				}
+				fmt.Printf("  Caddy in step:   no%s; sites follow older settings, and Aegis keeps trying\n                   Reason: %s\n", since, caddyAdvice(status.Caddy.Reason))
+			}
 			if panel, _ := resp["panel_domain"].(string); panel != "" {
 				panelEnabled, _ := resp["panel_enabled"].(bool)
 				panelAuth, _ := resp["panel_auth"].(string)
@@ -187,13 +209,7 @@ func newStatusCmd(f *appFlags) *cobra.Command {
 			} else {
 				fmt.Printf("  Web panel:       not set up (aegis init webpanel)\n")
 			}
-			if ssoMap, ok := resp["sso"].(map[string]any); ok {
-				if en, _ := ssoMap["enabled"].(bool); en {
-					fmt.Printf("  SSO portal:      https://%v (cookie scope %v)\n", ssoMap["host"], ssoMap["cookie_domain"])
-				} else {
-					fmt.Printf("  SSO portal:      not set up (HTTP Basic Auth fallback; aegis init sso)\n")
-				}
-			}
+			fmt.Printf("  SSO portal:      %s\n", portalLine(status.SSO))
 			if counts, ok := resp["counts"].(map[string]any); ok {
 				fmt.Printf("  Users:           %v (credentials: %v mTLS, %v token, %v SSO; %v sessions)\n",
 					counts["users"], counts["active_certs"], counts["active_tokens"], counts["active_sso_users"], counts["active_sessions"])
@@ -250,6 +266,9 @@ func newCACmd(f *appFlags) *cobra.Command {
 			}
 			toStdout := outPath == "" || outPath == "-"
 			if !toStdout {
+				if err := checkTarget(outPath); err != nil {
+					return err
+				}
 				if err := ca.WriteFileAtomic(outPath, raw, 0o644); err != nil {
 					return err
 				}
@@ -270,7 +289,7 @@ func newCACmd(f *appFlags) *cobra.Command {
 	exportCmd.Flags().StringVarP(&outPath, "output", "o", "", "File to write (default: stdout)")
 	caCmd.AddCommand(exportCmd)
 
-	var immediate, finish, yes bool
+	var immediate, finish, force, yes bool
 	var caDays int
 	rotateCmd := &cobra.Command{
 		Use:   "rotate",
@@ -278,6 +297,8 @@ func newCACmd(f *appFlags) *cobra.Command {
 		Long: `A normal rotation creates a new CA and keeps trusting the old one, so existing
 client certificates keep working while you reissue them. Finish it with
 --finish, which stops trusting the old CA and revokes certificates it signed.
+Until then another rotation is refused, because the server keeps one old CA
+only; --force drops that one, and with it the certificates it signed.
 
 --immediate is for a compromised CA: it replaces the CA at once and revokes
 every client certificate and SSO session.`,
@@ -288,23 +309,50 @@ every client certificate and SSO session.`,
 			if immediate && finish {
 				return fmt.Errorf("cannot combine --immediate and --finish")
 			}
-			mode := "grace"
+			if force && (immediate || finish) {
+				return fmt.Errorf("--force goes with a normal rotation only")
+			}
+			c := NewClient(f.socket)
+			var now struct {
+				CAKeys   []store.CAKey `json:"ca_keys"`
+				Retiring []string      `json:"retiring_users"` // with certificates of the old CA
+			}
+			if err := c.DoJSON(cmd.Context(), http.MethodGet, "/api/v1/ca", nil, &now); err != nil {
+				return err
+			}
+			open := false
+			for _, k := range now.CAKeys {
+				open = open || k.Role == store.CARoleRetiring
+			}
+			stops := "Nobody uses a certificate signed by it any more."
+			if len(now.Retiring) > 0 {
+				stops = "These users' certificates stop working at once: " + strings.Join(now.Retiring, ", ") + "."
+			}
+			mode, question := "grace", ""
 			switch {
 			case immediate:
-				mode = "immediate"
-				if err := confirm(yes, "Replace the CA now and revoke every client certificate and SSO session?"); err != nil {
-					return err
-				}
+				mode, question = "immediate", "Replace the CA now and revoke every client certificate and SSO session?"
 			case finish:
 				mode = "finish"
-				if err := confirm(yes, "Stop trusting the old CA and revoke the certificates it signed?"); err != nil {
+				if open {
+					question = "Stop trusting the old CA? " + stops
+				}
+			case force && open:
+				question = "Drop the CA that is still retiring and start another rotation? " + stops
+			}
+			if question != "" {
+				if err := confirm(yes, question); err != nil {
 					return err
 				}
 			}
 			var resp map[string]any
-			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPost, "/api/v1/ca/rotate", map[string]any{
-				"mode": mode, "ca_days": caDays,
+			if err := c.DoJSON(cmd.Context(), http.MethodPost, "/api/v1/ca/rotate", map[string]any{
+				"mode": mode, "ca_days": caDays, "force": force && open,
 			}, &resp); err != nil {
+				var refused *apiError
+				if errors.As(err, &refused) && refused.Code == "rotation_open" {
+					return fmt.Errorf("%w Finish it: sudo aegis ca rotate --finish. To start another one all the same: --force", err)
+				}
 				return err
 			}
 			if f.asJSON {
@@ -319,11 +367,19 @@ every client certificate and SSO session.`,
 			case "immediate":
 				fmt.Println("Replaced the CA. All previous client certificates and SSO sessions were revoked.")
 			}
+			if stopped, _ := resp["stopped_users"].([]any); len(stopped) > 0 {
+				names := make([]string, len(stopped))
+				for i, u := range stopped {
+					names[i] = fmt.Sprint(u)
+				}
+				fmt.Printf("These users need a new certificate: %s\n", strings.Join(names, ", "))
+			}
 			return nil
 		},
 	}
 	rotateCmd.Flags().BoolVar(&immediate, "immediate", false, "Replace at once and revoke all certificates and sessions")
 	rotateCmd.Flags().BoolVar(&finish, "finish", false, "Finish a rotation: stop trusting the old CA")
+	rotateCmd.Flags().BoolVar(&force, "force", false, "Start another rotation while one is open; asks, naming who loses access")
 	rotateCmd.Flags().IntVar(&caDays, "days", ca.DefaultCADays, "New CA validity in days")
 	addYesFlag(rotateCmd, &yes)
 	caCmd.AddCommand(rotateCmd)
@@ -377,9 +433,9 @@ func newAuditCmd(f *appFlags) *cobra.Command {
 				return nil
 			}
 			tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-			fmt.Fprintln(tw, "TIME\tACTOR\tACTION\tTARGET")
+			fmt.Fprintln(tw, "TIME\tACTOR\tACTION\tTARGET\tDETAILS")
 			for _, e := range resp.Entries {
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s:%s\n", fmtTime(e.Timestamp), e.Actor, e.Action, e.TargetType, e.TargetID)
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s:%s\t%s\n", fmtTime(e.Timestamp), e.Actor, e.Action, e.TargetType, e.TargetID, auditDetails(e.DetailsJSON))
 			}
 			return tw.Flush()
 		},
@@ -387,6 +443,61 @@ func newAuditCmd(f *appFlags) *cobra.Command {
 	cmd.Flags().StringVar(&actor, "actor", "", "Only show actions by this actor (root or a username)")
 	cmd.Flags().IntVar(&limit, "limit", 50, "Maximum number of entries")
 	return cmd
+}
+
+// auditDetails puts an entry's details on one line: what an edit changed as
+// "upstream: 127.0.0.1:3000 -> 127.0.0.1:3001", other facts as "port: 3100".
+func auditDetails(raw string) string {
+	var details map[string]any
+	if json.Unmarshal([]byte(raw), &details) != nil {
+		return ""
+	}
+	names := make([]string, 0, len(details))
+	for name := range details {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var out []string
+	for _, name := range names {
+		label := strings.ReplaceAll(name, "_", " ")
+		if edit, ok := details[name].(map[string]any); ok {
+			from, hasFrom := edit["from"]
+			to, hasTo := edit["to"]
+			if hasFrom && hasTo {
+				out = append(out, fmt.Sprintf("%s: %s -> %s", label, auditValue(from), auditValue(to)))
+				continue
+			}
+		}
+		if v := auditValue(details[name]); v != "none" {
+			out = append(out, label+": "+v)
+		}
+	}
+	return strings.Join(out, "; ")
+}
+
+func auditValue(v any) string {
+	switch v := v.(type) {
+	case nil:
+		return "none"
+	case bool:
+		return yesNo(v)
+	case string:
+		if v == "" {
+			return "none"
+		}
+		// A note may hold line breaks or control characters.
+		return strings.Join(strings.FieldsFunc(v, func(r rune) bool { return unicode.IsControl(r) || r == ' ' }), " ")
+	case []any:
+		items := make([]string, len(v))
+		for i := range v {
+			items[i] = auditValue(v[i])
+		}
+		return listOr(items, "none")
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	}
+	raw, _ := json.Marshal(v)
+	return string(raw)
 }
 
 // ---------- backup & restore ----------
@@ -400,6 +511,9 @@ func newBackupCmd(f *appFlags) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if outPath == "" {
 				return fmt.Errorf("-o is required (e.g. -o aegis-backup.enc)")
+			}
+			if err := checkTarget(outPath); err != nil {
+				return err
 			}
 			pass, err := readSecret(secretPrompt{label: "Backup passphrase", noun: "passphrases", confirm: true}, passFile)
 			if err != nil {
@@ -426,46 +540,12 @@ func newBackupCmd(f *appFlags) *cobra.Command {
 	return cmd
 }
 
-func newRestoreCmd(f *appFlags) *cobra.Command {
-	var dataDir, passFile string
-	cmd := &cobra.Command{
-		Use:         "restore <backup-file>",
-		Short:       "Restore an encrypted backup into the data directory (stop aegis first)",
-		Example:     "  sudo systemctl stop aegis\n  sudo aegis restore aegis-backup.enc\n  sudo systemctl start aegis",
-		Annotations: map[string]string{annoNoDaemon: "1"},
-		RunE: func(cmd *cobra.Command, args []string) error {
-			blob, err := os.ReadFile(args[0])
-			if err != nil {
-				return err
-			}
-			pass, err := readSecret(secretPrompt{label: "Backup passphrase", noun: "passphrases"}, passFile)
-			if err != nil {
-				return err
-			}
-			payload, err := backup.Restore(blob, pass, dataDir)
-			if err != nil {
-				return err
-			}
-			if _, err := handToServiceUser(dataDir); err != nil {
-				return err
-			}
-			if f.asJSON {
-				return printJSON(map[string]any{"domain": payload.Domain, "data_dir": dataDir, "restored_at": payload.CreatedAt})
-			}
-			absDir, _ := filepath.Abs(dataDir)
-			fmt.Printf("Restored the backup of %s into %s\n", payload.Domain, absDir)
-			fmt.Println("Start aegis.service and reload caddy.service to apply it.")
-			return nil
-		},
-	}
-	cmd.Flags().StringVar(&dataDir, "data-dir", envOr("AEGIS_DATA_DIR", daemon.DefaultDataDir), "Data directory to restore into")
-	cmd.Flags().StringVar(&passFile, "passphrase-file", "", "Read the passphrase from this file (use - for stdin)")
-	return cmd
-}
-
 // upsertEnvFile sets keys in a .env file, keeping its other lines and
 // comments; keys not yet in it are appended in the given order.
 func upsertEnvFile(path string, updates map[string]string, order []string) error {
+	if err := checkTarget(path); err != nil {
+		return err
+	}
 	var lines []string
 	if raw, err := os.ReadFile(path); err == nil {
 		lines = strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
@@ -495,6 +575,15 @@ func upsertEnvFile(path string, updates map[string]string, order []string) error
 	}
 	content := strings.Join(out, "\n") + "\n"
 	return ca.WriteFileAtomic(path, []byte(content), 0o600)
+}
+
+// checkTarget refuses to write over anything but a normal file. Files are
+// written by renaming, so -o /dev/null as root would replace the device.
+func checkTarget(path string) error {
+	if fi, err := os.Stat(path); err == nil && !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a normal file; choose another path", path)
+	}
+	return nil
 }
 
 // Execute runs the CLI; kept for callers that print errors themselves.

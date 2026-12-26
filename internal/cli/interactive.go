@@ -94,7 +94,9 @@ func promptChoice(title, description string, choices []choice) (string, error) {
 		opts[i] = huh.NewOption(c.label, c.value)
 	}
 	v := choices[0].value // the first choice starts selected
-	sel := huh.NewSelect[string]().Title(title).Description(description).Options(opts...).Value(&v)
+	// Value goes before Options: huh scrolls to the option equal to the value it
+	// knows at that moment, and an option worth "" would hide the ones above it.
+	sel := huh.NewSelect[string]().Title(title).Description(description).Value(&v).Options(opts...)
 	if len(choices) > 14 {
 		sel.Height(16)
 	}
@@ -182,6 +184,7 @@ type statusSummary struct {
 	PanelDomain string `json:"panel_domain"`
 	SSO         struct {
 		Enabled bool   `json:"enabled"`
+		State   string `json:"state"`
 		Host    string `json:"host"`
 	} `json:"sso"`
 	Counts struct {
@@ -346,13 +349,13 @@ func askAuth(cmd *cobra.Command, f *appFlags, current []string, public bool) (st
 		answered("Access", "public")
 		return "public", nil
 	}
-	sso := "SSO: username and password on the login portal"
+	sso := "SSO: username and password on the SSO portal"
 	s, err := fetchStatus(cmd, f)
 	if err != nil {
 		return "", err
 	}
 	if !s.SSO.Enabled {
-		sso = "SSO: username and password (HTTP Basic Auth; optional portal via 'aegis init sso')"
+		sso = "SSO: username and password at the browser's password prompt"
 	}
 	methods, err := promptMulti("Ways to sign in", "Any ticked one is enough.", []choice{
 		{sso, "sso"},
@@ -471,7 +474,9 @@ func anyoneCanSignIn(p store.Project, users []store.User) bool {
 		allowed[g] = true
 	}
 	for _, u := range users {
-		if !u.Enabled || !(p.SSOEnabled && u.SSO != nil || p.MTLSEnabled && u.MTLS != nil || p.TokenEnabled && u.Token != nil) {
+		if !u.Enabled || !(p.SSOEnabled && u.SSO != nil ||
+			p.MTLSEnabled && u.MTLS != nil && !expired(&u.MTLS.NotAfter) ||
+			p.TokenEnabled && u.Token != nil && !expired(u.Token.ExpiresAt)) {
 			continue
 		}
 		for _, g := range u.Groups {
@@ -537,6 +542,8 @@ func mainMenu(cmd *cobra.Command, f *appFlags) error {
 		portal, panel := "not set up", "not set up"
 		if s.SSO.Enabled {
 			portal = s.SSO.Host
+		} else if s.SSO.State == store.SSOWaiting {
+			portal = s.SSO.Host + " (does not answer yet)"
 		}
 		if s.PanelDomain != "" {
 			panel = s.PanelDomain
@@ -564,7 +571,7 @@ func mainMenu(cmd *cobra.Command, f *appFlags) error {
 		case "groups":
 			err = groupsMenu(cmd, f)
 		case "sso":
-			err = ssoMenu(f, s.SSO.Enabled)
+			err = ssoMenu(f, s.SSO.Enabled || s.SSO.State == store.SSOWaiting)
 		case "webpanel":
 			if s.PanelDomain != "" {
 				err = projectMenu(cmd, f, s.PanelDomain) // an ordinary project once set up

@@ -19,7 +19,7 @@ Single-server zero-trust reverse-proxy CA and Caddy access control (`aegis` Go d
 - `internal/cli/` — Thin Cobra CLI over `/run/aegis/aegis.sock` (`--json` everywhere): setup is `aegis init`, `aegis init webpanel` (creates `sudo` or `--group` override and registers the panel as a normal editable project), `aegis init sso`; management via `aegis groups`, `aegis users`, `aegis projects`, `aegis audit`, `aegis logs`.
 - `frontend/` — Optional Ashy Next.js 16 web panel + `frontend/deploy/docker-compose.yml` (`/opt/aegis-frontend`, `network_mode: host`).
 - `portal/` — Optional SSO portal: a slim Ashy Next.js 16 app (login screen, signed-in card, theme) + `portal/deploy/docker-compose.yml` (`/opt/aegis-sso`). Served on `auth.<domain>` behind `/internal/session`; it never calls the daemon (the browser posts to `/_auth/*`).
-- `scripts/install.sh` — One-line SHA-256-verified installer for `aegis` + stock Caddy + systemd units (`--domain` optional; otherwise `sudo aegis init` asks).
+- `scripts/install.sh` — One-line SHA-256-verified installer for `aegis` + stock Caddy (2.10 or newer; a server's own Caddy is checked, never changed) + systemd units (`--domain` optional; otherwise `sudo aegis init` asks).
 - `.github/workflows/` — CI (`ci.yml`) and Release (`release.yml`: Linux `aegis` tarballs, `install.sh`, `SHA256SUMS`, and GHCR `aegis-frontend` + `aegis-sso` images).
 
 ## Rules

@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/noblephox/aegis/internal/caddy"
+	"github.com/noblephox/aegis/internal/daemon"
 	"github.com/noblephox/aegis/internal/store"
 )
 
@@ -103,7 +104,7 @@ Projects go by domain, name or first label (grafana for grafana.example.com).`,
 		Long: `Every request Caddy sends to the app carries X-Proxy-Secret with this
 project's secret; an app can compare it to PROXY_SECRET to know the request
 came through Caddy. Authenticated requests also carry X-Forwarded-User,
-X-Forwarded-Groups and X-Auth-Method (mtls, sso or token). AUTH_MODE is for
+X-Forwarded-Groups and X-Auth-Method (mtls, sso, basic or token). AUTH_MODE is for
 Ashy apps; other apps can ignore it.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var resp struct {
@@ -165,14 +166,13 @@ Ashy apps; other apps can ignore it.`,
 			}
 			p := resp.Project
 			fmt.Printf("Added project %s: https://%s -> %s (auth: %s)\n", p.Name, p.Domain, p.Upstream, describeAuth(p.Project))
-			if p.LoopbackWarning {
-				fmt.Fprintf(os.Stderr, "Warning: upstream %q is not a loopback address; bind apps to 127.0.0.1 so auth cannot be bypassed.\n", p.Upstream)
-			}
+			warnNotLoopback(p)
 			if len(p.Env) > 0 {
 				fmt.Println("\nAdd these lines to the app's .env:")
 				fmt.Println(strings.Join(p.Env, "\n"))
 			}
 			warnUnreachable(cmd, f, p.Project)
+			warnNotServed(cmd, p.Project)
 			return nil
 		},
 	}
@@ -211,19 +211,11 @@ Ashy apps; other apps can ignore it.`,
 					return err
 				}
 			}
-			payload := map[string]any{
-				"name":          p.Name,
-				"domain":        p.Domain,
-				"upstream":      p.Upstream,
-				"enabled":       p.Enabled,
-				"auth_mode":     p.AuthMode,
-				"mtls_enabled":  p.MTLSEnabled,
-				"sso_enabled":   p.SSOEnabled,
-				"token_enabled": p.TokenEnabled,
-				"groups":        p.Groups,
-				"groups_match":  store.MatchAny,
-				"public_paths":  p.PublicPaths,
-				"note":          p.Note,
+			// Only what changes is sent. What was chosen from a menu was chosen for
+			// the project as it was then, so its version goes along.
+			payload := map[string]any{}
+			if ask {
+				payload["version"] = p.Version
 			}
 			if cmd.Flags().Changed("name") {
 				payload["name"] = edName
@@ -254,9 +246,7 @@ Ashy apps; other apps can ignore it.`,
 				payload["note"] = edNote
 			}
 
-			var updated struct {
-				Project projectItemResp `json:"project"`
-			}
+			var updated projectSaved
 			if err := c.DoJSON(cmd.Context(), http.MethodPut, fmt.Sprintf("/api/v1/projects/%d", p.ID), payload, &updated); err != nil {
 				return err
 			}
@@ -264,7 +254,10 @@ Ashy apps; other apps can ignore it.`,
 				return printJSON(updated)
 			}
 			printProjectChange(p.Project, updated.Project.Project)
+			updated.printNotice()
+			warnNotLoopback(updated.Project)
 			warnUnreachable(cmd, f, updated.Project.Project)
+			warnNotServed(cmd, updated.Project.Project)
 			return nil
 		},
 	}
@@ -290,29 +283,16 @@ Ashy apps; other apps can ignore it.`,
 			Use:   act.name + " <name-or-domain>",
 			Short: short,
 			RunE: func(cmd *cobra.Command, args []string) error {
-				c := NewClient(f.socket)
-				var cur struct {
-					Project projectItemResp `json:"project"`
-				}
-				if err := c.DoJSON(cmd.Context(), http.MethodGet, "/api/v1/projects/"+url.PathEscape(args[0]), nil, &cur); err != nil {
-					return err
-				}
-				p := cur.Project
-				var updated struct {
-					Project projectItemResp `json:"project"`
-				}
-				if err := c.DoJSON(cmd.Context(), http.MethodPut, fmt.Sprintf("/api/v1/projects/%d", p.ID), map[string]any{
-					"name": p.Name, "domain": p.Domain, "upstream": p.Upstream, "enabled": act.enabled,
-					"auth_mode": p.AuthMode, "mtls_enabled": p.MTLSEnabled, "sso_enabled": p.SSOEnabled,
-					"token_enabled": p.TokenEnabled, "groups": p.Groups, "groups_match": store.MatchAny,
-					"public_paths": p.PublicPaths, "note": p.Note,
-				}, &updated); err != nil {
+				var updated projectSaved
+				if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPut, "/api/v1/projects/"+url.PathEscape(args[0]), map[string]any{"enabled": act.enabled}, &updated); err != nil {
 					return err
 				}
 				if f.asJSON {
 					return printJSON(updated)
 				}
 				fmt.Printf("%s project %s\n", capitalize(enabledWord(updated.Project.Enabled)), updated.Project.Domain)
+				updated.printNotice()
+				warnNotServed(cmd, updated.Project.Project)
 				return nil
 			},
 		})
@@ -341,6 +321,44 @@ Ashy apps; other apps can ignore it.`,
 	projCmd.AddCommand(removeCmd)
 
 	return projCmd
+}
+
+// projectSaved is the answer to an edit.
+type projectSaved struct {
+	Project projectItemResp `json:"project"`
+	Notice  string          `json:"notice,omitempty"` // something the admin has to be told
+}
+
+func (s projectSaved) printNotice() {
+	if s.Notice != "" {
+		fmt.Fprintf(os.Stderr, "Note: %s\n", s.Notice)
+	}
+}
+
+func warnNotLoopback(p projectItemResp) {
+	if p.LoopbackWarning {
+		fmt.Fprintf(os.Stderr, "Warning: upstream %q is not a loopback address; bind apps to 127.0.0.1 so auth cannot be bypassed.\n", p.Upstream)
+	}
+}
+
+// warnNotServed says so when Caddy took the new config but does not serve the
+// project: then its Caddyfile does not import the files Aegis writes.
+func warnNotServed(cmd *cobra.Command, p store.Project) {
+	if !p.Enabled {
+		return
+	}
+	sites, err := caddy.NewClient(envOr("AEGIS_CADDY_ADMIN_SOCK", daemon.DefaultCaddyAdminSock)).DiscoverSites(cmd.Context())
+	// "invalid traversal path" is Caddy's word for a config without any site.
+	if err != nil && !strings.Contains(err.Error(), "invalid traversal path") {
+		return // another admin socket, or Caddy is down: nothing to compare with
+	}
+	for _, s := range sites {
+		if s.Domain == p.Domain {
+			return
+		}
+	}
+	fmt.Fprintf(os.Stderr, "Warning: Caddy does not serve %s. Add this line to the end of %s, then run: sudo systemctl reload caddy\n  import %s/*.caddy\n",
+		p.Domain, daemon.DefaultCaddyfilePath, daemon.DefaultCaddyManaged)
 }
 
 func showProject(cmd *cobra.Command, f *appFlags, name string) error {
