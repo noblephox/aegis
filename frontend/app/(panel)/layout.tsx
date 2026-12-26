@@ -9,6 +9,7 @@ import {
   UsersIcon,
 } from "lucide-react";
 
+import { CaddyWaiting } from "@/app/(panel)/_components/caddy-waiting";
 import { AppShell, type NavGroup } from "@/components/kit/app-shell";
 import { AshyProvider } from "@/components/kit/ashy-context";
 import { AshyBreadcrumb } from "@/components/kit/crumbs";
@@ -123,6 +124,7 @@ export default async function PanelLayout({
         }
       >
         {children}
+        <CaddyWaiting />
       </AppShell>
     </AshyProvider>
   );
