@@ -1,0 +1,57 @@
+import { ApiError, errorReason } from "@/lib/api";
+
+/** What Caddy itself said, out of the status line and JSON around it. */
+function caddyWords(raw: string): string {
+  let text = raw.trim();
+  try {
+    const body: unknown = JSON.parse(text);
+    if (body && typeof body === "object" && "error" in body)
+      text = String(body.error);
+  } catch {
+    // Already plain text.
+  }
+  return text
+    .replace(/^(loading config|adapting config using caddyfile adapter): /i, "")
+    .trim();
+}
+
+/** The API's words for the CLI and for JSON fields, as this panel names them. */
+const WORDS: [RegExp, string][] = [
+  [
+    /public path .* would bypass auth/i,
+    "This public path opens the whole site. To do that, set Who can reach it to Everyone",
+  ],
+  [
+    /log_max_total_mb must be/i,
+    "Max total size must be at least as large as the max size per file, and at most 51200 MB",
+  ],
+  [
+    /must enable at least one auth method/i,
+    "Turn on at least one sign-in method",
+  ],
+  [/connect to caddy|caddy admin socket/i, "Caddy does not answer"],
+];
+
+/**
+ * One plain line for a failed action: no status codes, raw JSON or CLI
+ * options. `fallback` is for an error without words.
+ */
+export function plainReason(
+  error: unknown,
+  fallback = "Could not do that. Try again",
+): string {
+  const text = errorReason(error, fallback);
+  const refused = /caddy reload failed \(\d+\):\s*([\s\S]*)$/i.exec(text);
+  if (refused)
+    return `Caddy refused this, so nothing was changed: ${caddyWords(refused[1])}`;
+  const known = WORDS.find(([match]) => match.test(text));
+  const plain = known ? known[1] : text;
+  return plain.charAt(0).toUpperCase() + plain.slice(1);
+}
+
+/** The same for a dialog, which shows what is thrown. */
+export function plainError(error: unknown): unknown {
+  if (error instanceof ApiError && (error.outcomeUnknown || error.sessionEnded))
+    return error;
+  return new Error(plainReason(error));
+}
