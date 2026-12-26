@@ -194,6 +194,27 @@ func TestRenderStockCaddySnippets(t *testing.T) {
 	if env := strings.Join(EnvLines(public, false), "\n"); !strings.HasPrefix(env, "AUTH_MODE=public\nPROXY_SECRET=<hidden") {
 		t.Fatalf("unexpected public env: %q", env)
 	}
+
+	// SSO-only project WITHOUT SSO portal enabled: falls back to HTTP Basic Auth,
+	// omits /_auth/logout, and strips Authorization so passwords never reach the app.
+	noPortalParams := params
+	noPortalParams.SSO.Enabled = false
+	ssoOnly := store.Project{
+		Name: "Grafana", Domain: "grafana.example.com", Upstream: "127.0.0.1:3000",
+		Enabled: true, AuthMode: store.AuthModeProtected,
+		SSOEnabled: true, ProxySecret: "projsecret",
+	}
+	basicBlock := RenderProjectBlock(ssoOnly, noPortalParams, false)
+	if strings.Contains(basicBlock, "/_auth/logout") {
+		t.Fatalf("SSO Basic Auth fallback should not mount /_auth/logout:\n%s", basicBlock)
+	}
+	if !strings.Contains(basicBlock, "header_up -Authorization") {
+		t.Fatalf("SSO Basic Auth fallback must strip Authorization:\n%s", basicBlock)
+	}
+	if strings.Contains(basicBlock, "header_up -Aegis-Token") {
+		t.Fatalf("SSO-only project without token auth should not strip Aegis-Token:\n%s", basicBlock)
+	}
+	assertNoSetDeleteCollision(t, basicBlock)
 }
 
 func TestValidationGuards(t *testing.T) {

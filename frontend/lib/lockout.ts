@@ -14,7 +14,7 @@
  */
 
 /** How the panel's proxy said this operator signed in. */
-export type AuthMethod = "mtls" | "sso" | "token";
+export type AuthMethod = "mtls" | "sso" | "basic" | "token";
 
 /** The signed-in operator, as the panel sees them. `null`: nobody to protect. */
 export type OperatorContext = {
@@ -33,7 +33,9 @@ export function parseAuthMethod(
   raw: string | null | undefined,
 ): AuthMethod | null {
   const m = (raw ?? "").trim().toLowerCase();
-  return m === "mtls" || m === "sso" || m === "token" ? m : null;
+  return m === "mtls" || m === "sso" || m === "basic" || m === "token"
+    ? m
+    : null;
 }
 
 /** "sudo" or "ops,sudo" → ["sudo"] / ["ops", "sudo"]. */
@@ -47,6 +49,7 @@ export function parseGroupList(raw: string | null | undefined): string[] {
 const METHOD_LABEL: Record<AuthMethod, string> = {
   mtls: "mTLS client certificate",
   sso: "SSO login",
+  basic: "SSO login (HTTP Basic Auth)",
   token: "API token",
 };
 
@@ -104,7 +107,7 @@ export function projectLockout(
     const on =
       op.method === "mtls"
         ? next.mtls_enabled
-        : op.method === "sso"
+        : op.method === "sso" || op.method === "basic"
           ? next.sso_enabled
           : next.token_enabled;
     if (!on) {
@@ -151,12 +154,17 @@ export function userLockout(
             `You'd leave every group that may use the panel (${op.panelGroups.join(", ")}).`,
           ]
         : [];
-    case "revoke":
-      return op.method === change.method
+    case "revoke": {
+      if (!op.method) return [];
+      const sameCred =
+        op.method === change.method ||
+        (op.method === "basic" && change.method === "sso");
+      return sameCred
         ? [
-            `You signed in with this ${METHOD_LABEL[change.method]}; revoking it ends this session.`,
+            `You signed in with this ${METHOD_LABEL[op.method]}; revoking it ends this session.`,
           ]
         : [];
+    }
   }
 }
 

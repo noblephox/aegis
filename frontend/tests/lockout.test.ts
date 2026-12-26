@@ -32,7 +32,8 @@ const panel: ProjectDraft = {
 describe("parsers", () => {
   it("reads auth methods and group lists", () => {
     expect(parseAuthMethod(" MTLS ")).toBe("mtls");
-    expect(parseAuthMethod("basic")).toBeNull();
+    expect(parseAuthMethod("basic")).toBe("basic");
+    expect(parseAuthMethod("kerberos")).toBeNull();
     expect(parseGroupList("ops, sudo,,")).toEqual(["ops", "sudo"]);
     expect(parseGroupList(undefined)).toEqual([]);
   });
@@ -59,6 +60,18 @@ describe("projectLockout", () => {
     expect(
       projectLockout(op, { ...panel, mtls_enabled: false, sso_enabled: true }),
     ).toHaveLength(1);
+    expect(
+      projectLockout(
+        { ...op, method: "basic" },
+        { ...panel, mtls_enabled: true, sso_enabled: false },
+      ),
+    ).toHaveLength(1);
+    expect(
+      projectLockout(
+        { ...op, method: "basic" },
+        { ...panel, mtls_enabled: false, sso_enabled: true },
+      ),
+    ).toEqual([]);
   });
   it("ignores groups and methods for a public panel but still flags a move", () => {
     expect(
@@ -94,6 +107,13 @@ describe("userLockout", () => {
     expect(
       userLockout(op, "alice", { kind: "revoke", method: "token" }),
     ).toEqual([]);
+    expect(
+      userLockout(
+        { ...op, method: "basic" },
+        "alice",
+        { kind: "revoke", method: "sso" },
+      ),
+    ).toHaveLength(1);
   });
 });
 

@@ -346,13 +346,13 @@ func askAuth(cmd *cobra.Command, f *appFlags, current []string, public bool) (st
 		answered("Access", "public")
 		return "public", nil
 	}
-	sso := "SSO: username and password on the login page"
+	sso := "SSO: username and password on the login portal"
 	s, err := fetchStatus(cmd, f)
 	if err != nil {
 		return "", err
 	}
 	if !s.SSO.Enabled {
-		sso += " (sets up the login portal first)"
+		sso = "SSO: username and password (HTTP Basic Auth; optional portal via 'aegis init sso')"
 	}
 	methods, err := promptMulti("Ways to sign in", "Any ticked one is enough.", []choice{
 		{sso, "sso"},
@@ -361,11 +361,6 @@ func askAuth(cmd *cobra.Command, f *appFlags, current []string, public bool) (st
 	}, current, true)
 	if err != nil {
 		return "", err
-	}
-	if !s.SSO.Enabled && slices.Contains(methods, "sso") {
-		if err := f.runCommand("init", "sso"); err != nil {
-			return "", err
-		}
 	}
 	return strings.Join(methods, ","), nil
 }

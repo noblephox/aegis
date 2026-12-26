@@ -353,10 +353,11 @@ func newInitSSOCmd(f *appFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "sso",
 		Short: "Set up the optional SSO login portal (its own service)",
-		Long: `Registers the login portal's site in Caddy (auth.<domain> by default) and
-writes its secrets into the portal's .env. Projects can then use --auth sso:
-one sign-in, valid on every *.<domain> project. Run it again to change the
-subdomain, port or session lifetime.`,
+		Long: `Registers the optional login portal's site in Caddy (auth.<domain> by default)
+and writes its secrets into the portal's .env. With the portal running, projects
+using --auth sso share one cookie session across *.<domain>; without it, they
+automatically fall back to HTTP Basic Auth. Run again to change the subdomain,
+port, or session lifetime.`,
 		Example: `  sudo aegis init sso
   sudo aegis init sso --subdomain auth --port 3200 --ttl 24h
   cd /opt/aegis-sso && sudo docker compose up -d`,
@@ -518,7 +519,7 @@ func newSSOCmd(f *appFlags) *cobra.Command {
 				return printJSON(cfg)
 			}
 			if !cfg.Enabled {
-				fmt.Println("SSO portal: not set up (sudo aegis init sso)")
+				fmt.Println("SSO portal: not set up (SSO projects use HTTP Basic Auth fallback; run: sudo aegis init sso)")
 				return nil
 			}
 			fmt.Println("SSO portal: enabled")
@@ -532,9 +533,9 @@ func newSSOCmd(f *appFlags) *cobra.Command {
 	var yes bool
 	rm := &cobra.Command{
 		Use:   "remove",
-		Short: "Turn off the SSO portal (projects must stop using sso first)",
+		Short: "Remove the SSO portal from Caddy (SSO projects fall back to HTTP Basic Auth)",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := confirm(yes, "Turn off the SSO portal?"); err != nil {
+			if err := confirm(yes, "Turn off the SSO portal? Existing SSO sessions will be revoked and SSO projects will fall back to HTTP Basic Auth."); err != nil {
 				return err
 			}
 			var cfg store.SSOConfig
@@ -544,7 +545,7 @@ func newSSOCmd(f *appFlags) *cobra.Command {
 			if f.asJSON {
 				return printDone("sso.remove", cfg.Host, nil)
 			}
-			fmt.Println("Turned off the SSO portal. Stop its container with: docker compose down")
+			fmt.Println("Turned off the SSO portal (SSO projects now use HTTP Basic Auth fallback). Stop its container with: docker compose down")
 			return nil
 		},
 	}

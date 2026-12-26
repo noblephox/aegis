@@ -443,9 +443,7 @@ func TestCLIProjectNamesAndChanges(t *testing.T) {
 	mustFail(t, aegis(t, sock, "", "projects", "edit", "nope", "--auth", "sso"), "project nope not found (projects: grafana.example.com)")
 	mustFail(t, aegis(t, sock, "", "projects", "edit", "grafana", "--auth"), "--auth needs a value: public, or any of mtls,sso,token")
 
-	// An edit says what changed, or that there was nothing to change.
-	mustFail(t, aegis(t, sock, "", "projects", "edit", "grafana", "--auth", "mtls,sso"), "aegis init sso")
-	mustOK(t, aegis(t, sock, "", "init", "sso", "--env", filepath.Join(t.TempDir(), "sso.env")))
+	// Enabling --auth sso works even without setting up the optional SSO portal (HTTP Basic Auth fallback).
 	r = aegis(t, sock, "", "projects", "edit", "grafana", "--auth", "mtls,sso")
 	mustOK(t, r)
 	if !strings.Contains(r.stdout, "mtls -> mtls+sso") {
@@ -456,6 +454,9 @@ func TestCLIProjectNamesAndChanges(t *testing.T) {
 	if !strings.HasPrefix(r.stdout, "No change:") {
 		t.Fatalf("repeated edit: %q", r.stdout)
 	}
+	// Adding and later removing the optional SSO portal succeeds even while grafana uses sso.
+	mustOK(t, aegis(t, sock, "", "init", "sso", "--env", filepath.Join(t.TempDir(), "sso.env")))
+	mustOK(t, aegis(t, sock, "", "sso", "remove", "--yes"))
 }
 
 func TestCLISetupKeepsLaterEdits(t *testing.T) {

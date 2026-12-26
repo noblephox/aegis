@@ -155,8 +155,10 @@ func RenderProjectPreview(p store.Project, params RenderParams) string {
 //     tell a request came through Caddy and not from another local process.
 //   - X-Forwarded-User, X-Forwarded-Groups, X-Auth-Method on authenticated
 //     requests (protected projects, outside public paths).
-//   - On SSO projects, POST /_auth/logout on the app's own origin signs the
-//     user out; afterwards any page load is sent to the login portal.
+//   - On SSO projects with the SSO portal enabled, POST /_auth/logout on the
+//     app's own origin signs the user out; afterwards any page load is sent to
+//     the login portal. Without the portal, SSO falls back to HTTP Basic Auth
+//     and Authorization is stripped before proxying so passwords never leak.
 //   - On token projects the credential is consumed here: Aegis-Token and
 //     Authorization never reach the app.
 //   - The aegis_session cookie never reaches the app; its other cookies do.
@@ -173,11 +175,13 @@ func RenderProjectBlock(p store.Project, params RenderParams, redactSecrets bool
 	fmt.Fprintf(&b, "%s {\n", p.Domain)
 	writeAccessLog(&b, "    ", params)
 
-	writeUpstream := func(indent string, consumeToken bool) {
+	writeUpstream := func(indent string, stripToken, stripAuthz bool) {
 		fmt.Fprintf(&b, "%sreverse_proxy %s {\n", indent, p.Upstream)
 		writeStripSessionCookie(&b, indent+"    ")
-		if consumeToken {
+		if stripToken {
 			fmt.Fprintf(&b, "%s    header_up -Aegis-Token\n", indent)
+		}
+		if stripAuthz {
 			fmt.Fprintf(&b, "%s    header_up -Authorization\n", indent)
 		}
 		if proxySecret != "" {
@@ -189,7 +193,7 @@ func RenderProjectBlock(p store.Project, params RenderParams, redactSecrets bool
 	if p.AuthMode == store.AuthModePublic {
 		writeStrip(&b, "    ")
 		b.WriteString("\n")
-		writeUpstream("    ", false)
+		writeUpstream("    ", false, false)
 		b.WriteString("}\n")
 		return b.String()
 	}
@@ -214,7 +218,8 @@ func RenderProjectBlock(p store.Project, params RenderParams, redactSecrets bool
 	writeStrip(&b, "    ")
 	b.WriteString("\n")
 
-	if p.SSOEnabled {
+	ssoPortalActive := params.SSO.Enabled && strings.TrimSpace(params.SSO.Host) != ""
+	if p.SSOEnabled && ssoPortalActive {
 		b.WriteString("    handle /_auth/logout {\n")
 		writeDaemonProxy(&b, "        ", params.ListenAddr, internalSecret)
 		b.WriteString("    }\n\n")
@@ -225,7 +230,7 @@ func RenderProjectBlock(p store.Project, params RenderParams, redactSecrets bool
 		sort.Strings(paths)
 		fmt.Fprintf(&b, "    @public_paths path %s\n", strings.Join(paths, " "))
 		b.WriteString("    handle @public_paths {\n")
-		writeUpstream("        ", false)
+		writeUpstream("        ", false, false)
 		b.WriteString("    }\n\n")
 	}
 
@@ -238,7 +243,8 @@ func RenderProjectBlock(p store.Project, params RenderParams, redactSecrets bool
 	}
 	fmt.Fprintf(&b, "            copy_headers %s\n", strings.Join(store.IdentityHeaders, " "))
 	b.WriteString("        }\n")
-	writeUpstream("        ", p.TokenEnabled)
+	stripAuthz := p.TokenEnabled || (p.SSOEnabled && !ssoPortalActive)
+	writeUpstream("        ", p.TokenEnabled, stripAuthz)
 	b.WriteString("    }\n")
 	b.WriteString("}\n")
 	return b.String()

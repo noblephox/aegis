@@ -191,7 +191,7 @@ func newStatusCmd(f *appFlags) *cobra.Command {
 				if en, _ := ssoMap["enabled"].(bool); en {
 					fmt.Printf("  SSO portal:      https://%v (cookie scope %v)\n", ssoMap["host"], ssoMap["cookie_domain"])
 				} else {
-					fmt.Printf("  SSO portal:      not set up (aegis init sso)\n")
+					fmt.Printf("  SSO portal:      not set up (HTTP Basic Auth fallback; aegis init sso)\n")
 				}
 			}
 			if counts, ok := resp["counts"].(map[string]any); ok {

@@ -690,22 +690,6 @@ func (s *Server) handleSSODelete(w http.ResponseWriter, r *http.Request) {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
 
-	projects, err := s.store.ListProjects(ctx)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	var using []string
-	for _, p := range projects {
-		if p.Enabled && p.SSOEnabled {
-			using = append(using, p.Domain)
-		}
-	}
-	if len(using) > 0 {
-		writeErr(w, http.StatusConflict, fmt.Sprintf("cannot turn off SSO while these projects use it: %s", strings.Join(using, ", ")))
-		return
-	}
-
 	prev, _ := s.store.GetSSOConfig(ctx)
 	off := prev
 	off.Enabled = false
@@ -718,7 +702,8 @@ func (s *Server) handleSSODelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	_ = s.store.RecordAudit(ctx, actorFrom(r), "sso.disable", "sso", prev.Host, nil)
+	revoked, _ := s.store.DeleteAllSSOSessions(ctx)
+	_ = s.store.RecordAudit(ctx, actorFrom(r), "sso.disable", "sso", prev.Host, map[string]any{"revoked_sessions": revoked})
 	updated, _ := s.store.GetSSOConfig(ctx)
 	writeJSON(w, http.StatusOK, updated)
 }

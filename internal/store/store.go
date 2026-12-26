@@ -1312,6 +1312,17 @@ func (s *Store) DeleteUserSSOSessions(ctx context.Context, userID int64) (int64,
 	return n, nil
 }
 
+// DeleteAllSSOSessions revokes every active SSO session (e.g. when turning off the SSO portal).
+func (s *Store) DeleteAllSSOSessions(ctx context.Context) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM sso_sessions`)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	s.notifyMutate()
+	return n, nil
+}
+
 func (s *Store) ListUserSSOSessions(ctx context.Context, userID int64) ([]SSOSession, error) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	rows, err := s.db.QueryContext(ctx, `

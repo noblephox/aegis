@@ -404,7 +404,7 @@ export function OverviewScreen({
                   {status.sso.host}
                 </span>
               ) : (
-                "Configure in Settings"
+                "HTTP Basic Auth fallback · Optional in Settings"
               ),
             },
             {

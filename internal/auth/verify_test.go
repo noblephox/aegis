@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -197,11 +198,232 @@ func TestVerifyAllModesGroupsSudoAndInstantRevocation(t *testing.T) {
 		}
 	}
 
-	// 10. Human SSO password is NEVER accepted over Basic Auth
+	// 10. Human SSO password is NEVER accepted over Basic Auth on non-SSO or portal-enabled projects
 	rec = doVerify("billing.example.com", "/v1", "application/json", func(r *http.Request) {
 		r.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("alice:correct-horse-battery")))
 	})
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 when sending human SSO password over Basic Auth, got %d", rec.Code)
+	}
+	rec = doVerify("grafana.example.com", "/api/x", "application/json", func(r *http.Request) {
+		r.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("alice:correct-horse-battery")))
+	})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for Basic SSO password when SSO portal is enabled, got %d", rec.Code)
+	}
+}
+
+func TestVerifySSOBasicAuthFallback(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "aegis.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	_ = st.SetSetting(ctx, store.SettingDomain, "example.com")
+	// SSO portal is NOT enabled (default) -> SSO projects fall back to HTTP Basic Auth.
+
+	const secret = "internal-basic-secret"
+	v := NewVerifier(st, secret)
+	now := time.Now().UTC()
+
+	for _, g := range []string{"ops", "billing"} {
+		if _, err := st.CreateGroup(ctx, g, ""); err != nil {
+			t.Fatalf("CreateGroup %s: %v", g, err)
+		}
+	}
+	alice, err := st.CreateUser(ctx, "alice", []string{"ops"}, true, "")
+	if err != nil {
+		t.Fatalf("CreateUser alice: %v", err)
+	}
+	bob, err := st.CreateUser(ctx, "bob", []string{"billing"}, true, "")
+	if err != nil {
+		t.Fatalf("CreateUser bob: %v", err)
+	}
+
+	aliceHash, _ := HashPassword("correct-horse-battery")
+	_ = st.SetUserSSO(ctx, alice.ID, aliceHash)
+	bobHash, _ := HashPassword("bob-secret-password")
+	_ = st.SetUserSSO(ctx, bob.ID, bobHash)
+
+	rawTok, prefix, tokHash, _ := GenerateToken()
+	_ = st.SetUserToken(ctx, alice.ID, prefix, tokHash, nil, false)
+
+	// SSO-only project (no portal configured)
+	_, err = st.CreateProject(ctx, store.ProjectInput{
+		Name: "Grafana", Domain: "grafana.example.com", Upstream: "127.0.0.1:3000",
+		Enabled: true, AuthMode: store.AuthModeProtected,
+		SSOEnabled: true, Groups: []string{"ops"}, GroupsMatch: store.MatchAny,
+	})
+	if err != nil {
+		t.Fatalf("CreateProject grafana: %v", err)
+	}
+	// Hybrid SSO + token project (no portal configured)
+	_, err = st.CreateProject(ctx, store.ProjectInput{
+		Name: "Hybrid", Domain: "hybrid.example.com", Upstream: "127.0.0.1:3001",
+		Enabled: true, AuthMode: store.AuthModeProtected,
+		SSOEnabled: true, TokenEnabled: true, Groups: []string{"ops"}, GroupsMatch: store.MatchAny,
+	})
+	if err != nil {
+		t.Fatalf("CreateProject hybrid: %v", err)
+	}
+	// Token-only project
+	_, err = st.CreateProject(ctx, store.ProjectInput{
+		Name: "API", Domain: "api.example.com", Upstream: "127.0.0.1:3002",
+		Enabled: true, AuthMode: store.AuthModeProtected,
+		TokenEnabled: true, Groups: []string{"ops"}, GroupsMatch: store.MatchAny,
+	})
+	if err != nil {
+		t.Fatalf("CreateProject api: %v", err)
+	}
+
+	doVerify := func(host, uri, accept string, mutate func(*http.Request)) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/internal/verify", nil)
+		req.Header.Set("X-Aegis-Internal-Secret", secret)
+		req.Header.Set("X-Forwarded-Host", host)
+		req.Header.Set("X-Forwarded-Uri", uri)
+		req.Header.Set("X-Forwarded-Proto", "https")
+		req.Header.Set("X-Forwarded-For", "198.51.100.10")
+		if accept != "" {
+			req.Header.Set("Accept", accept)
+		}
+		if mutate != nil {
+			mutate(req)
+		}
+		rec := httptest.NewRecorder()
+		v.HandleVerify(rec, req)
+		return rec
+	}
+
+	basicHeader := func(u, p string) string {
+		return "Basic " + base64.StdEncoding.EncodeToString([]byte(u+":"+p))
+	}
+
+	// 1. Unauthenticated browser on SSO project without portal -> 401 + WWW-Authenticate: Basic
+	rec := doVerify("grafana.example.com", "/", "text/html", nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without portal, got %d", rec.Code)
+	}
+	if !strings.Contains(rec.Header().Get("WWW-Authenticate"), `Basic realm="Aegis"`) {
+		t.Fatalf("expected Basic WWW-Authenticate challenge, got %v", rec.Header().Values("WWW-Authenticate"))
+	}
+
+	// 2. Hybrid SSO + token unauthenticated -> both Basic and Bearer challenges
+	rec = doVerify("hybrid.example.com", "/", "text/html", nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on hybrid, got %d", rec.Code)
+	}
+	wa := strings.Join(rec.Header().Values("WWW-Authenticate"), ", ")
+	if !strings.Contains(wa, "Basic") || !strings.Contains(wa, "Bearer") {
+		t.Fatalf("expected both Basic and Bearer challenges on hybrid, got %q", wa)
+	}
+
+	// 3. Valid Basic Auth on SSO project -> 200 + X-Auth-Method: basic
+	rec = doVerify("grafana.example.com", "/", "text/html", func(r *http.Request) {
+		r.Header.Set("Authorization", basicHeader("Alice", "correct-horse-battery"))
+	})
+	if rec.Code != http.StatusOK || rec.Header().Get("X-Forwarded-User") != "alice" || rec.Header().Get("X-Forwarded-Groups") != "ops" || rec.Header().Get("X-Auth-Method") != "basic" {
+		t.Fatalf("unexpected Basic Auth response: %d %+v", rec.Code, rec.Header())
+	}
+
+	// 4. Parallel burst with same credentials uses dedup/cache cleanly under -race
+	var wg sync.WaitGroup
+	errs := make(chan int, 12)
+	for i := 0; i < 12; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r := doVerify("grafana.example.com", "/asset.js", "*/*", func(req *http.Request) {
+				req.Header.Set("Authorization", basicHeader("alice", "correct-horse-battery"))
+			})
+			if r.Code != http.StatusOK || r.Header().Get("X-Auth-Method") != "basic" {
+				errs <- r.Code
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for code := range errs {
+		t.Fatalf("parallel Basic Auth request returned %d", code)
+	}
+
+	// 5. Valid credentials for user not in project group -> 403 Forbidden (not 401)
+	rec = doVerify("grafana.example.com", "/", "text/html", func(r *http.Request) {
+		r.Header.Set("Authorization", basicHeader("bob", "bob-secret-password"))
+	})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for bob not in ops, got %d", rec.Code)
+	}
+
+	// 6. Hybrid SSO + token project: Basic-with-token authenticates as token (not Basic SSO)
+	rec = doVerify("hybrid.example.com", "/v1", "application/json", func(r *http.Request) {
+		r.Header.Set("Authorization", basicHeader("x", rawTok))
+	})
+	if rec.Code != http.StatusOK || rec.Header().Get("X-Auth-Method") != "token" {
+		t.Fatalf("expected token auth on hybrid Basic-token, got %d method=%q", rec.Code, rec.Header().Get("X-Auth-Method"))
+	}
+
+	// 7. Token-only project still rejects human SSO password over Basic Auth
+	rec = doVerify("api.example.com", "/v1", "application/json", func(r *http.Request) {
+		r.Header.Set("Authorization", basicHeader("alice", "correct-horse-battery"))
+	})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on token-only project with SSO password, got %d", rec.Code)
+	}
+
+	// 8. Instant cache invalidation when password changes
+	newHash, _ := HashPassword("new-horse-battery-pass")
+	if err := st.SetUserSSO(ctx, alice.ID, newHash); err != nil {
+		t.Fatalf("SetUserSSO: %v", err)
+	}
+	rec = doVerify("grafana.example.com", "/", "text/html", func(r *http.Request) {
+		r.Header.Set("Authorization", basicHeader("alice", "correct-horse-battery"))
+	})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected immediate 401 after password rotation, got %d", rec.Code)
+	}
+
+	// 9. Rate limiting kicks in after repeated Basic Auth failures (8 per user)
+	for i := 0; i < 8; i++ {
+		r := doVerify("grafana.example.com", "/", "text/html", func(req *http.Request) {
+			req.Header.Set("X-Forwarded-For", "198.51.100.99")
+			req.Header.Set("Authorization", basicHeader("bob", "wrong-password-123"))
+		})
+		if r.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: expected 401, got %d", i+1, r.Code)
+		}
+	}
+	rec = doVerify("grafana.example.com", "/", "text/html", func(r *http.Request) {
+		r.Header.Set("X-Forwarded-For", "198.51.100.99")
+		r.Header.Set("Authorization", basicHeader("bob", "wrong-password-123"))
+	})
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("expected 429 + Retry-After after 8 failures, got %d retry=%q", rec.Code, rec.Header().Get("Retry-After"))
+	}
+
+	// 10. Enabling SSO portal switches unauthenticated browser to 302 and stops accepting Basic SSO;
+	// disabling it again ignores stale session cookies and restores Basic challenge.
+	rawSess, sessHash, _ := GenerateSessionToken()
+	_, _ = st.CreateSSOSession(ctx, alice.ID, sessHash, "UA", "127.0.0.1", now.Add(time.Hour))
+	_ = st.SetSSOConfig(ctx, store.SSOConfig{Enabled: true, Host: "auth.example.com", SessionTTLSec: 3600})
+
+	rec = doVerify("grafana.example.com", "/dash", "text/html", nil)
+	if rec.Code != http.StatusFound || !strings.HasPrefix(rec.Header().Get("Location"), "https://auth.example.com/login?next=") {
+		t.Fatalf("expected 302 after enabling portal, got %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	rec = doVerify("grafana.example.com", "/api/x", "application/json", func(r *http.Request) {
+		r.Header.Set("Authorization", basicHeader("alice", "new-horse-battery-pass"))
+	})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected Basic SSO rejected while portal is enabled, got %d", rec.Code)
+	}
+
+	_ = st.SetSSOConfig(ctx, store.SSOConfig{Enabled: false, Host: "auth.example.com", SessionTTLSec: 3600})
+	rec = doVerify("grafana.example.com", "/", "text/html", func(r *http.Request) {
+		r.AddCookie(&http.Cookie{Name: SessionCookieName, Value: rawSess})
+	})
+	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Header().Get("WWW-Authenticate"), `Basic realm="Aegis"`) {
+		t.Fatalf("expected stale cookie ignored and Basic challenge after disabling portal, got %d %v", rec.Code, rec.Header().Values("WWW-Authenticate"))
 	}
 }

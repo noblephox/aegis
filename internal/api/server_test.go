@@ -313,4 +313,36 @@ func TestUnifiedAPIUnixRootAndPanelSudoParity(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 when panel project is disabled, got %d", rec.Code)
 	}
+
+	// Optional SSO portal: turning off the SSO portal succeeds even while SSO
+	// projects exist, revokes active sessions, and re-renders projects for Basic fallback.
+	pwHash, _ := auth.HashPassword("alice-sso-password")
+	_ = st.SetUserSSO(ctx, 1, pwHash)
+	_, sessHash, _ := auth.GenerateSessionToken()
+	_, _ = st.CreateSSOSession(ctx, 1, sessHash, "UA", "127.0.0.1", time.Now().UTC().Add(time.Hour))
+
+	resp = doUnix(http.MethodDelete, "/api/v1/sso", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 disabling SSO portal while SSO project exists, got %d", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+
+	sessions, _ := st.ListUserSSOSessions(ctx, 1)
+	if len(sessions) != 0 {
+		t.Fatalf("expected active SSO sessions revoked on portal disable, got %d", len(sessions))
+	}
+
+	// Creating a new SSO project without an SSO portal succeeds (Basic Auth fallback).
+	resp = doUnix(http.MethodPost, "/api/v1/projects", map[string]any{
+		"name":        "BasicFallback",
+		"domain":      "fallback.example.com",
+		"upstream":    "127.0.0.1:4200",
+		"auth_mode":   "protected",
+		"sso_enabled": true,
+		"groups":      []string{"ops"},
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 creating SSO project without portal, got %d", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
 }

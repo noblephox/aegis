@@ -86,9 +86,6 @@ func (s *Server) validateProjectPayload(ctx context.Context, body projectPayload
 			return store.ProjectInput{}, errors.New("protected project must enable at least one auth method (mtls, sso, or token)")
 		}
 		if ssoOn {
-			if !ssoCfg.Enabled {
-				return store.ProjectInput{}, errors.New("SSO is not set up on this server; run `aegis init sso` first")
-			}
 			serverDomain, _ := s.store.GetDomain(ctx)
 			if serverDomain != "" && domain != serverDomain && !strings.HasSuffix(domain, "."+serverDomain) {
 				return store.ProjectInput{}, fmt.Errorf("SSO project domain %q must be under server domain %q", domain, serverDomain)

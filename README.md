@@ -9,7 +9,7 @@
 - **First-class groups:** groups are managed as their own category (`aegis groups` / **Groups** page). A fresh server starts with zero groups; users with no groups cannot access any protected project, and `aegis init webpanel` creates `sudo` (or your `--group` override) automatically.
 - **One user, up to three credentials:** every user has zero or more groups and at most one **client certificate** (mtls), one **API token** and one **SSO password**.
 - **CLI (`root`) and web panel:** `sudo aegis ...` needs no credentials and is audited as `root`. The web panel is a normal, editable project (created with `aegis init webpanel` using mTLS + your chosen group, editable afterwards like any other project).
-- **Projects:** `public`, or any mix of `mtls`, `sso` and `token`, allowed strictly by group (`any`), with `--public-path` exceptions. Every app gets the same headers: `X-Proxy-Secret` on every request, plus `X-Forwarded-User`, `X-Forwarded-Groups` and `X-Auth-Method` once a user is signed in. On `sso` projects, `POST /_auth/logout` on the app's own origin signs the user out everywhere.
+- **Projects:** `public`, or any mix of `mtls`, `sso` and `token`, allowed strictly by group (`any`), with `--public-path` exceptions. Every app gets the same headers: `X-Proxy-Secret` on every request, plus `X-Forwarded-User`, `X-Forwarded-Groups` and `X-Auth-Method` (`mtls`, `sso`, `basic`, or `token`) once a user is signed in. `--auth sso` works out of the box via HTTP Basic Auth fallback (browser login prompt); adding the optional SSO portal upgrades all SSO projects to cookie-based sign-in with same-origin `POST /_auth/logout`.
 - **Logs with retention:** SQLite audit log, rotating daemon/auth JSONL logs in `/var/log/aegis/aegis.log`, and Caddy rolling JSON access logs in `/var/log/aegis/caddy/access.log` — all governed by configurable max-size and TTL policies (`aegis logs policy` / **Settings**).
 - **CLI = panel:** the CLI and the web panel are thin clients over the same `/api/v1/*` API.
 
@@ -32,7 +32,7 @@ sudo aegis init            # asks for your base domain, e.g. example.com
 sudo aegis groups new ops                # create a group (fresh server starts with none)
 sudo aegis users new                     # asks for the name and groups (optional)
 sudo aegis users alice --auth mtls -o .  # client certificate (alice.p12)
-sudo aegis users alice --auth sso        # SSO password (needs step 4)
+sudo aegis users alice --auth sso        # SSO password (works via HTTP Basic Auth, or portal in step 4)
 sudo aegis users alice --auth token      # API token
 
 # An app on 127.0.0.1:3000, for SSO users in the ops group.
@@ -61,11 +61,12 @@ sudo aegis init sso                      # asks for subdomain (default auth) and
 sudo docker compose up -d
 ```
 
-The panel and the portal are independent: either works without the other. `aegis webpanel status|remove` and `aegis sso status|remove` show or undo them.
+The panel and the portal are completely optional and independent: core Aegis (including `--auth sso` via HTTP Basic Auth fallback) works without either, and any custom web app implementing the backend contract can replace `aegis-sso`. `aegis webpanel status|remove` and `aegis sso status|remove` show or undo them.
 
 ## Documentation
 
 - [docs/V2_SPEC.md](docs/V2_SPEC.md) — Architecture, threat model, SQLite schema, generated Caddy config, the app header contract, the SSO portal, and the CLI ↔ panel parity matrix.
+- [docs/SSO_PORTAL_CONTRACT.md](docs/SSO_PORTAL_CONTRACT.md) — Backend contract for building or plugging in an optional SSO login portal or management web panel, plus HTTP Basic Auth fallback behavior.
 
 ## License
 

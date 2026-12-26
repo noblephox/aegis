@@ -75,6 +75,7 @@ const CRUMBS: Record<string, string> = {
 const METHOD_LABEL: Record<string, string> = {
   mtls: "mTLS",
   sso: "SSO",
+  basic: "Basic",
   token: "token",
 };
 

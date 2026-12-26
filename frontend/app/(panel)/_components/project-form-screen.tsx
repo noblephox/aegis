@@ -162,11 +162,7 @@ function sameValue(a: Draft[keyof Draft], b: Draft[keyof Draft]) {
  * Every project's groups are matched with ANY: one shared group lets a user
  * in. Older projects saved with "match ALL" switch to ANY on their next save.
  */
-function payloadFrom(
-  d: Draft,
-  enabled: boolean,
-  ssoEnabled: boolean,
-): ProjectPayload {
+function payloadFrom(d: Draft, enabled: boolean): ProjectPayload {
   const protectedMode = d.authMode === "protected";
   return {
     name: d.name.trim(),
@@ -175,7 +171,7 @@ function payloadFrom(
     enabled,
     auth_mode: d.authMode,
     mtls_enabled: protectedMode && d.mtls,
-    sso_enabled: protectedMode && ssoEnabled && d.sso,
+    sso_enabled: protectedMode && d.sso,
     token_enabled: protectedMode && d.token,
     groups: protectedMode ? d.groups : [],
     groups_match: "any",
@@ -240,39 +236,18 @@ export function ProjectFormScreen({
   // All changes that saving will apply, including implicit migrations.
   const changes = useMemo(() => {
     const labels = [...userChanges];
-    if (
-      saved?.sso_enabled &&
-      !ssoEnabled &&
-      draft.authMode === "protected" &&
-      !labels.includes(FIELD_LABELS.sso)
-    ) {
-      labels.push(FIELD_LABELS.sso);
-    }
     if (legacyAllMatch) labels.push("Group match");
     return labels;
-  }, [
-    userChanges,
-    draft.authMode,
-    legacyAllMatch,
-    saved?.sso_enabled,
-    ssoEnabled,
-  ]);
+  }, [userChanges, legacyAllMatch]);
   const userEdited = userChanges.length > 0;
   const canSave = changes.length > 0;
 
-  const payload = payloadFrom(
-    draft,
-    isEdit ? enabled : draft.enabled,
-    ssoEnabled,
-  );
+  const payload = payloadFrom(draft, isEdit ? enabled : draft.enabled);
   const payloadKey = JSON.stringify(payload);
 
   // Nobody gets in: protected with no method or no group.
   const noMethod =
-    draft.authMode === "protected" &&
-    !draft.mtls &&
-    !(ssoEnabled && draft.sso) &&
-    !draft.token;
+    draft.authMode === "protected" && !draft.mtls && !draft.sso && !draft.token;
   const noGroups = draft.authMode === "protected" && draft.groups.length === 0;
 
   // Saving this form as the panel's own project would lock the operator out.
@@ -402,7 +377,7 @@ export function ProjectFormScreen({
   async function setProjectEnabled(next: boolean) {
     if (!saved) return;
     const res = await aegisApi.projectUpdate(saved.id, {
-      ...payloadFrom(draftFrom(saved), next, ssoEnabled),
+      ...payloadFrom(draftFrom(saved), next),
       groups_match: "any",
     });
     setSaved(res.project);
@@ -555,8 +530,11 @@ export function ProjectFormScreen({
                 className="grid gap-2"
               >
                 {METHODS.map((m) => {
-                  const unavailable = m.key === "sso" && !ssoEnabled;
-                  const checked = draft[m.key] && !unavailable;
+                  const checked = draft[m.key];
+                  const description =
+                    m.key === "sso" && !ssoEnabled
+                      ? "Browser login prompt (HTTP Basic Auth) using each user's SSO password. Set up an optional SSO portal in Settings for cookie-based sign-in."
+                      : m.description;
                   return (
                     <label
                       key={m.key}
@@ -564,22 +542,18 @@ export function ProjectFormScreen({
                       className={cn(
                         "flex h-full cursor-pointer items-start gap-3 rounded-lg border border-border p-3 transition-colors duration-150",
                         checked && "border-primary-edge bg-selected",
-                        unavailable && "cursor-not-allowed opacity-70",
                       )}
                     >
                       <Checkbox
                         id={`auth-${m.key}`}
                         className="mt-0.5"
                         checked={checked}
-                        disabled={unavailable}
                         onCheckedChange={(v) => set(m.key, v === true)}
                       />
                       <span className="grid gap-0.5">
                         <span className="text-sm font-medium">{m.title}</span>
                         <span className="text-xs text-muted-foreground">
-                          {unavailable
-                            ? "Set up the SSO portal in Settings first."
-                            : m.description}
+                          {description}
                         </span>
                       </span>
                     </label>

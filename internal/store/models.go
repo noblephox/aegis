@@ -206,7 +206,7 @@ type ProjectInput struct {
 const (
 	HeaderUser        = "X-Forwarded-User"   // username
 	HeaderGroups      = "X-Forwarded-Groups" // comma-separated, sorted
-	HeaderAuthMethod  = "X-Auth-Method"      // mtls | sso | token
+	HeaderAuthMethod  = "X-Auth-Method"      // mtls | sso | basic | token
 	HeaderProxySecret = "X-Proxy-Secret"     // the project's secret
 )
 

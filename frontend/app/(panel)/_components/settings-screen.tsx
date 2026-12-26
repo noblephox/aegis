@@ -287,9 +287,10 @@ export function SettingsScreen({
               />
             </div>
             <CardDescription>
-              The aegis-sso login app (its own service, like this panel). One
-              sign-in is valid on every project under{" "}
-              {sso.cookie_domain || `.${domain || "domain"}`}.
+              Optional login app (aegis-sso, or any web app implementing the
+              Aegis SSO portal contract). When enabled, one sign-in is valid on
+              every project under {sso.cookie_domain || `.${domain || "domain"}`}
+              ; without it, SSO projects fall back to HTTP Basic Auth.
             </CardDescription>
           </CardHeader>
           <CardContent className="flex-1 space-y-4">
@@ -565,15 +566,15 @@ export function SettingsScreen({
         open={disableOpen}
         onOpenChange={setDisableOpen}
         title="Turn off the SSO portal?"
-        description="Removes the portal's site from Caddy. Projects that use SSO must stop using it first. Stop the aegis-sso container afterwards."
-        action="Turn off SSO"
+        description="Removes the portal's site from Caddy and revokes active SSO sessions. Projects with SSO enabled will fall back to HTTP Basic Auth. Stop the aegis-sso container afterwards."
+        action="Turn off SSO portal"
         onConfirm={async () => {
           const updated = await aegisApi.ssoDisable();
           setSSO(updated);
           setPortalEnv([]);
           toast.add({
             type: "success",
-            title: "Turned off the SSO portal.",
+            title: "Turned off the SSO portal (SSO projects now use HTTP Basic Auth fallback).",
           });
         }}
       />

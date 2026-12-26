@@ -19,7 +19,7 @@ Aegis v2 is a **single-server, zero-trust reverse-proxy identity and access cont
 | **Caddy binary** | Custom `xcaddy` build (`caddy-aegis` Go module) + `crl.pem` polling | **Stock Caddy v2** (`trust_pool file` + `forward_auth`). Instant revocation, zero custom Caddy builds. |
 | **Identity model** | Separate cert holders, Basic Auth users, and standalone tokens | **Unified `User`** with `groups[]` and **`0..1`** of each credential: **mTLS**, **Token**, **SSO**. |
 | **Groups** | Baked into immutable X.509 cert extensions | **Live DB-backed groups** evaluated on every request (with instant cache invalidation). |
-| **Browser login** | HTTP Basic Auth (no logout, browser popups) | **Scoped SSO** on `auth.<domain>`: the daemon owns the login API and sessions; the login page is the optional Ashy-based `aegis-sso` app. |
+| **Browser login** | HTTP Basic Auth (no logout, browser popups) | **SSO with HTTP Basic Auth fallback:** `--auth sso` works out of the box via HTTP Basic Auth (`X-Auth-Method: basic`); adding the optional SSO portal (`aegis-sso` or any app implementing [docs/SSO_PORTAL_CONTRACT.md](SSO_PORTAL_CONTRACT.md)) upgrades it to scoped cookie SSO on `auth.<domain>`. |
 | **Installables** | Laptop CLI + server `caddy-aegis` + `/opt/aegis-panel` | **Core** (`curl ... \| sudo bash`, `aegis init`) + two optional, independent services: **web panel** (`/opt/aegis-frontend`, `aegis init webpanel`) and **SSO portal** (`/opt/aegis-sso`, `aegis init sso`). |
 
 ---
@@ -151,7 +151,7 @@ Every user (`username` matching `^[a-z0-9][a-z0-9._-]{0,62}$`, excluding reserve
 |---|---|---|
 | **mTLS** | `issue` / `rotate` / `revoke` | ECDSA P-256 leaf cert signed by server CA (`CN=<username>`, `O=aegis:<domain>`, `CA:FALSE`, `ExtKeyUsageClientAuth`, `KeyUsageDigitalSignature`, default TTL 90d, **no groups in X.509**). Tracked by lowercase hex SHA-256 fingerprint + serial. Client private key is returned **once** (`.p12` with high-entropy ≥80-bit passphrase or custom/none, and/or `.crt`+`.key`), never stored on server. `rotate` atomically replaces the active row and invalidates the old fingerprint immediately. |
 | **Token** | `issue` / `rotate` / `revoke` | Auto-generated `aeg_<8-hex-prefix>_<32-url-safe-chars>` (≥192-bit entropy) or custom pasted (≥24 chars). Stored as `prefix` + `SHA-256(token)` + optional `expires_at`. Shown **once** on issue/rotate. Accepted via `Authorization: Bearer <token>`, `Aegis-Token: <token>`, or HTTP Basic Auth where either the username or password carries the token (user SSO passwords are **never** accepted over Basic Auth). |
-| **SSO** | `set-password` / `rotate` / `disable` | Argon2id password hash (`m=64 MiB, t=3, p=1`). Authenticates at `https://auth.<domain>/login`, issuing an opaque 256-bit `aegis_session` cookie (`Domain=.<domain>; Path=/; HttpOnly; Secure; SameSite=Lax`, session ID stored as SHA-256 hash in `sso_sessions`). Rotating or disabling immediately revokes all sessions for that user. |
+| **SSO** | `set-password` / `rotate` / `disable` | Argon2id password hash (`m=64 MiB, t=3, p=1`). With the optional SSO portal enabled (`auth.<domain>/login`), issues an opaque 256-bit `aegis_session` cookie (`Domain=.<domain>; Path=/; HttpOnly; Secure; SameSite=Lax`, session ID stored as SHA-256 hash in `sso_sessions`). Without the SSO portal, `--auth sso` projects automatically fall back to HTTP Basic Auth against the same Argon2id password hash (`X-Auth-Method: basic`, with HMAC-keyed caching, concurrent deduplication, and IP/user rate limiting; Caddy strips `Authorization` so passwords never reach upstream apps). Rotating or disabling immediately revokes all sessions and flushes caches for that user. |
 
 ### 4.3 Projects & the 4 Auth Modes
 
@@ -160,7 +160,7 @@ Each project has:
 - **`auth_mode`:**
   - **`public`** — No authentication required.
   - **`protected`** — One or more enabled methods from **`mtls`**, **`sso`**, **`token`** (evaluated with **OR** semantics).
-    - Trying to enable `sso` on a project before running `aegis init sso` is rejected with a clear error message.
+    - `sso` works even before running `aegis init sso` (falling back to HTTP Basic Auth); adding the optional SSO portal upgrades all `sso` projects to cookie-based single sign-on.
 - **Authorization (Strict Groups Only):**
   - `groups[]` (selected from registered groups; matched with **any** — belonging to at least one listed group grants access).
   - **Fail-closed:** a user with no groups cannot access any protected project, and a protected project with empty `groups[]` grants access to nobody. There is no implicit supergroup bypass — list every group that should have access on the project.
@@ -178,9 +178,9 @@ The contract is the same for every project and every kind of app; Ashy apps need
 | `X-Proxy-Secret: <project secret>` | Every request, public paths and `public` projects included | The request came through Caddy. Compare it (constant time) with `PROXY_SECRET` before trusting any other header. |
 | `X-Forwarded-User: <username>` | Authenticated requests | The user. |
 | `X-Forwarded-Groups: <a,b,c>` | Authenticated requests | The user's groups, comma-separated and sorted. |
-| `X-Auth-Method: mtls \| sso \| token` | Authenticated requests | How the request authenticated. `sso` means there is a session the app can offer to sign out of. |
-| `POST /_auth/logout` (same origin) | Projects with `sso` | Routed by Caddy to the daemon: revokes the session and clears the `.<domain>` cookie. The app then reloads; the next page load is anonymous, so Aegis redirects it to the portal. Apps never need the portal's URL. |
-| `Aegis-Token`, `Authorization` removed | Projects with `token` | The token is Aegis's credential; it never reaches the app. |
+| `X-Auth-Method: mtls \| sso \| basic \| token` | Authenticated requests | How the request authenticated. `sso` means a portal cookie session the app can offer to sign out of; `basic` means HTTP Basic Auth fallback (no session logout). |
+| `POST /_auth/logout` (same origin) | Projects with `sso` when SSO portal is enabled | Routed by Caddy to the daemon: revokes the session and clears the `.<domain>` cookie. The app then reloads; the next page load is anonymous, so Aegis redirects it to the portal. Apps never need the portal's URL. |
+| `Aegis-Token`, `Authorization` removed | Projects with `token` (`Authorization` also removed on `sso` projects without SSO portal) | Credentials consumed by Aegis never reach the app. |
 | `aegis_session` cookie removed | Every request | The SSO session is valid on every `*.<domain>` project, so no app may see it. The app's own cookies pass through. |
 
 `aegis project env <project>` prints the two lines an app needs: `AUTH_MODE` (`headers`, or `public` for public projects; read only by Ashy apps) and `PROXY_SECRET`.
@@ -191,15 +191,16 @@ On every protected request, Caddy calls `forward_auth 127.0.0.1:18081` (`uri /in
 
 1. Verify `X-Aegis-Internal-Secret` in constant time (fail closed `403` if missing/wrong).
 2. Look up the project by `X-Forwarded-Host` (strict lowercase FQDN match, stripping port).
-3. Attempt authentication across the project's **enabled methods** (in order `mtls` → `sso` → `token`):
+3. Attempt authentication across the project's **enabled methods** (in order `mtls` → `sso` cookie → `token` → `sso` Basic Auth fallback):
    - **`mtls`:** Read `X-Aegis-Client-Fingerprint` (set by Caddy from `{http.request.tls.client.fingerprint}`). Look up active, non-expired `user_mtls` row (in-memory cache invalidated immediately on any user/group/cert mutation).
-   - **`sso`:** Read `aegis_session` cookie. Hash with SHA-256, look up active non-expired `sso_sessions` row, verify user has active `user_sso`.
+   - **`sso` (portal enabled):** Read `aegis_session` cookie. Hash with SHA-256, look up active non-expired `sso_sessions` row, verify user has active `user_sso`.
    - **`token`:** Read `Aegis-Token`, `Authorization: Bearer <t>`, or `Authorization: Basic` (checking password or username as token). Hash with SHA-256, look up active non-expired `user_tokens` row.
+   - **`sso` (portal disabled — HTTP Basic Auth fallback):** Read `Authorization: Basic <user:pass>`. Verify against `user_sso` Argon2id hash with HMAC-keyed 5m cache (flushed immediately on any DB mutation), concurrent deduplication, Argon2id concurrency cap (`503`), and IP/user rate limiting (`429`). Sets `X-Auth-Method: basic`.
 4. If **no enabled method** authenticated a valid enabled user:
-   - If `sso` is enabled AND request is a browser navigation (`Accept` contains `text/html` AND path does not start with `/api/`):
+   - If `sso` is enabled AND the SSO portal is enabled AND request is a browser navigation (`Accept` contains `text/html` AND path does not start with `/api/`):
      - Return **`302 Found`** with `Location: https://<sso_host>/login?next=<encoded full URL>` and `Cache-Control: no-store`.
-   - Otherwise (API/XHR, or non-SSO project):
-     - Return **`401 Unauthorized`** JSON (`{"detail":"Authentication required."}`), `Cache-Control: no-store`, and `WWW-Authenticate: Bearer realm="Aegis"` (if `token` is enabled).
+   - Otherwise:
+     - Return **`401 Unauthorized`** JSON (`{"detail":"Authentication required."}`), `Cache-Control: no-store`, `WWW-Authenticate: Basic realm="Aegis", charset="UTF-8"` (if `sso` is enabled without a portal), and `WWW-Authenticate: Bearer realm="Aegis"` (if `token` is enabled).
 5. If authenticated as `user`:
    - Check `user.enabled == true`.
    - Check group policy: fail closed if `project.groups` or `user.groups` is empty; otherwise pass iff `user.groups` shares at least one group with `project.groups`.
@@ -207,15 +208,15 @@ On every protected request, Caddy calls `forward_auth 127.0.0.1:18081` (`uri /in
 6. On success → return **`200 OK`** with `Cache-Control: no-store` and identity headers:
    - `X-Forwarded-User: <username>`
    - `X-Forwarded-Groups: <comma-separated sorted groups>`
-   - `X-Auth-Method: mtls | sso | token`
+   - `X-Auth-Method: mtls | sso | basic | token`
 
    Caddy copies them onto the request it proxies to the app (`copy_headers`).
 
 ---
 
-## 5. SSO Portal (`auth.<domain>`)
+## 5. Optional SSO Portal (`auth.<domain>`)
 
-Set up with `sudo aegis init sso` (or **Settings → SSO portal** in the panel), removed with `aegis sso remove`. Two parts:
+The SSO portal is fully optional: without it, `--auth sso` projects automatically use HTTP Basic Auth fallback. Set up the portal with `sudo aegis init sso` (or **Settings → SSO portal** in the panel), and remove it at any time with `aegis sso remove` (existing sessions are revoked and SSO projects fall back to HTTP Basic Auth). Any custom web app implementing [docs/SSO_PORTAL_CONTRACT.md](SSO_PORTAL_CONTRACT.md) can serve as the portal. Two parts:
 
 - **The login API, in the daemon:** `POST /_auth/login`, `POST /_auth/logout`, sessions in `sso_sessions`, the `.<domain>` cookie. Caddy routes `auth.<domain>/_auth/login|logout` (and `/_auth/logout` on every `sso` project) here.
 - **The login page, `aegis-sso` (`portal/` in this repo):** a slim Ashy Next.js app containing only the login screen, a signed-in card and the theme. It runs as its own service (`/opt/aegis-sso`, Docker) and has no daemon credentials. Caddy puts `forward_auth /internal/session` in front of it: that check never blocks, and adds `X-Forwarded-User`, `X-Forwarded-Groups` and `X-Auth-Method: sso` when the visitor has a valid session. The app runs in Ashy's `AUTH_MODE=proxy` with `AUTH_SCOPE=.<domain>`.
@@ -350,7 +351,7 @@ grafana.example.com {
 - When a project has **`mtls` ONLY** and **no `--public-path`** (including the default `aegis.<domain>` panel): `tls { client_auth { mode require_and_verify; trust_pool file /var/lib/aegis/ca.pem } }` (fails bad/missing certs at TLS handshake, then `forward_auth` checks revocation + user enabled + groups).
 - When a project has **`mtls` + (`sso`, `token`, or `--public-path`)**: `mode verify_if_given`.
 - When a project has **no `mtls`** (`sso` and/or `token` only): no `client_auth` block.
-- When a project has **`sso`**: `handle /_auth/logout` proxies to the daemon.
+- When a project has **`sso`** and the SSO portal is enabled: `handle /_auth/logout` proxies to the daemon. When the SSO portal is disabled, `/_auth/logout` is omitted and the app-facing `reverse_proxy` removes `Authorization` so HTTP Basic Auth passwords never reach the app.
 - When a project has **`token`**: the app-facing `reverse_proxy` removes `Aegis-Token` and `Authorization`.
 - When a project is **`public`**: the same `request_header` strips, then `reverse_proxy` with `header_up X-Proxy-Secret`.
 - When Caddy access logs are enabled (default): each rendered site also includes a rolling JSON `log` block writing to `/var/log/aegis/caddy/access.log` sized and retained according to the active log policy. `Aegis-Token` is filtered out of it (Caddy redacts `Authorization` and `Cookie` itself); the root Caddyfile's `log` option does the same for Caddy's error log.
