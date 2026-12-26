@@ -30,6 +30,7 @@ const bob: AegisUser = {
   enabled: true,
   groups: ["dev", "ops"],
   note: "",
+  version: 3,
   token: { user_id: 2, prefix: "aeg_1", issued_at: "2026-12-01T00:00:00Z" },
   mtls: {
     user_id: 2,
@@ -112,6 +113,7 @@ describe("saving a profile", () => {
     await waitFor(() =>
       expect(calls.find((c) => c.method === "PUT")?.body).toEqual({
         note: "on call",
+        version: 3,
       }),
     );
   });
@@ -119,7 +121,10 @@ describe("saving a profile", () => {
   it("keeps the typed text after a 409 and shows what is different", async () => {
     answers["PUT /api/users/bob"] = { status: 409, body: { detail: "stale" } };
     answers["GET /api/users/bob"] = {
-      body: { user: { ...bob, note: "theirs", groups: ["dev"] }, sessions: [] },
+      body: {
+        user: { ...bob, version: 4, note: "theirs", groups: ["dev"] },
+        sessions: [],
+      },
     };
     show();
     const note = screen.getByLabelText<HTMLInputElement>(/^Note/);

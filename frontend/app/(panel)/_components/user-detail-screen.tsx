@@ -25,7 +25,6 @@ import {
 import { firstOf, focusIfLost } from "@/app/(panel)/_components/focus-if-lost";
 import { LockoutNote } from "@/app/(panel)/_components/lockout-note";
 import {
-  isConflict,
   isNotFound,
   plainError,
   plainSaveError,
@@ -69,6 +68,7 @@ import {
 import { toast } from "@/components/ui/toast";
 import {
   aegisApi,
+  changedMeanwhile,
   type AegisGroup,
   type AegisUser,
   type SSOSession,
@@ -209,17 +209,20 @@ export function UserDetailScreen({
     }
     setProfileError(null);
     try {
-      const res = await aegisApi.userUpdate(user.username, mine);
+      const res = await aegisApi.userUpdate(user.username, {
+        ...mine,
+        version: user.version,
+      });
       adopt(res.user);
       toast.add({ type: "success", title: `Saved ${res.user.username}` });
     } catch (err) {
       const before = user;
       const fresh = await reload();
       setProfileError(
-        isConflict(err)
+        changedMeanwhile(err, before.version, fresh)
           ? {
               text: "Somebody else changed this user meanwhile. What you typed is still here. Save again to keep yours.",
-              news: fresh ? profileNews(before, fresh) : [],
+              news: profileNews(before, fresh ?? before),
             }
           : { text: plainSaveError(err), news: [] },
       );
