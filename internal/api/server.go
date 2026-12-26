@@ -625,7 +625,9 @@ func (s *Server) handleSSOPut(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	s.syncMu.Lock()
+	if !s.lockSync(w) {
+		return
+	}
 	defer s.syncMu.Unlock()
 
 	freshSecret, err := store.NewProxySecret()
@@ -701,7 +703,9 @@ func (s *Server) handleSSOPut(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSSODelete(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	s.syncMu.Lock()
+	if !s.lockSync(w) {
+		return
+	}
 	defer s.syncMu.Unlock()
 
 	var off store.SSOConfig
