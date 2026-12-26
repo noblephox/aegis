@@ -307,51 +307,90 @@ func scanDirPrefix(dir, prefix, suffix string) FileStats {
 	return st
 }
 
-// Tail returns up to limit most recent structured events (newest first).
+// Tail returns up to limit most recent structured events (newest first), 100
+// unless limit says otherwise and 500 at most. Rotated files are read too.
 func (l *Logger) Tail(limit int) ([]Event, error) {
 	if l == nil {
 		return []Event{}, nil
 	}
-	if limit <= 0 || limit > 500 {
+	if limit <= 0 {
 		limit = 100
 	}
+	limit = min(limit, 500)
 
+	// Opened together under the lock, so a rotation cannot show events twice.
 	l.mu.Lock()
-	path := l.path
+	files, err := l.openAllLocked()
 	l.mu.Unlock()
-
-	f, err := os.Open(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return []Event{}, nil
+	defer func() {
+		for _, f := range files {
+			_ = f.Close()
 		}
+	}()
+	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
 
-	// Ring buffer of last `limit` parsed events.
-	ring := make([]Event, 0, limit)
+	out := []Event{}
+	for _, f := range files {
+		events, err := lastEvents(f, limit-len(out))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, events...)
+		if len(out) == limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+// openAllLocked opens the active file and the rotated ones, newest first.
+func (l *Logger) openAllLocked() ([]*os.File, error) {
+	rotated, err := filepath.Glob(filepath.Join(l.dir, "aegis-*.log"))
+	if err != nil {
+		return nil, err
+	}
+	modTime := map[string]time.Time{}
+	for _, path := range rotated {
+		if info, err := os.Stat(path); err == nil {
+			modTime[path] = info.ModTime()
+		}
+	}
+	sort.Slice(rotated, func(i, j int) bool { return modTime[rotated[i]].After(modTime[rotated[j]]) })
+	var files []*os.File
+	for _, path := range append([]string{l.path}, rotated...) {
+		f, err := os.Open(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return files, err
+		}
+		files = append(files, f)
+	}
+	return files, nil
+}
+
+// lastEvents returns the last n events of a file, newest first.
+func lastEvents(f *os.File, n int) ([]Event, error) {
+	var lines []string
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
+		if line := strings.TrimSpace(sc.Text()); line != "" {
+			lines = append(lines, line)
 		}
+		if len(lines) >= 4*n+1000 {
+			lines = append(lines[:0], lines[len(lines)-2*n-500:]...)
+		}
+	}
+	var out []Event
+	for i := len(lines) - 1; i >= 0 && len(out) < n; i-- {
 		var ev Event
-		if err := json.Unmarshal([]byte(line), &ev); err != nil {
-			continue
-		}
-		if len(ring) < limit {
-			ring = append(ring, ev)
-		} else {
-			copy(ring, ring[1:])
-			ring[limit-1] = ev
+		if json.Unmarshal([]byte(lines[i]), &ev) == nil {
+			out = append(out, ev)
 		}
 	}
-	// Reverse so newest is first.
-	for i, j := 0, len(ring)-1; i < j; i, j = i+1, j-1 {
-		ring[i], ring[j] = ring[j], ring[i]
-	}
-	return ring, sc.Err()
+	return out, sc.Err()
 }
