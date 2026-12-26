@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import {
   groupsLockout,
   nextStep,
-  isPanelProject,
   parseAuthMethod,
   parseGroupList,
   projectLockout,
@@ -37,12 +36,6 @@ describe("parsers", () => {
     expect(parseAuthMethod("kerberos")).toBeNull();
     expect(parseGroupList("ops, sudo,,")).toEqual(["ops", "sudo"]);
     expect(parseGroupList(undefined)).toEqual([]);
-  });
-
-  it("recognises the panel project by its saved domain", () => {
-    expect(isPanelProject(op, "aegis.example.com")).toBe(true);
-    expect(isPanelProject(op, "grafana.example.com")).toBe(false);
-    expect(isPanelProject(null, "aegis.example.com")).toBe(false);
   });
 });
 

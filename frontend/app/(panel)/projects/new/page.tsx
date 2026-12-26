@@ -16,6 +16,7 @@ export default async function NewProjectPage() {
   return (
     <ProjectFormScreen
       serverDomain={status.domain}
+      panelDomain={status.panel_domain}
       ssoEnabled={status.sso.enabled}
       availableGroups={groupsData.groups}
       operator={operator}

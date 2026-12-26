@@ -67,16 +67,6 @@ export type ProjectDraft = {
   groups: readonly string[];
 };
 
-/** Is `domain` (the saved one) the panel's own project? */
-export function isPanelProject(
-  op: OperatorContext | null,
-  savedDomain: string | undefined,
-): boolean {
-  return Boolean(
-    op?.panelDomain && savedDomain && op.panelDomain === savedDomain,
-  );
-}
-
 /** Saving `next` as the panel project. */
 export function projectLockout(
   op: OperatorContext | null,
@@ -117,12 +107,6 @@ export function projectLockout(
     }
   }
   return reasons;
-}
-
-/** Deleting the panel project. */
-export function deletePanelLockout(op: OperatorContext | null): string[] {
-  if (!op) return [];
-  return ["The panel project is deleted, so Caddy stops serving this panel."];
 }
 
 export type UserChange =

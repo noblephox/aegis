@@ -100,3 +100,14 @@ describe("summarizeFields", () => {
     expect(summarizeFields([])).toBe("");
   });
 });
+
+describe("changed fields", () => {
+  it("read as before and after", () => {
+    const [enabled, note, groups] = parseJsonDetails(
+      '{"enabled":{"from":true,"to":false},"note":{"from":"","to":"x"},"groups":{"from":["a","b"],"to":null}}',
+    );
+    expect(enabled.value).toBe("true → false");
+    expect(note.value).toBe("(empty) → x");
+    expect(groups.value).toBe("a, b → (empty)");
+  });
+});

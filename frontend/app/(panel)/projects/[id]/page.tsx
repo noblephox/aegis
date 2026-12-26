@@ -18,7 +18,7 @@ export async function generateMetadata({
   const { id } = await params;
   const name = await getProject(id).then(
     (res) => res.project.name,
-    () => "Project",
+    () => "Not found",
   );
   return { title: name };
 }
@@ -38,6 +38,7 @@ export default async function EditProjectPage({
   return (
     <ProjectFormScreen
       serverDomain={status.domain}
+      panelDomain={status.panel_domain}
       ssoEnabled={status.sso.enabled}
       availableGroups={groupsData.groups}
       operator={operator}

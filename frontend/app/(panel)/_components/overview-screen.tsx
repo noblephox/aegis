@@ -7,6 +7,7 @@ import {
   DownloadIcon,
   FolderLockIcon,
   FolderXIcon,
+  GlobeIcon,
   KeyRoundIcon,
   PlusIcon,
   RefreshCwIcon,
@@ -16,6 +17,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
+import { LockoutNote } from "@/app/(panel)/_components/lockout-note";
 import { ActionButton } from "@/components/kit/action-button";
 import { useNow } from "@/components/kit/ashy-context";
 import { ConfirmDialog } from "@/components/kit/confirm-dialog";
@@ -49,6 +51,12 @@ import {
 } from "@/lib/aegis-api";
 import { describeError } from "@/lib/api";
 import {
+  losersOnEmergency,
+  losersOnFinish,
+  nameLosers,
+  type CertLosers,
+} from "@/lib/ca-rotation";
+import {
   CA_WARN_DAYS,
   daysLeft,
   expiryPhrase,
@@ -57,21 +65,27 @@ import {
   needsRenewal,
   shortLeft,
 } from "@/lib/expiry";
-import { day, num } from "@/lib/format";
+import { day, num, plural } from "@/lib/format";
+import type { OperatorContext } from "@/lib/lockout";
+import { caddyWaitReason, plainError } from "@/lib/plain-error";
 import { toast } from "@/components/ui/toast";
 
 const HEALTH = defineStatuses({
   ok: { tone: "ok", label: "Connected" },
   down: { tone: "danger", label: "Unreachable" },
-  enabled: { tone: "ok", label: "Enabled" },
-  disabled: { tone: "neutral", label: "Disabled" },
+  behind: { tone: "warn", label: "Behind" },
+  off: { tone: "neutral", label: "Off" },
+  waiting: { tone: "warn", label: "Waiting" },
   active: { tone: "ok", label: "Active" },
-  retiring: { tone: "warn", label: "Retiring (grace)" },
+  retiring: { tone: "warn", label: "Retiring" },
 });
 
 const ATTENTION = defineStatuses({
   disabled: { tone: "neutral", label: "Disabled" },
   lockout: { tone: "danger", label: "Blocks everyone" },
+  open: { tone: "danger", label: "Open to everyone" },
+  unfinished: { tone: "warn", label: "Not finished" },
+  waiting: { tone: "warn", label: "Waiting" },
 });
 
 type AttentionItem = {
@@ -118,6 +132,46 @@ function attentionItems(
   const items: AttentionItem[] = [];
   const rank = (look: StatusLook, days: number | null = null) =>
     TONE_RANK[look.tone] * 100_000 + (days ?? 50_000);
+
+  const panel = projects.find((p) => p.domain === status.panel_domain);
+  if (status.panel_auth_mode === "public" && panel?.enabled) {
+    items.push({
+      key: "panel-public",
+      icon: ShieldAlertIcon,
+      title: "Anyone can manage Aegis",
+      detail: `This panel needs no sign-in · ${status.panel_domain}`,
+      look: ATTENTION.open,
+      href: `/projects/${panel.id}`,
+      rank: -1,
+    });
+  }
+
+  if (status.caddy_sync?.state === "waiting") {
+    items.push({
+      key: "caddy-waiting",
+      icon: GlobeIcon,
+      title: "Caddy does not have the latest changes",
+      detail: `${caddyWaitReason(status.caddy_sync.reason)}. Aegis keeps trying`,
+      look: ATTENTION.waiting,
+      href: "/audit",
+      rank: 0,
+    });
+  }
+
+  if (status.ca_keys.some((k) => k.role === "retiring")) {
+    const left = losersOnFinish(users, status.ca_keys, status.actor);
+    items.push({
+      key: "ca-rotation",
+      icon: ShieldCheckIcon,
+      title: "Root CA rotation is not finished",
+      detail: left.names.length
+        ? `Still on the old certificate: ${nameLosers(left)}`
+        : "Everyone has a new certificate. You can finish it",
+      look: ATTENTION.unfinished,
+      href: "#root-ca",
+      rank: rank(ATTENTION.unfinished),
+    });
+  }
 
   for (const k of status.ca_keys) {
     const state = expiryState(k.not_after, now, CA_WARN_DAYS);
@@ -248,10 +302,13 @@ export function OverviewScreen({
   initial,
   initialUsers,
   initialProjects,
+  operator,
 }: {
   initial: StatusResponse;
   initialUsers: AegisUser[];
   initialProjects: AegisProject[];
+  /** The signed-in operator: finishing a rotation can cost them the panel. */
+  operator: OperatorContext | null;
 }) {
   const now = useNow();
   const [status, setStatus] = useState<StatusResponse>(initial);
@@ -280,6 +337,13 @@ export function OverviewScreen({
     "grace" | "finish" | "immediate" | null
   >(null);
 
+  const losers: CertLosers =
+    rotateMode === "finish"
+      ? losersOnFinish(users, status.ca_keys, operator?.username)
+      : rotateMode === "immediate"
+        ? losersOnEmergency(users, operator?.username)
+        : { names: [], self: false };
+
   const hasRetiringCA = status.ca_keys.some((k) => k.role === "retiring");
 
   async function reloadData() {
@@ -301,19 +365,35 @@ export function OverviewScreen({
     }
   }
 
+  /** The dialog names people, so it opens on what is true now. */
+  async function askRotate(mode: "finish" | "immediate") {
+    try {
+      await reloadData();
+      setRotateMode(mode);
+    } catch (err) {
+      toast.add({ type: "error", title: describeError(err) });
+    }
+  }
+
   async function confirmRotate() {
     if (!rotateMode) return;
     const mode = rotateMode;
-    const res = await aegisApi.caRotate(mode);
-    setStatus((prev) => ({ ...prev, ca_keys: res.ca_keys }));
+    try {
+      const res = await aegisApi.caRotate(mode);
+      setStatus((prev) => ({ ...prev, ca_keys: res.ca_keys }));
+    } catch (err) {
+      // It may be refused because someone else rotated: show that behind it.
+      void reloadData().catch(() => {});
+      throw plainError(err);
+    }
     toast.add({
       type: "success",
       title:
         mode === "grace"
-          ? "Started graceful CA rotation (dual-CA trust pool active)."
+          ? "Rotation started. Give everyone a new certificate, then finish it"
           : mode === "finish"
-            ? "Finalized CA rotation and removed retiring CA."
-            : "Completed immediate CA rotation; previous certs and sessions revoked.",
+            ? "Rotation finished. The old Root CA is gone"
+            : "Root CA replaced. Old certificates and sessions no longer work",
     });
     if (mode !== "immediate") {
       void reloadData().catch(() => {});
@@ -385,27 +465,30 @@ export function OverviewScreen({
               ),
             },
             {
-              label: "Caddy Admin API",
+              label: "Caddy",
               value: (
                 <StatusText
-                  look={status.caddy_reachable ? HEALTH.ok : HEALTH.down}
+                  look={
+                    !status.caddy_reachable
+                      ? HEALTH.down
+                      : status.caddy_sync?.state === "waiting"
+                        ? HEALTH.behind
+                        : HEALTH.ok
+                  }
                 />
               ),
             },
             {
               label: "SSO portal",
-              value: (
-                <StatusText
-                  look={status.sso.enabled ? HEALTH.enabled : HEALTH.disabled}
-                />
-              ),
-              hint: status.sso.enabled ? (
-                <span className="font-mono text-xs" translate="no">
-                  {status.sso.host}
-                </span>
-              ) : (
-                "HTTP Basic Auth fallback · Optional in Settings"
-              ),
+              value: <StatusText look={HEALTH[status.sso.state]} />,
+              hint:
+                status.sso.state === "off" ? (
+                  "Browser's password prompt"
+                ) : (
+                  <span className="font-mono text-xs" translate="no">
+                    {status.sso.host}
+                  </span>
+                ),
             },
             {
               label: "Panel domain",
@@ -418,75 +501,83 @@ export function OverviewScreen({
           ]}
         />
         <Card id="root-ca" className="scroll-mt-6">
-        <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-4">
-          <div className="space-y-1">
-            <CardTitle as="h2" className="flex items-center gap-2">
-              <ShieldCheckIcon className="size-4" aria-hidden />
-              Server Root CA
-            </CardTitle>
-            <CardDescription>
-              Single-server Certificate Authority stored on this host (0600
-              aegis:aegis). Stock Caddy verifies client certificates against the
-              public bundle.
-            </CardDescription>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              render={<a href="/api/ca/cert" download="ca.pem" />}
-              nativeButton={false}
-            >
-              <DownloadIcon aria-hidden />
-              Download ca.pem
-            </Button>
-            {hasRetiringCA ? (
-              <Button variant="outline" onClick={() => setRotateMode("finish")}>
-                Finish rotation
-              </Button>
-            ) : (
-              <Button variant="outline" onClick={() => setRotateMode("grace")}>
-                Start graceful rotate
-              </Button>
-            )}
-            <Button
-              variant="destructive"
-              onClick={() => setRotateMode("immediate")}
-            >
-              <ShieldAlertIcon aria-hidden />
-              Emergency rotate
-            </Button>
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          {status.ca_keys.map((k) => (
-            <div
-              key={k.id}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-3"
-            >
-              <div className="min-w-0 space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <StatusBadge
-                    look={k.role === "active" ? HEALTH.active : HEALTH.retiring}
-                  />
-                  <Tag mono>{k.serial.slice(0, 16)}</Tag>
-                </div>
-                <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <span className="truncate font-mono">{k.fingerprint}</span>
-                  <CopyButton value={k.fingerprint} label="CA fingerprint" />
-                </div>
-              </div>
-              <div className="text-right text-xs text-muted-foreground">
-                <div>
-                  Expires <Time iso={k.not_after} mode="day" />
-                </div>
-                <div>
-                  Created <Time iso={k.created_at} mode="ago" />
-                </div>
-              </div>
+          <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-4">
+            <div className="space-y-1">
+              <CardTitle as="h2" className="flex items-center gap-2">
+                <ShieldCheckIcon className="size-4" aria-hidden />
+                Server Root CA
+              </CardTitle>
+              <CardDescription>
+                Signs every client certificate. It is stored only on this
+                server; Caddy checks certificates against its public part,
+                ca.pem.
+              </CardDescription>
             </div>
-          ))}
-        </CardContent>
-      </Card>
+            <div className="flex max-w-full flex-wrap items-center gap-2">
+              <Button
+                variant="outline"
+                render={<a href="/api/ca/cert" download="ca.pem" />}
+                nativeButton={false}
+              >
+                <DownloadIcon aria-hidden />
+                Download ca.pem
+              </Button>
+              {hasRetiringCA ? (
+                <ActionButton
+                  variant="outline"
+                  onAction={() => askRotate("finish")}
+                >
+                  Finish rotation
+                </ActionButton>
+              ) : (
+                <Button
+                  variant="outline"
+                  onClick={() => setRotateMode("grace")}
+                >
+                  Start rotation
+                </Button>
+              )}
+              <ActionButton
+                variant="destructive"
+                icon={<ShieldAlertIcon aria-hidden />}
+                onAction={() => askRotate("immediate")}
+              >
+                Emergency rotation
+              </ActionButton>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {status.ca_keys.map((k) => (
+              <div
+                key={k.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-3"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StatusBadge
+                      look={
+                        k.role === "active" ? HEALTH.active : HEALTH.retiring
+                      }
+                    />
+                    <Tag mono>{k.serial.slice(0, 16)}</Tag>
+                  </div>
+                  <div className="flex max-w-full min-w-0 items-center gap-2 text-xs text-muted-foreground">
+                    <span className="truncate font-mono">{k.fingerprint}</span>
+                    <CopyButton value={k.fingerprint} label="CA fingerprint" />
+                  </div>
+                </div>
+                <div className="text-right text-xs text-muted-foreground">
+                  <div>
+                    Expires <Time iso={k.not_after} mode="day" />
+                  </div>
+                  <div>
+                    Created <Time iso={k.created_at} mode="ago" />
+                  </div>
+                </div>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
 
         <NeedsAttention items={attentionItems(status, users, projects, now)} />
       </CardStack>
@@ -498,28 +589,55 @@ export function OverviewScreen({
         }}
         destructive={rotateMode === "immediate" || rotateMode === "finish"}
         typeToConfirm={
-          rotateMode === "immediate" ? status.domain || "rotate" : undefined
+          rotateMode === "immediate" || losers.names.length > 0
+            ? status.domain || "rotate"
+            : undefined
         }
         title={
           rotateMode === "grace"
-            ? "Start graceful Root CA rotation?"
+            ? "Start Root CA rotation?"
             : rotateMode === "finish"
-              ? "Finalize Root CA rotation?"
+              ? "Finish Root CA rotation?"
               : "Emergency Root CA rotation"
         }
         description={
-          rotateMode === "grace"
-            ? "Generates a new active Root CA while keeping the previous CA in ca.pem during the grace window. Rotate user mTLS certificates, then click Finish rotation."
-            : rotateMode === "finish"
-              ? "Removes the retiring Root CA from ca.pem and invalidates any client certificates still signed by it."
-              : "Immediately replaces the Root CA, revokes ALL active mTLS certificates and ALL active SSO sessions, and reloads Caddy. Use sudo aegis on the server to reissue your sudo mTLS cert."
+          rotateMode === "grace" ? (
+            "A new Root CA signs certificates from now on. The old one keeps working until you finish the rotation, so there is time to give everyone a new certificate."
+          ) : (
+            <LockoutNote
+              reasons={
+                losers.self && operator?.method === "mtls"
+                  ? [
+                      rotateMode === "finish"
+                        ? "You signed in with a certificate of the old Root CA. Rotate your own certificate first."
+                        : "You signed in with a certificate, and it stops working too.",
+                    ]
+                  : rotateMode === "immediate" && operator?.method === "sso"
+                    ? ["Your own session ends with the others."]
+                    : []
+              }
+              title={
+                rotateMode === "immediate" && operator?.method === "sso"
+                  ? "This signs you out"
+                  : undefined
+              }
+              undo={operator?.method === "mtls"}
+            >
+              {rotateMode === "finish"
+                ? "The old Root CA is removed for good. "
+                : "The Root CA is replaced at once, and everyone signed in through the SSO portal is signed out. "}
+              {losers.names.length > 0
+                ? `${plural(losers.names.length, "certificate")} ${losers.names.length === 1 ? "stops" : "stop"} working: ${nameLosers(losers)}.`
+                : "Nobody loses a certificate."}
+            </LockoutNote>
+          )
         }
         action={
           rotateMode === "grace"
             ? "Start rotation"
             : rotateMode === "finish"
-              ? "Finalize rotation"
-              : "Rotate immediately"
+              ? "Finish rotation"
+              : "Replace the Root CA"
         }
         onConfirm={confirmRotate}
       />
