@@ -130,8 +130,14 @@ any protected project; aegis init webpanel creates the sudo group (or your
 				if !canPrompt(f) {
 					return fmt.Errorf("nothing to change: pass --description")
 				}
-				var err error
-				if editDesc, err = promptText("Description", "", "", false); err != nil {
+				var cur struct {
+					Group store.GroupDetail `json:"group"`
+				}
+				err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodGet, "/api/v1/groups/"+url.PathEscape(args[0]), nil, &cur)
+				if err != nil {
+					return err
+				}
+				if editDesc, err = promptText("Description", "", cur.Group.Description, false); err != nil {
 					return err
 				}
 			}

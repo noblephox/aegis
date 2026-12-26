@@ -94,7 +94,9 @@ func promptChoice(title, description string, choices []choice) (string, error) {
 		opts[i] = huh.NewOption(c.label, c.value)
 	}
 	v := choices[0].value // the first choice starts selected
-	sel := huh.NewSelect[string]().Title(title).Description(description).Options(opts...).Value(&v)
+	// Value goes before Options: huh scrolls to the option equal to the value it
+	// knows at that moment, and an option worth "" would hide the ones above it.
+	sel := huh.NewSelect[string]().Title(title).Description(description).Value(&v).Options(opts...)
 	if len(choices) > 14 {
 		sel.Height(16)
 	}
