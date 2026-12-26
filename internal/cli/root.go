@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -278,7 +279,7 @@ func newCACmd(f *appFlags) *cobra.Command {
 	exportCmd.Flags().StringVarP(&outPath, "output", "o", "", "File to write (default: stdout)")
 	caCmd.AddCommand(exportCmd)
 
-	var immediate, finish, yes bool
+	var immediate, finish, dropRetiring, yes bool
 	var caDays int
 	rotateCmd := &cobra.Command{
 		Use:   "rotate",
@@ -286,6 +287,8 @@ func newCACmd(f *appFlags) *cobra.Command {
 		Long: `A normal rotation creates a new CA and keeps trusting the old one, so existing
 client certificates keep working while you reissue them. Finish it with
 --finish, which stops trusting the old CA and revokes certificates it signed.
+Until then another rotation is refused, because the server keeps one old CA
+only; --drop-retiring finishes the open rotation and starts the next at once.
 
 --immediate is for a compromised CA: it replaces the CA at once and revokes
 every client certificate and SSO session.`,
@@ -296,7 +299,30 @@ every client certificate and SSO session.`,
 			if immediate && finish {
 				return fmt.Errorf("cannot combine --immediate and --finish")
 			}
+			if dropRetiring && (immediate || finish) {
+				return fmt.Errorf("--drop-retiring goes with a normal rotation only")
+			}
+			c := NewClient(f.socket)
 			mode := "grace"
+			if !immediate && !finish {
+				open, err := rotationOpen(cmd, c)
+				if err != nil {
+					return err
+				}
+				if open && !dropRetiring {
+					return errors.New("a CA rotation is already running. Finish it first: sudo aegis ca rotate --finish. " +
+						"That removes the retiring Root CA and invalidates any client certificates still signed by it. " +
+						"To do that and start another rotation in one go: --drop-retiring")
+				}
+				if open {
+					if err := confirm(yes, "Remove the retiring Root CA, invalidate any client certificates still signed by it, and start another rotation?"); err != nil {
+						return err
+					}
+					if err := c.DoJSON(cmd.Context(), http.MethodPost, "/api/v1/ca/rotate", map[string]any{"mode": "finish"}, nil); err != nil {
+						return err
+					}
+				}
+			}
 			switch {
 			case immediate:
 				mode = "immediate"
@@ -310,7 +336,7 @@ every client certificate and SSO session.`,
 				}
 			}
 			var resp map[string]any
-			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPost, "/api/v1/ca/rotate", map[string]any{
+			if err := c.DoJSON(cmd.Context(), http.MethodPost, "/api/v1/ca/rotate", map[string]any{
 				"mode": mode, "ca_days": caDays,
 			}, &resp); err != nil {
 				return err
@@ -332,11 +358,28 @@ every client certificate and SSO session.`,
 	}
 	rotateCmd.Flags().BoolVar(&immediate, "immediate", false, "Replace at once and revoke all certificates and sessions")
 	rotateCmd.Flags().BoolVar(&finish, "finish", false, "Finish a rotation: stop trusting the old CA")
+	rotateCmd.Flags().BoolVar(&dropRetiring, "drop-retiring", false, "Finish an open rotation first, then start another")
 	rotateCmd.Flags().IntVar(&caDays, "days", ca.DefaultCADays, "New CA validity in days")
 	addYesFlag(rotateCmd, &yes)
 	caCmd.AddCommand(rotateCmd)
 
 	return caCmd
+}
+
+// rotationOpen reports whether an old CA is still trusted.
+func rotationOpen(cmd *cobra.Command, c *Client) (bool, error) {
+	var resp struct {
+		CAKeys []store.CAKey `json:"ca_keys"`
+	}
+	if err := c.DoJSON(cmd.Context(), http.MethodGet, "/api/v1/ca", nil, &resp); err != nil {
+		return false, err
+	}
+	for _, k := range resp.CAKeys {
+		if k.Role == store.CARoleRetiring {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // fmtDuration prints whole days or hours ("7d", "24h") where it can.
