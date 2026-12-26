@@ -2,7 +2,6 @@ package sso
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
 	"math"
 	"mime"
@@ -24,9 +23,7 @@ type Handler struct {
 	store          *store.Store
 	internalSecret string
 	logger         *logging.Logger
-	ipLimiter      *auth.FailureLimiter
-	userLimiter    *auth.FailureLimiter
-	verifySem      chan struct{}
+	passwords      *auth.PasswordChecker
 	nowFunc        func() time.Time
 }
 
@@ -44,9 +41,7 @@ func NewHandler(st *store.Store, internalSecret string) *Handler {
 	return &Handler{
 		store:          st,
 		internalSecret: internalSecret,
-		ipLimiter:      auth.NewFailureLimiter(15, 5*time.Minute),
-		userLimiter:    auth.NewFailureLimiter(8, 5*time.Minute),
-		verifySem:      make(chan struct{}, 4),
+		passwords:      auth.NewPasswordChecker(st),
 		nowFunc:        func() time.Time { return time.Now().UTC() },
 	}
 }
@@ -100,75 +95,38 @@ func (h *Handler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "Invalid JSON body."})
 		return
 	}
-	username := strings.ToLower(strings.TrimSpace(body.Username))
-	password := body.Password
-	if username == "" || password == "" {
+	if strings.TrimSpace(body.Username) == "" || body.Password == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "Username and password are required."})
 		return
 	}
 
-	now := h.now()
-	clientIP := extractClientIP(r)
-	if limited, wait := h.ipLimiter.RetryAfter(clientIP, now); limited {
-		h.logEvent(logging.Event{Level: "warn", Component: "sso", Event: "sso.login.ratelimited", Actor: username, Host: cfg.Host, IP: clientIP, Detail: "ip rate limit"})
-		writeRateLimited(w, wait)
+	clientIP := auth.ClientIP(r)
+	res := h.passwords.Check(ctx, body.Username, body.Password, clientIP, func(res auth.PasswordResult) {
+		ev := logging.Event{Level: "warn", Component: "sso", Actor: res.Actor, Host: cfg.Host, IP: clientIP, Detail: res.Detail}
+		switch res.Status {
+		case auth.PasswordOK:
+			return // logged below, once the session exists
+		case auth.PasswordLimited:
+			ev.Event = "sso.login.ratelimited"
+		default:
+			ev.Event, ev.Method = "sso.login.fail", "sso"
+		}
+		h.logEvent(ev)
+	})
+	switch res.Status {
+	case auth.PasswordOK:
+	case auth.PasswordLimited:
+		writeRateLimited(w, res.Wait)
 		return
-	}
-	if limited, wait := h.userLimiter.RetryAfter(username, now); limited {
-		h.logEvent(logging.Event{Level: "warn", Component: "sso", Event: "sso.login.ratelimited", Actor: username, Host: cfg.Host, IP: clientIP, Detail: "user rate limit"})
-		writeRateLimited(w, wait)
+	case auth.PasswordBusy:
+		w.Header().Set("Retry-After", "2")
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "Authentication service is busy. Please try again."})
 		return
-	}
-
-	// Cap concurrent Argon2id verifications (64 MiB each) so a request flood
-	// cannot OOM-kill the daemon or bypass rate limits with parallel bursts.
-	if h.verifySem != nil {
-		waitTimer := time.NewTimer(2 * time.Second)
-		select {
-		case h.verifySem <- struct{}{}:
-			waitTimer.Stop()
-			defer func() { <-h.verifySem }()
-		case <-ctx.Done():
-			waitTimer.Stop()
-			return
-		case <-waitTimer.C:
-			w.Header().Set("Retry-After", "2")
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "Authentication service is busy. Please try again."})
-			return
-		}
-		// Re-check rate limits after waiting for a slot so concurrent bursts
-		// are rejected once earlier attempts record failures.
-		now = h.now()
-		if limited, wait := h.ipLimiter.RetryAfter(clientIP, now); limited {
-			h.logEvent(logging.Event{Level: "warn", Component: "sso", Event: "sso.login.ratelimited", Actor: username, Host: cfg.Host, IP: clientIP, Detail: "ip rate limit"})
-			writeRateLimited(w, wait)
-			return
-		}
-		if limited, wait := h.userLimiter.RetryAfter(username, now); limited {
-			h.logEvent(logging.Event{Level: "warn", Component: "sso", Event: "sso.login.ratelimited", Actor: username, Host: cfg.Host, IP: clientIP, Detail: "user rate limit"})
-			writeRateLimited(w, wait)
-			return
-		}
-	}
-
-	user, err := h.store.GetUserByUsername(ctx, username)
-	hashToCheck := auth.DummyHash
-	canLogin := false
-	if err == nil && user != nil && user.Enabled && user.SSO != nil && user.SSO.PasswordHash != "" {
-		hashToCheck = user.SSO.PasswordHash
-		canLogin = true
-	}
-
-	ok := auth.VerifyPassword(password, hashToCheck)
-	if !canLogin || !ok {
-		h.ipLimiter.RecordFailure(clientIP, now)
-		h.userLimiter.RecordFailure(username, now)
-		h.logEvent(logging.Event{Level: "warn", Component: "sso", Event: "sso.login.fail", Actor: username, Host: cfg.Host, Method: "sso", IP: clientIP, Detail: "invalid credentials"})
+	default:
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"detail": "Invalid username or password."})
 		return
 	}
-
-	h.userLimiter.Reset(username)
+	user, now := res.User, h.now()
 
 	rawSession, sessionHash, err := auth.GenerateSessionToken()
 	if err != nil {
@@ -235,7 +193,7 @@ func (h *Handler) HandleLogout(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"detail": "Could not revoke session."})
 			return
 		}
-		h.logEvent(logging.Event{Level: "info", Component: "sso", Event: "sso.logout", Host: expectedHost, Method: "sso", IP: extractClientIP(r)})
+		h.logEvent(logging.Event{Level: "info", Component: "sso", Event: "sso.logout", Host: expectedHost, Method: "sso", IP: auth.ClientIP(r)})
 	}
 
 	http.SetCookie(w, &http.Cookie{
@@ -315,19 +273,6 @@ func checkSameOriginCSRF(r *http.Request, expectedHost string) bool {
 	return strings.EqualFold(u.Hostname(), expectedHost)
 }
 
-func extractClientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.Split(xff, ",")
-		if ip := strings.TrimSpace(parts[0]); ip != "" {
-			return ip
-		}
-	}
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-	return r.RemoteAddr
-}
-
 func normalizeHost(raw string) string {
 	h := strings.TrimSpace(raw)
 	if comma := strings.IndexByte(h, ','); comma >= 0 {
@@ -346,7 +291,7 @@ func writeRateLimited(w http.ResponseWriter, wait time.Duration) {
 	}
 	w.Header().Set("Retry-After", strconv.Itoa(secs))
 	writeJSON(w, http.StatusTooManyRequests, map[string]string{
-		"detail": fmt.Sprintf("Wait %d seconds before trying again.", secs),
+		"detail": auth.WaitText(wait),
 	})
 }
 

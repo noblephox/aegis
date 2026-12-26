@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -117,7 +118,11 @@ func TestRenderStockCaddySnippets(t *testing.T) {
 		"request_header -X-Proxy-Secret",
 		"request_header -X-Aegis-*",
 		"handle /_auth/logout",
-		"@public_paths path /webhook/*",
+		"path /webhook/*",
+		"not vars_regexp {http.request.uri} `" + unclearPath + "`",
+		"header ?Strict-Transport-Security max-age=31536000",
+		"import aegis_errors",
+		"request_header Connection `(?i)X-Forwarded-User|X-Forwarded-Groups|X-Auth-Method` \"\"",
 		"header_up X-Aegis-Client-Fingerprint {http.request.tls.client.fingerprint}",
 		"copy_headers X-Forwarded-User X-Forwarded-Groups X-Auth-Method",
 		"header_up -Authorization",
@@ -135,7 +140,11 @@ func TestRenderStockCaddySnippets(t *testing.T) {
 			t.Fatalf("unexpected %q in rendered caddyfile:\n%s", gone, rendered)
 		}
 	}
-	// Public paths get the secret but never the token-consuming deletes.
+	// Apps keep their own bearer tokens on public paths, but never see Aegis-Token
+	// or a password there.
+	if strings.Count(rendered, "header_up -Aegis-Token") != 2 || strings.Count(rendered, "request_header @basic_auth -Authorization") != 1 {
+		t.Fatalf("public path lets a credential through:\n%s", rendered)
+	}
 	if strings.Count(rendered, "header_up X-Proxy-Secret projsecret") != 2 || strings.Count(rendered, "header_up -Authorization") != 1 {
 		t.Fatalf("public path / main route proxies differ unexpectedly:\n%s", rendered)
 	}
@@ -211,17 +220,43 @@ func TestRenderStockCaddySnippets(t *testing.T) {
 	if !strings.Contains(basicBlock, "header_up -Authorization") {
 		t.Fatalf("SSO Basic Auth fallback must strip Authorization:\n%s", basicBlock)
 	}
-	if strings.Contains(basicBlock, "header_up -Aegis-Token") {
-		t.Fatalf("SSO-only project without token auth should not strip Aegis-Token:\n%s", basicBlock)
-	}
 	assertNoSetDeleteCollision(t, basicBlock)
+
+	// With the portal the app keeps its own bearer tokens, but a password the
+	// browser remembered from before is removed, before the daemon is asked.
+	portalBlock := RenderProjectBlock(ssoOnly, params, false)
+	strip, ask := strings.Index(portalBlock, "request_header @basic_auth -Authorization"), strings.Index(portalBlock, "forward_auth")
+	if strip < 0 || strip > ask || strings.Contains(portalBlock, "header_up -Authorization") {
+		t.Fatalf("SSO with portal must strip only Basic, before forward_auth:\n%s", portalBlock)
+	}
+}
+
+func TestUnclearPath(t *testing.T) {
+	re := regexp.MustCompile(unclearPath)
+	for _, uri := range []string{
+		"/admin/run/..%2f..%2fhook%2fa", "/admin/../hook/a", "/hook/..;/admin", "/hook/%252e%252e/admin",
+		"/hook/..%5cadmin", `/hook/..\admin`, "/hook/..%20/admin", "/./hook/a", "//hook/a", "/hook/a/..", "/hook/.?x", "/hook/%2E%2E/admin",
+		"/hook/%c0%ae%c0%ae/admin", "/hook/%e0%80%ae/a", "/hook/a%00", "/hook/a%3Fb", "/hook/a%23", "/hook/a;b",
+	} {
+		if !re.MatchString(uri) {
+			t.Errorf("%q counts as public", uri)
+		}
+	}
+	for _, uri := range []string{
+		"/hook/a", "/hook/%20ok", "/hook/%C3%BC", "/hook/a?next=../..//%2f;x", "/.well-known/a", "/hook/", "/hook/.env",
+		"/_next/static/chunks/%5B...slug%5D/page.js", "/hook/a..b",
+	} {
+		if re.MatchString(uri) {
+			t.Errorf("%q needs sign-in", uri)
+		}
+	}
 }
 
 func TestValidationGuards(t *testing.T) {
 	if _, err := ValidateUsername("root"); err == nil {
 		t.Fatal("expected reserved root username to fail validation")
 	}
-	for _, bad := range []string{"/", "/*", "/**", "/***", "/*/"} {
+	for _, bad := range []string{"/", "/*", "/**", "/***", "/*/", "/a//b", "/a/./b", "/a/."} {
 		if _, err := ValidatePublicPath(bad); err == nil {
 			t.Fatalf("expected wildcard %q public path to be rejected", bad)
 		}

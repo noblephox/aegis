@@ -2,6 +2,9 @@ package ca
 
 import (
 	"crypto/x509"
+	"os"
+	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -66,5 +69,31 @@ func TestGenerateAndIssueClientCert(t *testing.T) {
 	}
 	if _, _, _, err := pkcs12.DecodeChain(pwless.P12Bytes, ""); err != nil {
 		t.Fatalf("decode passwordless p12: %v", err)
+	}
+}
+
+func TestWriteFileAtomicOnlyReplacesRegularFiles(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "a")
+	for _, text := range []string{"one", "two"} {
+		if err := WriteFileAtomic(file, []byte(text), 0o600); err != nil {
+			t.Fatalf("WriteFileAtomic: %v", err)
+		}
+	}
+	pipe := filepath.Join(dir, "pipe")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(pipe, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{pipe, link} {
+		if err := WriteFileAtomic(target, []byte("x"), 0o600); err == nil {
+			t.Fatalf("%s was replaced", target)
+		}
+	}
+	if fi, err := os.Lstat(pipe); err != nil || fi.Mode()&os.ModeNamedPipe == 0 {
+		t.Fatalf("pipe is gone: %v %v", fi, err)
 	}
 }
