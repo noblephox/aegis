@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/noblephox/aegis/internal/store"
 )
@@ -107,7 +108,7 @@ func NewPasswordChecker(st *store.Store) *PasswordChecker {
 // it may run after the first of them has gone away.
 func (c *PasswordChecker) Check(ctx context.Context, name, password, clientIP string, report func(PasswordResult)) PasswordResult {
 	name = strings.ToLower(strings.TrimSpace(name))
-	if name == "" || password == "" || len(name) > maxNameLen || len(password) > MaxPasswordLen {
+	if name == "" || password == "" || len(name) > maxNameLen || utf8.RuneCountInString(password) > MaxPasswordLen {
 		return PasswordResult{Status: PasswordWrong, Actor: UnknownActor}
 	}
 	address := addressKey(clientIP)

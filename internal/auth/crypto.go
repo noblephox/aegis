@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -37,8 +38,8 @@ func init() {
 
 // HashPassword hashes a plaintext password with Argon2id (64 MiB, t=3, p=1) in PHC format.
 func HashPassword(password string) (string, error) {
-	if len(password) < MinPasswordLen || len(password) > MaxPasswordLen {
-		return "", fmt.Errorf("password must be %d..%d characters", MinPasswordLen, MaxPasswordLen)
+	if n := utf8.RuneCountInString(password); n < MinPasswordLen || n > MaxPasswordLen {
+		return "", fmt.Errorf("password must have %d to %d characters", MinPasswordLen, MaxPasswordLen)
 	}
 	salt := make([]byte, argonSaltLen)
 	if _, err := rand.Read(salt); err != nil {
@@ -144,7 +145,7 @@ func GenerateRandomHex(n int) (string, error) {
 func ValidateCustomToken(raw string) (plaintext string, prefix string, hashHex string, err error) {
 	tok := strings.TrimSpace(raw)
 	if len(tok) < MinCustomTokenLen || len(tok) > MaxCustomTokenLen {
-		return "", "", "", fmt.Errorf("custom token must be %d..%d characters", MinCustomTokenLen, MaxCustomTokenLen)
+		return "", "", "", fmt.Errorf("custom token must have %d to %d characters", MinCustomTokenLen, MaxCustomTokenLen)
 	}
 	for _, r := range tok {
 		if r <= 0x20 || r >= 0x7f {
