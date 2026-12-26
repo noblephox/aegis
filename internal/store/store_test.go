@@ -222,3 +222,52 @@ func TestAuditRetentionTTLAndMaxSize(t *testing.T) {
 		t.Fatalf("AuditStats: %+v (%v)", stats, err)
 	}
 }
+
+func TestVersionsForOldDatabasesAndAuditPages(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "aegis.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateGroup(ctx, "ops", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateUser(ctx, "bob", []string{"ops"}, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`ALTER TABLE users DROP COLUMN version`, `ALTER TABLE projects DROP COLUMN version`} {
+		if _, err := st.pool.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = st.Close()
+	if st, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	u, err := st.GetUserByUsername(ctx, "bob")
+	if err != nil || u.Version != 1 {
+		t.Fatalf("%+v %v", u, err)
+	}
+	if err := st.DeleteGroup(ctx, "ops", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.PatchUser(ctx, "bob", UserPatch{Version: &u.Version}); !errors.Is(err, ErrChanged) {
+		t.Fatalf("losing a group is no change: %v", err)
+	}
+
+	for range 600 {
+		if err := st.RecordAudit(ctx, "root", "x", "t", "", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page, err := st.ListAudit(ctx, "", 1000)
+	if err != nil || len(page) != 500 {
+		t.Fatalf("%d entries, %v", len(page), err)
+	}
+	rest, err := st.ListAuditBefore(ctx, "root", page[499].ID, 500)
+	if err != nil || len(rest) != 100 || rest[0].ID != page[499].ID-1 {
+		t.Fatalf("%d older entries, %v", len(rest), err)
+	}
+}
