@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -45,7 +46,7 @@ themselves, and the server's own certificate authority.
 Set up, in this order; the last two are optional and independent:
   aegis init            the server: domain, database, CA
   aegis init webpanel   a web panel offering everything the CLI does
-  aegis init sso        a login portal for projects using --auth sso
+  aegis init sso        an SSO portal for projects using --auth sso
 
 Run it with sudo. In a terminal, 'sudo aegis' opens a menu, and any command
 that is missing a name or a value asks for it.`,
@@ -155,12 +156,22 @@ func newStatusCmd(f *appFlags) *cobra.Command {
 		Use:   "status",
 		Short: "Show the server's CA, Caddy, SSO portal and counts",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			var raw json.RawMessage
+			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodGet, "/api/v1/status", nil, &raw); err != nil {
+				return err
+			}
 			var resp map[string]any
-			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodGet, "/api/v1/status", nil, &resp); err != nil {
+			if err := json.Unmarshal(raw, &resp); err != nil {
 				return err
 			}
 			if f.asJSON {
 				return printJSON(resp)
+			}
+			var status struct {
+				SSO ssoState `json:"sso"`
+			}
+			if err := json.Unmarshal(raw, &status); err != nil {
+				return err
 			}
 			fmt.Printf("Aegis %v for %v\n", resp["version"], resp["domain"])
 			fmt.Printf("  Caddy reachable: %s\n", yesNo(resp["caddy_reachable"]))
@@ -190,13 +201,7 @@ func newStatusCmd(f *appFlags) *cobra.Command {
 			} else {
 				fmt.Printf("  Web panel:       not set up (aegis init webpanel)\n")
 			}
-			if ssoMap, ok := resp["sso"].(map[string]any); ok {
-				if en, _ := ssoMap["enabled"].(bool); en {
-					fmt.Printf("  SSO portal:      https://%v (cookie scope %v)\n", ssoMap["host"], ssoMap["cookie_domain"])
-				} else {
-					fmt.Printf("  SSO portal:      not set up (HTTP Basic Auth fallback; aegis init sso)\n")
-				}
-			}
+			fmt.Printf("  SSO portal:      %s\n", portalLine(status.SSO))
 			if counts, ok := resp["counts"].(map[string]any); ok {
 				fmt.Printf("  Users:           %v (credentials: %v mTLS, %v token, %v SSO; %v sessions)\n",
 					counts["users"], counts["active_certs"], counts["active_tokens"], counts["active_sso_users"], counts["active_sessions"])
