@@ -361,7 +361,9 @@ func (s *Server) handleProjectCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.syncMu.Lock()
+	if !s.lockSync(w) {
+		return
+	}
 	defer s.syncMu.Unlock()
 
 	var p *store.Project
@@ -395,42 +397,44 @@ func (s *Server) handleProjectUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.syncMu.Lock()
+	if !s.lockSync(w) {
+		return
+	}
 	defer s.syncMu.Unlock()
 
 	var before, after *store.Project
 	var notice string
-	ok := s.change(w, r, func(t *store.Store) error {
+	ok := s.changeAccess(w, r, func(t *store.Store) (string, error) {
 		var err error
 		if before, err = findProject(ctx, t, r.PathValue("id")); err != nil {
-			return err
+			return "", err
 		}
 		if body.Version != nil && *body.Version != before.Version {
 			params, err := s.renderParams(ctx, t)
 			if err != nil {
-				return err
+				return "", err
 			}
-			return changedMeanwhile("project", s.decorateProject(*before, params, false))
+			return "", changedMeanwhile("project", s.decorateProject(*before, params, false))
 		}
 		var in store.ProjectInput
 		if in, notice, err = s.mergeProject(ctx, t, inputOf(*before), body); err != nil {
-			return err
+			return "", err
 		}
 		changes := projectDiff(inputOf(*before), in)
 		if len(changes) == 0 {
 			after = before
-			return nil
+			return "", nil
 		}
 		if after, err = saveProject(ctx, t, before.ID, before.Name, in); err != nil {
-			return err
+			return "", err
 		}
-		return t.RecordAudit(ctx, actorFrom(r), "project.update", "project", after.Domain, changes)
+		if err := t.RecordAudit(ctx, actorFrom(r), "project.update", "project", after.Domain, changes); err != nil {
+			return "", err
+		}
+		return lostHost(ctx, t, *before, *after)
 	})
 	if !ok {
 		return
-	}
-	if lost(before.Groups, after.Groups) {
-		s.syncSoon()
 	}
 	params, _ := s.renderParams(ctx, s.store)
 	resp := map[string]any{"project": s.decorateProject(*after, params, false)}
@@ -452,7 +456,9 @@ func changedMeanwhile(what string, now any) error {
 
 func (s *Server) handleProjectDelete(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	s.syncMu.Lock()
+	if !s.lockSync(w) {
+		return
+	}
 	defer s.syncMu.Unlock()
 
 	if s.change(w, r, func(t *store.Store) error {
@@ -507,17 +513,19 @@ func (s *Server) handleFrontendAdd(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.syncMu.Lock()
+	if !s.lockSync(w) {
+		return
+	}
 	defer s.syncMu.Unlock()
 
 	var saved *store.Project
-	ok := s.change(w, r, func(t *store.Store) error {
+	ok := s.changeAccess(w, r, func(t *store.Store) (string, error) {
 		ssoCfg, err := t.GetSSOConfig(ctx)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if ssoCfg.State != store.SSOOff && host == ssoCfg.Host {
-			return &apiError{status: http.StatusConflict, detail: "frontend host cannot match SSO portal host"}
+			return "", &apiError{status: http.StatusConflict, detail: "frontend host cannot match SSO portal host"}
 		}
 
 		// Re-running setup keeps the panel's secret, so a running panel keeps
@@ -533,15 +541,16 @@ func (s *Server) handleFrontendAdd(w http.ResponseWriter, r *http.Request) {
 			Enabled:     true,
 		}
 		var id int64
+		var was store.Project
 		existing, err := t.GetPanelProject(ctx)
 		if err == nil {
-			id, before = existing.ID, inputOf(*existing)
+			id, was, before = existing.ID, *existing, inputOf(*existing)
 			in = before
 			if in.ProxySecret == "" {
 				in.ProxySecret = freshSecret
 			}
 		} else if !errors.Is(err, store.ErrNotFound) {
-			return err
+			return "", err
 		} else {
 			if port == 0 {
 				port = 3100
@@ -556,24 +565,27 @@ func (s *Server) handleFrontendAdd(w http.ResponseWriter, r *http.Request) {
 		}
 		if group != "" {
 			if _, err := t.EnsureGroup(ctx, group, "Web panel access"); err != nil {
-				return err
+				return "", err
 			}
 			if err := t.SetSetting(ctx, store.SettingPanelGroup, group); err != nil {
-				return err
+				return "", err
 			}
 			in.Groups, in.GroupsMatch = []string{group}, store.MatchAny
 		}
 		if saved, err = saveProject(ctx, t, id, before.Name, in); err != nil {
-			return err
+			return "", err
 		}
 		if err := t.SetPanelProjectID(ctx, saved.ID); err != nil {
-			return err
+			return "", err
 		}
 		details := map[string]any{"upstream": saved.Upstream, "group": group}
 		if id != 0 {
 			details = projectDiff(before, in)
 		}
-		return t.RecordAudit(ctx, actorFrom(r), "frontend.add", "project", saved.Domain, details)
+		if err := t.RecordAudit(ctx, actorFrom(r), "frontend.add", "project", saved.Domain, details); err != nil {
+			return "", err
+		}
+		return lostHost(ctx, t, was, *saved)
 	})
 	if !ok {
 		return
@@ -598,7 +610,9 @@ func upstreamPort(upstream string) int {
 
 func (s *Server) handleFrontendRemove(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	s.syncMu.Lock()
+	if !s.lockSync(w) {
+		return
+	}
 	defer s.syncMu.Unlock()
 
 	if s.change(w, r, func(t *store.Store) error {

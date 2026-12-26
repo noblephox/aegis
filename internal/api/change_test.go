@@ -32,6 +32,7 @@ type lab struct {
 	sock    string
 	caddy   *http.Server
 	refuse  atomic.Bool
+	onLoad  atomic.Pointer[func()]
 	loads   atomic.Int32
 	forced  atomic.Int32
 	managed string
@@ -95,6 +96,9 @@ func (l *lab) caddyUp() {
 			return
 		}
 		l.loads.Add(1)
+		if fn := l.onLoad.Load(); fn != nil {
+			(*fn)()
+		}
 		if r.Header.Get("Cache-Control") == "must-revalidate" {
 			l.forced.Add(1)
 		}
@@ -390,11 +394,9 @@ func TestLosingAccessReloadsOnceForManyChanges(t *testing.T) {
 	defer stop()
 	forced := l.forced.Load()
 	waitFor(t, func() bool { return l.forced.Load() == forced+1 })
+	l.do(201, "POST", "/projects", appToken)
 	l.do(201, "POST", "/users", `{"username":"bob","groups":["ops"]}`)
-	l.do(200, "PUT", "/users/bob", `{"note":"nothing lost","groups":["ops","dev"]}`)
-	if len(l.syncAsked) != 0 {
-		t.Fatal("a harmless edit asks for a reload")
-	}
+	l.do(201, "POST", "/users/bob/token", "")
 	for range 5 {
 		l.do(200, "PUT", "/users/bob", `{"enabled":false}`)
 		l.do(200, "PUT", "/users/bob", `{"enabled":true}`)
@@ -465,5 +467,121 @@ func TestNewPortalIsWaitedFor(t *testing.T) {
 	}
 	if r = l.do(200, "PUT", "/sso", `{"host":"login.example.com","activate":true}`); r["state"] != "active" {
 		t.Fatalf("activate %v", r)
+	}
+}
+
+const appToken = `{"name":"App","domain":"app.example.com","upstream":"127.0.0.1:3000","token_enabled":true,"groups":["ops","dev"]}`
+
+func TestNewSitesNeedCaddy(t *testing.T) {
+	l := newLab(t)
+	l.do(201, "POST", "/projects", appToken)
+	l.do(201, "POST", "/projects", `{"name":"Off","domain":"off.example.com","upstream":"127.0.0.1:3000","token_enabled":true,"enabled":false}`)
+	files, audit := l.projectsFile(), l.lastAudit()
+	l.caddyDown()
+	for _, c := range [][3]string{
+		{"POST", "/projects", `{"name":"B","domain":"b.example.com","upstream":"127.0.0.1:3000","auth_mode":"public"}`},
+		{"PUT", "/projects/Off", `{"enabled":true}`},
+		{"PUT", "/projects/App", `{"domain":"c.example.com"}`},
+		{"PUT", "/sso", `{"host":"auth.example.com"}`},
+	} {
+		r := l.do(503, c[0], c[1], c[2])
+		if r["code"] != "caddy_down" || !strings.Contains(r["detail"].(string), "sudo systemctl restart caddy") {
+			t.Fatalf("%v: %v", c, r)
+		}
+	}
+	if l.projectsFile() != files || l.lastAudit() != audit {
+		t.Fatal("a refused site left a trace")
+	}
+	if cfg, _ := l.store.GetSSOConfig(context.Background()); cfg.State != store.SSOOff {
+		t.Fatalf("portal %s", cfg.State)
+	}
+	// What closes or narrows goes on.
+	l.do(200, "PUT", "/projects/App", `{"groups":["ops"],"note":"n"}`)
+	l.do(200, "PUT", "/projects/App", `{"enabled":false}`)
+	if r := l.do(204, "DELETE", "/projects/Off", ""); r["_waiting"] != true {
+		t.Fatalf("delete %v", r)
+	}
+	if strings.Contains(l.projectsFile(), "app.example.com") {
+		t.Fatal("the disabled project is still served")
+	}
+}
+
+func TestReloadsOnlyWhenSomebodyLosesAccess(t *testing.T) {
+	l := newLab(t)
+	forced := l.forced.Load()
+	closes := func() (n int) { // once is enough
+		select {
+		case <-l.syncAsked:
+			n = 1
+		default:
+		}
+		n += int(l.forced.Load() - forced)
+		forced = l.forced.Load()
+		return n
+	}
+	l.do(201, "POST", "/projects", appToken)
+	l.do(201, "POST", "/users", `{"username":"dave"}`)
+	l.do(201, "POST", "/users", `{"username":"bob","groups":["ops","dev"]}`)
+	l.do(201, "POST", "/users/bob/token", "")
+	l.do(201, "POST", "/users/bob/mtls", `{"passwordless":true}`)
+	l.do(200, "PUT", "/users/bob/sso", `{"password":"long enough password"}`)
+	for _, c := range []struct {
+		method, path, body string
+		status             int
+		want               bool
+	}{
+		{"DELETE", "/users/dave/sessions", "", 200, false},
+		{"DELETE", "/users/dave", "", 204, false},
+		{"DELETE", "/users/bob/sessions", "", 200, false},
+		{"DELETE", "/users/bob/mtls", "", 204, false},              // no project takes certificates
+		{"PUT", "/users/bob", `{"groups":["ops"]}`, 200, false},    // ops still opens the project
+		{"POST", "/users/bob/token/rotate", "", 201, true},         // the old token was good
+		{"PUT", "/projects/App", `{"groups":["ops"]}`, 200, false}, // nobody came in by dev alone
+		{"PUT", "/projects/App", `{"note":"x"}`, 200, false},       //
+		{"DELETE", "/groups/dev", "", 204, false},                  //
+		{"PUT", "/users/bob", `{"groups":[]}`, 200, true},          //
+		{"PUT", "/users/bob", `{"groups":["ops"]}`, 200, false},    //
+		{"PUT", "/projects/App", `{"groups":["sudo"]}`, 200, true}, // also when Caddy's files stay the same
+		{"PUT", "/users/bob", `{"groups":["sudo"]}`, 200, false},   //
+		{"PUT", "/projects/App", `{"groups":["ops"],"upstream":"127.0.0.1:3001"}`, 200, true},
+		{"PUT", "/users/bob", `{"groups":["ops"]}`, 200, false}, //
+		{"DELETE", "/groups/ops?force=1", "", 204, true},        //
+	} {
+		l.do(c.status, c.method, c.path, c.body)
+		if got := closes(); got > 1 || (got == 1) != c.want {
+			t.Errorf("%s %s %s: %d forced reloads, want %v", c.method, c.path, c.body, got, c.want)
+		}
+	}
+}
+
+// Caddy closes the old connections before the database has the change, so
+// whoever comes back in between has to be shut out once more.
+func TestAccessAskedForDuringAChangeIsClosedAgain(t *testing.T) {
+	l := newLab(t)
+	l.do(201, "POST", "/projects", appToken)
+	l.do(201, "POST", "/users", `{"username":"bob","groups":["ops"]}`)
+	l.do(201, "POST", "/users/bob/token", "")
+	back := func() {
+		r := httptest.NewRequest("GET", "/internal/verify", nil)
+		r.Header.Set("X-Forwarded-Host", "app.example.com")
+		l.LoopbackHandler().ServeHTTP(httptest.NewRecorder(), r)
+	}
+	l.onLoad.Store(&back)
+	l.do(200, "PUT", "/projects/App", `{"groups":["dev"],"upstream":"127.0.0.1:3001"}`)
+	if len(l.syncAsked) != 1 {
+		t.Fatal("no second reload")
+	}
+}
+
+func TestWaitingTooLongForOthersSavesNothing(t *testing.T) {
+	old := lockWait
+	lockWait = 50 * time.Millisecond
+	defer func() { lockWait = old }()
+	l := newLab(t)
+	l.syncMu.Lock()
+	l.do(503, "POST", "/projects", appToken)
+	l.syncMu.Unlock()
+	if p, _ := l.store.ListProjects(context.Background()); len(p) != 0 {
+		t.Fatal("saved all the same")
 	}
 }

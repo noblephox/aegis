@@ -159,7 +159,7 @@ func TestSavedWhileCaddyIsAway(t *testing.T) {
 	defer srv.Close()
 	r := aegis(t, sock, "", "users", "remove", "x", "-y")
 	mustOK(t, r)
-	if !strings.Contains(r.stderr, "saved, but Caddy cannot be reached") {
+	if !strings.Contains(r.stderr, "saved, but Caddy has not taken it yet") {
 		t.Fatalf("no warning: %q", r.stderr)
 	}
 }

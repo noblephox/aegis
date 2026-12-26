@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -37,6 +38,7 @@ func badRequest(err error) error {
 func (s *Server) writeFailure(w http.ResponseWriter, err error) {
 	var api *apiError
 	var refused *caddy.RefusedError
+	var unchecked *caddy.UncheckedSiteError
 	switch {
 	case errors.As(err, &api):
 		body := map[string]any{"detail": api.detail}
@@ -44,6 +46,8 @@ func (s *Server) writeFailure(w http.ResponseWriter, err error) {
 			body[k] = v
 		}
 		writeJSON(w, api.status, body)
+	case errors.As(err, &unchecked):
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": err.Error(), "code": "caddy_down", "sites": unchecked.Sites})
 	case errors.As(err, &refused):
 		writeErr(w, http.StatusBadGateway, err.Error())
 	case errors.Is(err, store.ErrGroupNotFound):
@@ -74,7 +78,19 @@ func (s *Server) mutate(w http.ResponseWriter, r *http.Request, fn func(t *store
 // change is mutate for what Caddy's files depend on; the caller holds syncMu.
 // The header X-Aegis-Caddy: waiting says that Caddy does not have it yet.
 func (s *Server) change(w http.ResponseWriter, r *http.Request, fn func(t *store.Store) error) bool {
-	if err := s.apply(r.Context(), fn); err != nil {
+	return s.changeAccess(w, r, withoutLoss(fn))
+}
+
+// accessChange also names the host of a project that somebody may no longer
+// open, or "".
+type accessChange func(t *store.Store) (lostHost string, err error)
+
+func withoutLoss(fn func(t *store.Store) error) accessChange {
+	return func(t *store.Store) (string, error) { return "", fn(t) }
+}
+
+func (s *Server) changeAccess(w http.ResponseWriter, r *http.Request, fn accessChange) bool {
+	if err := s.applyAccess(r.Context(), fn); err != nil {
 		s.writeFailure(w, err)
 		return false
 	}
@@ -84,10 +100,28 @@ func (s *Server) change(w http.ResponseWriter, r *http.Request, fn func(t *store
 	return true
 }
 
-// apply runs fn twice: first undone again, to see what Caddy would get, then
+// lockSync takes syncMu, or refuses before anything is saved: a client that
+// has given up would not learn what became of its change.
+func (s *Server) lockSync(w http.ResponseWriter) bool {
+	for end := time.Now().Add(lockWait); !s.syncMu.TryLock(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			writeErr(w, http.StatusServiceUnavailable, "Another change still waits for Caddy, so nothing was changed. Try again in a moment.")
+			return false
+		}
+	}
+	return true
+}
+
+var lockWait = 16 * time.Second // the longest wait for one load, and a bit
+
+func (s *Server) apply(ctx context.Context, fn func(t *store.Store) error) error {
+	return s.applyAccess(ctx, withoutLoss(fn))
+}
+
+// applyAccess runs fn twice: first undone again, to see what Caddy would get, then
 // for good once Caddy has it. The database stays free for access checks while
 // Caddy loads, and if Caddy refuses there is nothing in it to undo.
-func (s *Server) apply(ctx context.Context, fn func(t *store.Store) error) error {
+func (s *Server) applyAccess(ctx context.Context, fn accessChange) error {
 	free, err := reserveSpace(s.cfg.DataDir)
 	if err != nil {
 		return err
@@ -95,8 +129,9 @@ func (s *Server) apply(ctx context.Context, fn func(t *store.Store) error) error
 	defer free()
 
 	var want caddy.Want
+	var lostHost string
 	if err := s.store.InTx(ctx, false, func(t *store.Store) error {
-		if err := fn(t); err != nil {
+		if lostHost, err = fn(t); err != nil {
 			return err
 		}
 		want, err = s.want(ctx, t)
@@ -104,6 +139,10 @@ func (s *Server) apply(ctx context.Context, fn func(t *store.Store) error) error
 	}); err != nil {
 		return err
 	}
+	want.Close = lostHost != ""
+	watch := &siteWatch{host: lostHost}
+	s.watch.Store(watch)
+	defer s.watch.Store(nil)
 	applied, err := s.syncer.Apply(ctx, want)
 	defer func() {
 		if s.syncer.State().State == caddy.StateWaiting {
@@ -114,14 +153,35 @@ func (s *Server) apply(ctx context.Context, fn func(t *store.Store) error) error
 		return err
 	}
 	free()
-	if err := s.store.InTx(ctx, true, fn); err != nil {
+	if err := s.store.InTx(ctx, true, func(t *store.Store) error {
+		_, err := fn(t)
+		return err
+	}); err != nil {
 		if undoErr := applied.Undo(ctx); undoErr != nil {
 			return fmt.Errorf("%w. Nothing was changed, but Caddy could not be told yet (%v). Aegis keeps trying; see its status", err, undoErr)
 		}
 		return err
 	}
 	applied.Done()
+	// Caddy has closed the WebSockets already, but whoever came back before
+	// the database had the change got in once more.
+	if lostHost != "" && watch.asked.Load() {
+		s.syncSoon()
+	}
 	return nil
+}
+
+// siteWatch notes whether Caddy asks for access to host while it changes.
+type siteWatch struct {
+	host  string
+	asked atomic.Bool
+}
+
+func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
+	if watch := s.watch.Load(); watch != nil && strings.EqualFold(r.Header.Get("X-Forwarded-Host"), watch.host) {
+		watch.asked.Store(true)
+	}
+	s.verifier.HandleVerify(w, r)
 }
 
 // reserveSpace keeps room for the database's own write, so that a full disk
@@ -345,6 +405,65 @@ func diff(fields ...field) map[string]any {
 		}
 	}
 	return out
+}
+
+// ---------- Who can open what ----------
+
+// doors lists where u gets in, and how: "<project id>/<method>".
+func doors(projects []store.Project, u *store.User) []string {
+	var out []string
+	for i := range projects {
+		p := &projects[i]
+		if !p.Enabled || p.AuthMode == store.AuthModePublic || !auth.IsAuthorized(u, p) {
+			continue
+		}
+		for method, open := range map[string]bool{
+			"mtls":  p.MTLSEnabled && u.MTLS != nil,
+			"sso":   p.SSOEnabled && u.SSO != nil,
+			"token": p.TokenEnabled && u.Token != nil,
+		} {
+			if open {
+				out = append(out, fmt.Sprintf("%d/%s", p.ID, method))
+			}
+		}
+	}
+	return out
+}
+
+// hasDoor reports whether u gets in anywhere with method ("" is any).
+func hasDoor(ctx context.Context, t *store.Store, u *store.User, method string) (bool, error) {
+	projects, err := t.ListProjects(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, d := range doors(projects, u) {
+		if strings.HasSuffix(d, "/"+method) || method == "" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// lostHost is before's host if the edit shuts out somebody who had access.
+// Sites that go away or move are closed by Caddy itself, and a public one is
+// open to everybody.
+func lostHost(ctx context.Context, t *store.Store, before, after store.Project) (string, error) {
+	if !before.Enabled || !after.Enabled || after.AuthMode == store.AuthModePublic || sameAccess(inputOf(before), inputOf(after)) {
+		return "", nil
+	}
+	if before.AuthMode == store.AuthModePublic {
+		return before.Domain, nil
+	}
+	users, err := t.ListUsers(ctx)
+	if err != nil {
+		return "", err
+	}
+	for i := range users {
+		if lost(doors([]store.Project{before}, &users[i]), doors([]store.Project{after}, &users[i])) {
+			return before.Domain, nil
+		}
+	}
+	return "", nil
 }
 
 // lost reports whether something in before is missing in after.

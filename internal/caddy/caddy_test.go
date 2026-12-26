@@ -2,6 +2,7 @@ package caddy
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/noblephox/aegis/internal/store"
 )
@@ -312,5 +314,75 @@ func TestSyncerReloadSendsMustRevalidate(t *testing.T) {
 	}
 	if gotCacheControl != "must-revalidate" {
 		t.Fatalf("expected Cache-Control=must-revalidate on Syncer.Reload, got %q", gotCacheControl)
+	}
+}
+
+func TestStartWithAClashNamesIt(t *testing.T) {
+	dir := t.TempDir()
+	// Stands in for the caddy program: only its words matter here.
+	fake := `#!/bin/sh
+echo '{"level":"warn","ts":1,"msg":"not formatted"}' >&2
+echo '{"level":"error","ts":1,"msg":"ambiguous site definition: blog.example.com"}' >&2
+exit 1
+`
+	if err := os.WriteFile(filepath.Join(dir, "caddy"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	caddyfile := filepath.Join(dir, "Caddyfile")
+	if err := os.WriteFile(caddyfile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := NewSyncer(caddyfile, filepath.Join(dir, "aegis"), NewClient(filepath.Join(dir, "none.sock")), false)
+	want := Want{Projects: []store.Project{{Name: "Blog", Domain: "blog.example.com", Upstream: "127.0.0.1:1", Enabled: true, AuthMode: store.AuthModePublic}}}
+	if err := s.Sync(context.Background(), want); err == nil {
+		t.Fatal("synced without Caddy")
+	}
+	if r := s.State().Reason; !strings.Contains(r, "The site blog.example.com is in Aegis and also") || !strings.Contains(r, "projects remove blog.example.com") {
+		t.Fatalf("reason: %s", r)
+	}
+	want.Params.SSO = store.SSOConfig{Host: "blog.example.com"}
+	_ = s.Sync(context.Background(), want)
+	if r := s.State().Reason; !strings.Contains(r, "sudo aegis sso remove") {
+		t.Fatalf("reason: %s", r)
+	}
+}
+
+func TestHangingCaddyIsAskedShortlyTheSecondTime(t *testing.T) {
+	old := loadWait
+	loadWait = 3 * time.Second
+	defer func() { loadWait = old }()
+	dir := t.TempDir()
+	sockDir, err := os.MkdirTemp("/tmp", "aegis-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(sockDir)
+	ln, err := net.Listen("unix", filepath.Join(sockDir, "c.sock")) // takes calls, never answers
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	caddyfile := filepath.Join(dir, "Caddyfile")
+	if err := os.WriteFile(caddyfile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := NewSyncer(caddyfile, filepath.Join(dir, "aegis"), NewClient(filepath.Join(sockDir, "c.sock")), false)
+	for _, limit := range []time.Duration{3500 * time.Millisecond, 2500 * time.Millisecond} {
+		start := time.Now()
+		if _, err := s.Apply(context.Background(), Want{}); err != nil {
+			t.Fatalf("a saved change is reported as failed: %v", err)
+		}
+		if took := time.Since(start); took > limit {
+			t.Fatalf("took %s", took)
+		}
+	}
+	if r := s.State().Reason; !strings.Contains(r, "Caddy hangs") {
+		t.Fatalf("reason: %s", r)
+	}
+	var unchecked *UncheckedSiteError
+	_, err = s.Apply(context.Background(), Want{Projects: []store.Project{{Domain: "a.example.com", Enabled: true, AuthMode: store.AuthModePublic}}})
+	if !errors.As(err, &unchecked) || !unchecked.Hangs {
+		t.Fatalf("new site: %v", err)
 	}
 }

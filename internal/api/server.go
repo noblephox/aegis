@@ -58,6 +58,7 @@ type Server struct {
 
 	syncAsked    chan struct{}
 	portalReason atomic.Pointer[string]
+	watch        atomic.Pointer[siteWatch]
 }
 
 // SetLogger attaches the daemon's rotating structured event logger.
@@ -128,7 +129,7 @@ func (s *Server) LoopbackHandler() http.Handler {
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	})
 	if s.verifier != nil {
-		mux.HandleFunc("/internal/verify", s.verifier.HandleVerify)
+		mux.HandleFunc("/internal/verify", s.handleVerify)
 		mux.HandleFunc("/internal/session", s.verifier.HandleSession)
 	}
 	if s.sso != nil {
@@ -464,7 +465,9 @@ func (s *Server) handleCARotate(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	domain, _ := s.store.GetDomain(ctx)
 
-	s.syncMu.Lock()
+	if !s.lockSync(w) {
+		return
+	}
 	defer s.syncMu.Unlock()
 
 	var gen *ca.GeneratedCA
@@ -724,7 +727,9 @@ func (s *Server) handleBackupCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	s.syncMu.Lock()
+	if !s.lockSync(w) {
+		return
+	}
 	blob, err := backup.Create(ctx, s.store, s.cfg.DataDir, body.Passphrase)
 	s.syncMu.Unlock()
 	if err != nil {

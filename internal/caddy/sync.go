@@ -3,11 +3,15 @@ package caddy
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -33,6 +37,7 @@ type Want struct {
 	Projects []store.Project
 	Params   RenderParams
 	CAPem    []byte // content of Params.CAPemPath; nil leaves that file alone
+	Close    bool   // close all open WebSockets, whatever else changes
 }
 
 // Syncer writes the files Aegis manages for Caddy and makes Caddy load them.
@@ -42,6 +47,7 @@ type Syncer struct {
 	managedDir    string // e.g. /etc/caddy/aegis
 	client        *Client
 	skipReload    bool // for tests without a live Caddy daemon
+	hung          bool // the last load got no answer in time
 
 	stateMu sync.Mutex
 	state   SyncState
@@ -86,9 +92,14 @@ func (s *Syncer) setState(err error) {
 	reason := err.Error()
 	var refused *RefusedError
 	var unreachable *url.Error
+	var fault *faultError
 	switch {
+	case errors.As(err, &fault):
+		reason = fault.advice
 	case errors.As(err, &refused):
 		reason = "Caddy refuses its config: " + refused.Msg
+	case timedOut(err):
+		reason = "Caddy hangs: it runs, but does not answer. Restart it: sudo systemctl restart caddy"
 	case errors.As(err, &unreachable):
 		reason = "Caddy cannot be reached: " + unreachable.Err.Error()
 	}
@@ -101,6 +112,7 @@ type managedFile struct {
 	path    string
 	mode    os.FileMode
 	data    []byte
+	old     []byte
 	existed bool
 	swapped bool
 }
@@ -141,7 +153,7 @@ func (s *Syncer) stage(w Want) (fileSet, error) {
 			changed.clean()
 			return nil, err
 		}
-		f.existed = err == nil
+		f.old, f.existed = old, err == nil
 		if f.existed && bytes.Equal(old, f.data) {
 			continue
 		}
@@ -228,10 +240,16 @@ func (a *Applied) Undo(ctx context.Context) error {
 	return err
 }
 
+// loadWait is how long a change waits for Caddy. Clients give up after 30 s,
+// and before that they must hear whether it was saved.
+var loadWait = 10 * time.Second
+
 // Apply gives Caddy the files of a change. If Caddy refuses them or they
 // cannot be written, the former ones are back and nothing has changed. If
 // Caddy cannot be reached the new files stay, State says so, and the caller
-// has to try again with Sync.
+// has to try again with Sync. Only a new site is not taken then, with
+// UncheckedSiteError: a name that the server's own Caddyfile has too would
+// keep Caddy from starting, and every site with it.
 func (s *Syncer) Apply(ctx context.Context, w Want) (*Applied, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -254,9 +272,18 @@ func (s *Syncer) Apply(ctx context.Context, w Want) (*Applied, error) {
 		files.clean()
 		return nil, err
 	}
-	err = s.load(ctx, files.changes(w.Params.CAPemPath) || s.waiting())
+	force := w.Close || files.changes(w.Params.CAPemPath) || s.waiting()
+	loadCtx, cancel := context.WithTimeout(ctx, loadWait)
+	defer cancel()
+	err = s.load(loadCtx, force)
 	var refused *RefusedError
-	if errors.As(err, &refused) {
+	if sites := files.newSites(); err != nil && !errors.As(err, &refused) && len(sites) > 0 {
+		backErr := files.swapBack()
+		files.clean()
+		s.setState(errors.Join(backErr, err)) // it may still load what it was sent
+		return nil, &UncheckedSiteError{Sites: sites, Hangs: s.hung}
+	}
+	if refused != nil {
 		if backErr := files.swapBack(); backErr != nil {
 			s.setState(fmt.Errorf("the files of a refused change could not be put back: %w", backErr))
 			err = fmt.Errorf("%w (and the former files could not be put back yet: %v; Aegis keeps trying)", err, backErr)
@@ -280,7 +307,7 @@ func (s *Syncer) Sync(ctx context.Context, w Want) error {
 		files.clean()
 	}
 	if err == nil {
-		err = s.load(ctx, true)
+		err = s.explain(ctx, w, s.load(ctx, true))
 	}
 	s.setState(err)
 	return err
@@ -304,8 +331,143 @@ func (s *Syncer) load(ctx context.Context, force bool) error {
 	if err != nil {
 		return fmt.Errorf("read %s: %w", s.caddyfilePath, err)
 	}
-	if force {
-		return s.client.ReloadCaddyfile(ctx, rootCaddyfile)
+	if s.hung { // ask before waiting for long again
+		if err := s.client.ping(ctx); err != nil {
+			s.hung = timedOut(err)
+			return err
+		}
 	}
-	return s.client.LoadCaddyfile(ctx, rootCaddyfile)
+	if force {
+		err = s.client.ReloadCaddyfile(ctx, rootCaddyfile)
+	} else {
+		err = s.client.LoadCaddyfile(ctx, rootCaddyfile)
+	}
+	s.hung = timedOut(err)
+	return err
+}
+
+func timedOut(err error) bool {
+	var e *url.Error
+	return errors.As(err, &e) && e.Timeout()
+}
+
+// UncheckedSiteError: a change was not made because it needs Caddy's check.
+type UncheckedSiteError struct {
+	Sites []string
+	Hangs bool
+}
+
+func (e *UncheckedSiteError) Error() string {
+	why := "Caddy does not run"
+	if e.Hangs {
+		why = "Caddy does not answer"
+	}
+	return fmt.Sprintf("%s, so Aegis cannot check the new site %s. Nothing was changed. "+
+		"Start Caddy first: sudo systemctl restart caddy. If it does not start, see: sudo journalctl -u caddy -n 50",
+		why, strings.Join(e.Sites, ", "))
+}
+
+// newSites lists the sites that the former files did not have.
+func (fs fileSet) newSites() []string {
+	had := map[string]bool{}
+	for _, f := range fs {
+		for _, site := range siteNames(f.old) {
+			had[site] = true
+		}
+	}
+	var out []string
+	for _, f := range fs {
+		for _, site := range siteNames(f.data) {
+			if !had[site] {
+				out = append(out, site)
+			}
+		}
+	}
+	return out
+}
+
+// siteNames reads the names from the "<name> {" lines of a rendered file;
+// "(name) {" is a snippet.
+func siteNames(file []byte) []string {
+	var out []string
+	for line := range strings.Lines(string(file)) {
+		name, ok := strings.CutSuffix(strings.TrimRight(line, "\n"), " {")
+		if ok && !strings.ContainsAny(name, " \t#(") {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// ---------- Why Caddy does not start ----------
+
+// faultError is a load that failed, with what is wrong and what to do.
+type faultError struct {
+	advice string
+	err    error
+}
+
+func (e *faultError) Error() string { return e.advice }
+func (e *faultError) Unwrap() error { return e.err }
+
+var clashRe = regexp.MustCompile(`ambiguous site definition: ([^\s"]+)`)
+
+// explain finds the real reason why Caddy does not run: it may not start
+// because of its files, and then says so only in its own journal.
+func (s *Syncer) explain(ctx context.Context, w Want, err error) error {
+	var refused *RefusedError
+	fault := ""
+	switch {
+	case err == nil || timedOut(err):
+		return err
+	case errors.As(err, &refused):
+		fault = refused.Msg
+	default:
+		if fault = s.checkFiles(ctx); fault == "" {
+			return err
+		}
+	}
+	if m := clashRe.FindStringSubmatch(fault); m != nil {
+		site := m[1]
+		remove := "sudo aegis projects remove " + site
+		if site == w.Params.SSO.Host {
+			remove = "sudo aegis sso remove"
+		}
+		return &faultError{err: err, advice: fmt.Sprintf("The site %s is in Aegis and also in the server's own Caddy files. "+
+			"Caddy does not start with both. Take it out of %s, or remove it from Aegis (%s). Then run: sudo systemctl restart caddy",
+			site, s.caddyfilePath, remove)}
+	}
+	if refused != nil {
+		return err
+	}
+	return &faultError{err: err, advice: "Caddy does not run. A check of its files says: " + fault +
+		". Repair that, then run: sudo systemctl restart caddy"}
+}
+
+// checkFiles has the caddy program read the files, without starting anything,
+// and returns what it says about them, or "".
+func (s *Syncer) checkFiles(ctx context.Context) string {
+	bin, err := exec.LookPath("caddy")
+	if err != nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, bin, "adapt", "--adapter", "caddyfile", "--config", s.caddyfilePath)
+	cmd.Stderr = &stderr
+	if cmd.Run() == nil || ctx.Err() != nil {
+		return ""
+	}
+	for line := range strings.Lines(stderr.String()) {
+		// Older versions write "Error: ...", newer ones a log line.
+		if msg, ok := strings.CutPrefix(strings.TrimSpace(line), "Error: "); ok {
+			return msg
+		}
+		var entry struct{ Level, Msg string }
+		if json.Unmarshal([]byte(line), &entry) == nil && entry.Level == "error" {
+			return entry.Msg
+		}
+	}
+	return ""
 }

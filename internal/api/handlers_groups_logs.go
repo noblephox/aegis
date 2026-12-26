@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -116,14 +117,20 @@ func (s *Server) handleGroupUpdate(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGroupDelete(w http.ResponseWriter, r *http.Request) {
 	name := strings.ToLower(strings.TrimSpace(r.PathValue("name")))
 	force := r.URL.Query().Get("force") == "1" || strings.EqualFold(r.URL.Query().Get("force"), "true")
-	s.syncMu.Lock()
+	if !s.lockSync(w) {
+		return
+	}
 	defer s.syncMu.Unlock()
 	var old *store.GroupDetail
+	opened := false // the group let somebody in somewhere
 	if !s.mutate(w, r, func(t *store.Store) error {
 		var err error
 		if old, err = t.GetGroup(r.Context(), name); errors.Is(err, store.ErrNotFound) {
 			return groupNotFound(name)
 		} else if err != nil {
+			return err
+		}
+		if opened, err = groupOpens(r.Context(), t, old); err != nil {
 			return err
 		}
 		err = t.DeleteGroup(r.Context(), name, force)
@@ -139,10 +146,34 @@ func (s *Server) handleGroupDelete(w http.ResponseWriter, r *http.Request) {
 	}) {
 		return
 	}
-	if len(old.Users)+len(old.Projects) > 0 {
+	if opened {
 		s.syncSoon()
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func groupOpens(ctx context.Context, t *store.Store, g *store.GroupDetail) (bool, error) {
+	var projects []store.Project
+	for _, domain := range g.Projects {
+		p, err := t.GetProjectByDomain(ctx, domain)
+		if err != nil {
+			return false, err
+		}
+		projects = append(projects, *p)
+	}
+	if len(projects) == 0 {
+		return false, nil
+	}
+	for _, name := range g.Users {
+		u, err := t.GetUserByUsername(ctx, name)
+		if err != nil {
+			return false, err
+		}
+		if len(doors(projects, u)) > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func groupNotFound(name string) error {
@@ -201,7 +232,9 @@ func (s *Server) handleLogsPolicyPut(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	s.syncMu.Lock()
+	if !s.lockSync(w) {
+		return
+	}
 	defer s.syncMu.Unlock()
 
 	prev, err := s.store.GetLogPolicy(ctx) // syncMu keeps it from changing

@@ -53,7 +53,7 @@ func (c *Client) connError(err error) error {
 	case errors.Is(err, syscall.ENOENT), errors.Is(err, syscall.ECONNREFUSED):
 		return fmt.Errorf("cannot reach the aegis daemon at %s (is aegis.service running? check: systemctl status aegis)", c.sockPath)
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded):
-		return fmt.Errorf("the aegis daemon at %s did not answer in time", c.sockPath)
+		return fmt.Errorf("the aegis daemon at %s did not answer in time. A change may still have been saved: look before you try again", c.sockPath)
 	}
 	return fmt.Errorf("cannot reach the aegis daemon at %s: %w", c.sockPath, err)
 }
@@ -79,8 +79,8 @@ func caddyAdvice(reason string) string {
 	switch {
 	case strings.Contains(reason, caddyTooOldSign):
 		return fmt.Sprintf("this Caddy is too old for Aegis, which needs %s or newer (%s)", minCaddyVersion, reason)
-	case strings.Contains(reason, "Caddy cannot be reached"), strings.Contains(reason, "connect to caddy admin socket"):
-		return fmt.Sprintf("Caddy cannot be reached. Check that caddy.service runs, is version %s or newer, and that %s has this line in its global options: admin unix/%s|0660",
+	case strings.Contains(reason, "Caddy cannot be reached: "), strings.Contains(reason, "connect to caddy admin socket"):
+		return fmt.Sprintf("Caddy cannot be reached. Check that caddy.service runs, is version %s or newer, and that %s has this line in its global options: admin unix/%s|0660. If it does not start, see: sudo journalctl -u caddy -n 50",
 			minCaddyVersion, daemon.DefaultCaddyfilePath, daemon.DefaultCaddyAdminSock)
 	}
 	return reason
@@ -98,7 +98,7 @@ func answerError(status int, raw []byte) error {
 // warnCaddyWaits tells about a change that is saved while Caddy is behind.
 func warnCaddyWaits(h http.Header) {
 	if h.Get("X-Aegis-Caddy") == "waiting" {
-		fmt.Fprintln(os.Stderr, "Warning: this is saved, but Caddy cannot be reached, so the sites do not follow yet. Aegis keeps trying; see: sudo aegis status")
+		fmt.Fprintln(os.Stderr, "Warning: this is saved, but Caddy has not taken it yet, so the sites do not follow. Aegis keeps trying; see: sudo aegis status")
 	}
 }
 

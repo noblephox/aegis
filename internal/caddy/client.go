@@ -43,19 +43,26 @@ func NewClient(sockPath string) *Client {
 
 // Ping checks whether Caddy's Admin API is reachable.
 func (c *Client) Ping(ctx context.Context) bool {
-	if c == nil || c.sockPath == "" {
-		return false
-	}
+	return c != nil && c.sockPath != "" && c.ping(ctx) == nil
+}
+
+// ping gives up soon: a Caddy that hangs must not hold up everybody who asks.
+func (c *Client) ping(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://unix/config/", nil)
 	if err != nil {
-		return false
+		return err
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return false
+		return fmt.Errorf("connect to caddy admin socket %q: %w", c.sockPath, err)
 	}
 	_ = resp.Body.Close()
-	return resp.StatusCode >= 200 && resp.StatusCode < 300
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return &RefusedError{Status: resp.StatusCode, Msg: resp.Status}
+	}
+	return nil
 }
 
 // LoadCaddyfile sends a complete Caddyfile to Caddy's `/load` endpoint for validation and zero-downtime reload.
@@ -110,6 +117,8 @@ func (c *Client) DiscoverSites(ctx context.Context) ([]DiscoveredSite, error) {
 	if c == nil || c.sockPath == "" {
 		return []DiscoveredSite{}, nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://unix/config/apps/http/servers", nil)
 	if err != nil {
 		return nil, err

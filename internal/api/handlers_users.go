@@ -120,6 +120,7 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var before, after *store.User
+	shutOut := false
 	if !s.mutate(w, r, func(t *store.Store) error {
 		var err error
 		before, after, err = t.PatchUser(r.Context(), username, store.UserPatch{
@@ -141,11 +142,16 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		if len(changes) == 0 {
 			return nil
 		}
+		projects, err := t.ListProjects(r.Context())
+		if err != nil {
+			return err
+		}
+		shutOut = lost(doors(projects, before), doors(projects, after))
 		return t.RecordAudit(r.Context(), actorFrom(r), "user.update", "user", username, changes)
 	}) {
 		return
 	}
-	if before.Enabled && !after.Enabled || lost(before.Groups, after.Groups) {
+	if shutOut {
 		s.syncSoon()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"user": after})
@@ -155,16 +161,21 @@ func userNotFound(username string) error {
 	return &apiError{status: http.StatusNotFound, detail: fmt.Sprintf("User %s not found.", username)}
 }
 
-// endAccess runs fn, which takes something away from the user in the path,
-// writes it to the audit log and closes the connections opened with it.
-func (s *Server) endAccess(w http.ResponseWriter, r *http.Request, action, missing string, fn func(t *store.Store, u *store.User) (details any, err error)) bool {
+// endAccess runs fn, which takes a way to sign in from the user in the path
+// ("" is all of them), writes it to the audit log and closes the connections
+// that may have been opened with it.
+func (s *Server) endAccess(w http.ResponseWriter, r *http.Request, method, action, missing string, fn func(t *store.Store, u *store.User) (details any, err error)) bool {
 	username := strings.ToLower(strings.TrimSpace(r.PathValue("username")))
+	open := false
 	ok := s.mutate(w, r, func(t *store.Store) error {
 		u, err := t.GetUserByUsername(r.Context(), username)
 		if errors.Is(err, store.ErrNotFound) {
 			return userNotFound(username)
 		}
 		if err != nil {
+			return err
+		}
+		if open, err = hasDoor(r.Context(), t, u, method); err != nil {
 			return err
 		}
 		details, err := fn(t, u)
@@ -176,14 +187,14 @@ func (s *Server) endAccess(w http.ResponseWriter, r *http.Request, action, missi
 		}
 		return t.RecordAudit(r.Context(), actorFrom(r), action, "user", username, details)
 	})
-	if ok {
+	if ok && open {
 		s.syncSoon()
 	}
 	return ok
 }
 
 func (s *Server) handleUserDelete(w http.ResponseWriter, r *http.Request) {
-	if s.endAccess(w, r, "user.delete", "", func(t *store.Store, u *store.User) (any, error) {
+	if s.endAccess(w, r, "", "user.delete", "", func(t *store.Store, u *store.User) (any, error) {
 		return nil, t.DeleteUser(r.Context(), u.Username)
 	}) {
 		w.WriteHeader(http.StatusNoContent)
@@ -231,7 +242,9 @@ func (s *Server) issueOrRotateMTLS(w http.ResponseWriter, r *http.Request, repla
 		return
 	}
 
-	s.syncMu.Lock()
+	if !s.lockSync(w) {
+		return
+	}
 	defer s.syncMu.Unlock()
 
 	activeCA, err := s.store.GetActiveCA(ctx)
@@ -264,8 +277,13 @@ func (s *Server) issueOrRotateMTLS(w http.ResponseWriter, r *http.Request, repla
 	if replace {
 		action = "user.mtls.rotate"
 	}
+	open := false // with the certificate that is replaced
 	if !s.mutate(w, r, func(t *store.Store) error {
-		err := t.SetUserMTLS(ctx, u.ID, activeCA.ID, issued.Serial, issued.Fingerprint, string(issued.CertPEM), issued.NotBefore, issued.NotAfter, replace)
+		var err error
+		if open, err = hasDoor(ctx, t, u, "mtls"); err != nil {
+			return err
+		}
+		err = t.SetUserMTLS(ctx, u.ID, activeCA.ID, issued.Serial, issued.Fingerprint, string(issued.CertPEM), issued.NotBefore, issued.NotAfter, replace)
 		if errors.Is(err, store.ErrConflict) {
 			return &apiError{status: http.StatusConflict, detail: "User already has an active mTLS certificate."}
 		}
@@ -278,7 +296,7 @@ func (s *Server) issueOrRotateMTLS(w http.ResponseWriter, r *http.Request, repla
 	}) {
 		return
 	}
-	if u.MTLS != nil {
+	if open {
 		s.syncSoon()
 	}
 	updated, _ := s.store.GetUserByUsername(ctx, u.Username)
@@ -297,7 +315,7 @@ func (s *Server) issueOrRotateMTLS(w http.ResponseWriter, r *http.Request, repla
 }
 
 func (s *Server) handleUserMTLSRevoke(w http.ResponseWriter, r *http.Request) {
-	if s.endAccess(w, r, "user.mtls.revoke", "User does not have an active mTLS certificate.", func(t *store.Store, u *store.User) (any, error) {
+	if s.endAccess(w, r, "mtls", "user.mtls.revoke", "User does not have an active mTLS certificate.", func(t *store.Store, u *store.User) (any, error) {
 		return nil, t.DeleteUserMTLS(r.Context(), u.ID)
 	}) {
 		w.WriteHeader(http.StatusNoContent)
@@ -382,8 +400,13 @@ func (s *Server) issueOrRotateToken(w http.ResponseWriter, r *http.Request, repl
 	if replace {
 		action = "user.token.rotate"
 	}
+	open := false // with the token that is replaced
 	if !s.mutate(w, r, func(t *store.Store) error {
-		err := t.SetUserToken(ctx, u.ID, prefix, hashHex, expiresAt, replace)
+		var err error
+		if open, err = hasDoor(ctx, t, u, "token"); err != nil {
+			return err
+		}
+		err = t.SetUserToken(ctx, u.ID, prefix, hashHex, expiresAt, replace)
 		if errors.Is(err, store.ErrConflict) {
 			return &apiError{status: http.StatusConflict, detail: "Token conflict (already exists)."}
 		}
@@ -394,7 +417,7 @@ func (s *Server) issueOrRotateToken(w http.ResponseWriter, r *http.Request, repl
 	}) {
 		return
 	}
-	if u.Token != nil {
+	if open {
 		s.syncSoon()
 	}
 	updated, _ := s.store.GetUserByUsername(ctx, u.Username)
@@ -407,7 +430,7 @@ func (s *Server) issueOrRotateToken(w http.ResponseWriter, r *http.Request, repl
 }
 
 func (s *Server) handleUserTokenRevoke(w http.ResponseWriter, r *http.Request) {
-	if s.endAccess(w, r, "user.token.revoke", "User does not have an active token.", func(t *store.Store, u *store.User) (any, error) {
+	if s.endAccess(w, r, "token", "user.token.revoke", "User does not have an active token.", func(t *store.Store, u *store.User) (any, error) {
 		return nil, t.DeleteUserToken(r.Context(), u.ID)
 	}) {
 		w.WriteHeader(http.StatusNoContent)
@@ -441,7 +464,11 @@ func (s *Server) handleUserSSOSet(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	open := false // with the password that is replaced
 	if !s.mutate(w, r, func(t *store.Store) error {
+		if open, err = hasDoor(ctx, t, u, "sso"); err != nil {
+			return err
+		}
 		if err := t.SetUserSSO(ctx, u.ID, hash); err != nil {
 			return err
 		}
@@ -449,7 +476,7 @@ func (s *Server) handleUserSSOSet(w http.ResponseWriter, r *http.Request) {
 	}) {
 		return
 	}
-	if u.SSO != nil {
+	if open {
 		s.syncSoon()
 	}
 	updated, _ := s.store.GetUserByUsername(ctx, u.Username)
@@ -457,7 +484,7 @@ func (s *Server) handleUserSSOSet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUserSSODelete(w http.ResponseWriter, r *http.Request) {
-	if s.endAccess(w, r, "user.sso.disable", "User does not have SSO enabled.", func(t *store.Store, u *store.User) (any, error) {
+	if s.endAccess(w, r, "sso", "user.sso.disable", "User does not have SSO enabled.", func(t *store.Store, u *store.User) (any, error) {
 		return nil, t.DeleteUserSSO(r.Context(), u.ID)
 	}) {
 		w.WriteHeader(http.StatusNoContent)
@@ -485,12 +512,29 @@ func (s *Server) handleUserSessionsList(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleUserSessionsRevoke(w http.ResponseWriter, r *http.Request) {
+	username := strings.ToLower(strings.TrimSpace(r.PathValue("username")))
 	var revoked int64
-	if s.endAccess(w, r, "user.sso.logout", "", func(t *store.Store, u *store.User) (any, error) {
-		var err error
-		revoked, err = t.DeleteUserSSOSessions(r.Context(), u.ID)
-		return map[string]any{"revoked": revoked}, err
+	open := false
+	if !s.mutate(w, r, func(t *store.Store) error {
+		u, err := t.GetUserByUsername(r.Context(), username)
+		if errors.Is(err, store.ErrNotFound) {
+			return userNotFound(username)
+		}
+		if err != nil {
+			return err
+		}
+		if open, err = hasDoor(r.Context(), t, u, "sso"); err != nil {
+			return err
+		}
+		if revoked, err = t.DeleteUserSSOSessions(r.Context(), u.ID); err != nil {
+			return err
+		}
+		return t.RecordAudit(r.Context(), actorFrom(r), "user.sso.logout", "user", username, map[string]any{"revoked": revoked})
 	}) {
-		writeJSON(w, http.StatusOK, map[string]any{"revoked": revoked})
+		return
 	}
+	if open && revoked > 0 {
+		s.syncSoon()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"revoked": revoked})
 }
