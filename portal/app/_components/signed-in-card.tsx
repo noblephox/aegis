@@ -11,17 +11,21 @@ import { submitLogout } from "@/lib/auth";
 
 /**
  * Who is signed in, a line of text, and a button that ends this browser's
- * session.
+ * session and goes on to `loginUrl`. Used by `/` and `/denied`.
  */
 export function SignedInCard({
   username,
   logoutEndpoint,
   allowCrossOrigin,
+  loginUrl = "/login",
+  signOutLabel = "Sign out",
   children,
 }: {
   username: string;
   logoutEndpoint?: string;
   allowCrossOrigin?: boolean;
+  loginUrl?: string;
+  signOutLabel?: string;
   children: React.ReactNode;
 }) {
   const [error, setError] = React.useState<string | null>(null);
@@ -30,7 +34,7 @@ export function SignedInCard({
     setError(null);
     try {
       await submitLogout(logoutEndpoint, { allowCrossOrigin });
-      window.location.replace("/login");
+      window.location.replace(loginUrl);
     } catch (caught) {
       setError(
         caught instanceof ApiError
@@ -63,7 +67,7 @@ export function SignedInCard({
           icon={<LogOutIcon aria-hidden />}
           onAction={signOut}
         >
-          Sign out
+          {signOutLabel}
         </ActionButton>
       </CardContent>
     </Card>
