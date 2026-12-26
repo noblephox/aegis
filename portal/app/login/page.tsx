@@ -131,21 +131,28 @@ export default async function LoginPage({
   if (user && method === "sso") redirect(safeNext);
 
   return (
-    <LoginScreen
-      product={kitConfig.productName}
-      logo={kitConfig.logo}
-      endpoint={auth.loginEndpoint}
-      allowCrossOrigin={auth.allowCrossOrigin}
-      scope={auth.scope}
-      next={safeNext}
-      notice={
-        expired
-          ? {
-              title: "Session expired",
-              description: "Sign in again to continue.",
-            }
-          : null
-      }
-    />
+    <>
+      <noscript>
+        <p className="border-b px-4 py-3 text-center text-sm">
+          Signing in needs JavaScript. Turn it on, then reload this page.
+        </p>
+      </noscript>
+      <LoginScreen
+        product={kitConfig.productName}
+        logo={kitConfig.logo}
+        endpoint={auth.loginEndpoint}
+        allowCrossOrigin={auth.allowCrossOrigin}
+        scope={auth.scope}
+        next={safeNext}
+        notice={
+          expired
+            ? {
+                title: "Session expired",
+                description: "Sign in again to continue.",
+              }
+            : null
+        }
+      />
+    </>
   );
 }

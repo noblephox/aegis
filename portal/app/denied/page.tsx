@@ -1,0 +1,63 @@
+import type { Metadata } from "next";
+import { redirect } from "next/navigation";
+
+import { AuthFrame } from "@/components/kit/auth-frame";
+import { SignedInCard } from "@/app/_components/signed-in-card";
+import {
+  buildLoginUrl,
+  getAuthConfig,
+  returnHostOf,
+  safeReturnUrl,
+} from "@/lib/auth";
+import { getAuthMethod, getOperator } from "@/lib/operator";
+
+export const metadata: Metadata = {
+  title: "No access",
+};
+
+/**
+ * Where the daemon sends a signed-in person whose groups do not open the site
+ * in `next`. It never goes to that site by itself: the daemon would send the
+ * browser straight back here.
+ */
+export default async function DeniedPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ next?: string | string[] }>;
+}) {
+  const auth = getAuthConfig();
+  const params = await searchParams;
+  const rawNext = Array.isArray(params.next) ? params.next[0] : params.next;
+  const next = safeReturnUrl(rawNext, { fallback: "", scope: auth.scope });
+  // Only a full address on the server's own domain has a host to name.
+  const host = returnHostOf(next);
+  const loginUrl = buildLoginUrl("/login", host ? next : "");
+
+  const [user, method] = await Promise.all([getOperator(), getAuthMethod()]);
+  if (!user || method !== "sso") redirect(loginUrl);
+
+  return (
+    <AuthFrame>
+      <SignedInCard
+        username={user}
+        logoutEndpoint={auth.logoutEndpoint}
+        allowCrossOrigin={auth.allowCrossOrigin}
+        loginUrl={loginUrl}
+        signOutLabel="Sign in as someone else"
+      >
+        <p>
+          This account cannot open{" "}
+          {host ? (
+            <span className="font-mono text-foreground" translate="no">
+              {host}
+            </span>
+          ) : (
+            "that site"
+          )}
+          .
+        </p>
+        <p>An administrator can give it access.</p>
+      </SignedInCard>
+    </AuthFrame>
+  );
+}

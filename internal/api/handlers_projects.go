@@ -2,29 +2,51 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/noblephox/aegis/internal/caddy"
 	"github.com/noblephox/aegis/internal/store"
 )
 
+// projectPayload names the fields to set; an edit leaves the others alone.
 type projectPayload struct {
-	Name         string   `json:"name"`
-	Domain       string   `json:"domain"`
-	Upstream     string   `json:"upstream"`
+	Name         *string  `json:"name"`
+	Domain       *string  `json:"domain"`
+	Upstream     *string  `json:"upstream"`
 	Enabled      *bool    `json:"enabled"`
-	AuthMode     string   `json:"auth_mode"` // "public" | "protected"
-	MTLSEnabled  bool     `json:"mtls_enabled"`
-	SSOEnabled   bool     `json:"sso_enabled"`
-	TokenEnabled bool     `json:"token_enabled"`
-	Groups       []string `json:"groups"`
-	GroupsMatch  string   `json:"groups_match"` // "any" | "all"
-	PublicPaths  []string `json:"public_paths"`
-	Note         string   `json:"note"`
+	AuthMode     *string  `json:"auth_mode"` // "public" | "protected"
+	MTLSEnabled  *bool    `json:"mtls_enabled"`
+	SSOEnabled   *bool    `json:"sso_enabled"`
+	TokenEnabled *bool    `json:"token_enabled"`
+	Groups       listPart `json:"groups"`
+	GroupsMatch  string   `json:"groups_match"` // see mergeProject
+	PublicPaths  listPart `json:"public_paths"`
+	Note         *string  `json:"note"`
+	Version      *int64   `json:"version"` // of the state that was edited
+}
+
+// listPart is a list that may be left out; null is an empty one.
+type listPart struct {
+	named bool
+	items []string
+}
+
+func (l *listPart) UnmarshalJSON(raw []byte) error {
+	l.named = true
+	return json.Unmarshal(raw, &l.items)
+}
+
+func setIf[T any](dst *T, v *T) {
+	if v != nil {
+		*dst = *v
+	}
 }
 
 type projectResponse struct {
@@ -43,101 +65,191 @@ func (s *Server) decorateProject(p store.Project, params caddy.RenderParams, rev
 	}
 }
 
-func (s *Server) validateProjectPayload(ctx context.Context, body projectPayload, existingSecret string) (store.ProjectInput, error) {
-	name, err := caddy.ValidateDisplayName(body.Name)
-	if err != nil {
-		return store.ProjectInput{}, err
-	}
-	domain, err := caddy.ValidateDomain(body.Domain)
-	if err != nil {
-		return store.ProjectInput{}, err
-	}
-	upstream, err := caddy.ValidateUpstreamSafe(body.Upstream, s.cfg.ListenPort)
-	if err != nil {
-		return store.ProjectInput{}, err
-	}
+const noticeAnyGroup = "This project used to ask for all of its groups. From now on one of them is enough."
 
-	ssoCfg, err := s.store.GetSSOConfig(ctx)
-	if err != nil {
-		return store.ProjectInput{}, err
-	}
-	if ssoCfg.Enabled && domain == ssoCfg.Host {
-		return store.ProjectInput{}, fmt.Errorf("domain %q is reserved for the built-in SSO portal", domain)
-	}
+// mergeProject puts the named fields over base (the zero value for a new
+// project) and checks the outcome. The notice is something the admin has to
+// be told about it.
+//
+// "All groups must match" is no longer offered, but a project that still has
+// it keeps it until its groups or its way of signing in are changed. Clients
+// send groups_match "any" with every save, so that alone means nothing.
+func (s *Server) mergeProject(ctx context.Context, t *store.Store, base store.ProjectInput, body projectPayload) (in store.ProjectInput, notice string, err error) {
+	fail := func(err error) (store.ProjectInput, string, error) { return store.ProjectInput{}, "", err }
+	isNew := base.Domain == ""
+	in = base
 
-	authMode := strings.ToLower(strings.TrimSpace(body.AuthMode))
-	if authMode == "" {
-		authMode = store.AuthModeProtected
-	}
-	if authMode != store.AuthModePublic && authMode != store.AuthModeProtected {
-		return store.ProjectInput{}, errors.New("auth mode must be public or protected")
-	}
-
-	mtls, ssoOn, tok := body.MTLSEnabled, body.SSOEnabled, body.TokenEnabled
-	var groups []string
-	var pubPaths []string
-	match := store.MatchAny
-	if authMode == store.AuthModePublic {
-		mtls, ssoOn, tok = false, false, false
-		groups = []string{}
-		pubPaths = []string{}
-	} else {
-		if !mtls && !ssoOn && !tok {
-			return store.ProjectInput{}, errors.New("protected project must enable at least one auth method (mtls, sso, or token)")
+	if isNew || body.Name != nil {
+		setIf(&in.Name, body.Name)
+		if in.Name, err = caddy.ValidateDisplayName(in.Name); err != nil {
+			return fail(badRequest(err))
 		}
-		if ssoOn {
-			serverDomain, _ := s.store.GetDomain(ctx)
-			if serverDomain != "" && domain != serverDomain && !strings.HasSuffix(domain, "."+serverDomain) {
-				return store.ProjectInput{}, fmt.Errorf("SSO project domain %q must be under server domain %q", domain, serverDomain)
+	}
+	if isNew || body.Domain != nil {
+		setIf(&in.Domain, body.Domain)
+		if in.Domain, err = caddy.ValidateDomain(in.Domain); err != nil {
+			return fail(badRequest(err))
+		}
+	}
+	if isNew || body.Upstream != nil {
+		setIf(&in.Upstream, body.Upstream)
+		if in.Upstream, err = caddy.ValidateUpstreamSafe(in.Upstream, s.cfg.ListenPort); err != nil {
+			return fail(badRequest(err))
+		}
+	}
+
+	ssoCfg, err := t.GetSSOConfig(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	if ssoCfg.State != store.SSOOff && in.Domain == ssoCfg.Host {
+		return fail(badRequest(fmt.Errorf("domain %q is reserved for the built-in SSO portal", in.Domain)))
+	}
+
+	setIf(&in.AuthMode, body.AuthMode)
+	in.AuthMode = strings.ToLower(strings.TrimSpace(in.AuthMode))
+	if in.AuthMode == "" {
+		in.AuthMode = store.AuthModeProtected
+	}
+	setIf(&in.MTLSEnabled, body.MTLSEnabled)
+	setIf(&in.SSOEnabled, body.SSOEnabled)
+	setIf(&in.TokenEnabled, body.TokenEnabled)
+	switch in.AuthMode {
+	case store.AuthModePublic:
+		in.MTLSEnabled, in.SSOEnabled, in.TokenEnabled = false, false, false
+		in.Groups, in.PublicPaths = []string{}, []string{}
+	case store.AuthModeProtected:
+		if !in.MTLSEnabled && !in.SSOEnabled && !in.TokenEnabled {
+			return fail(badRequest(errors.New("protected project must enable at least one auth method (mtls, sso, or token)")))
+		}
+		if in.SSOEnabled {
+			domain, err := t.GetDomain(ctx)
+			if err != nil {
+				return fail(err)
+			}
+			if domain != "" && in.Domain != domain && !strings.HasSuffix(in.Domain, "."+domain) {
+				return fail(badRequest(fmt.Errorf("SSO project domain %q must be under server domain %q", in.Domain, domain)))
 			}
 		}
-		groups, err = caddy.NormalizeGroups(body.Groups)
-		if err != nil {
-			return store.ProjectInput{}, err
+		if isNew || body.Groups.named {
+			if in.Groups, err = caddy.NormalizeGroups(body.Groups.items); err != nil {
+				return fail(badRequest(err))
+			}
 		}
-		rawMatch := strings.ToLower(strings.TrimSpace(body.GroupsMatch))
-		if rawMatch != "" && rawMatch != store.MatchAny {
-			return store.ProjectInput{}, errors.New("groups_match must be 'any'")
+		if isNew || body.PublicPaths.named {
+			if in.PublicPaths, err = caddy.NormalizePublicPaths(body.PublicPaths.items); err != nil {
+				return fail(badRequest(err))
+			}
 		}
-		pubPaths, err = caddy.NormalizePublicPaths(body.PublicPaths)
-		if err != nil {
-			return store.ProjectInput{}, err
-		}
+	default:
+		return fail(badRequest(errors.New("auth mode must be public or protected")))
 	}
 
-	enabled := true
-	if body.Enabled != nil {
-		enabled = *body.Enabled
+	wantMatch := strings.ToLower(strings.TrimSpace(body.GroupsMatch))
+	if wantMatch != "" && wantMatch != store.MatchAny && !(wantMatch == store.MatchAll && base.GroupsMatch == store.MatchAll) {
+		return fail(badRequest(errors.New("groups_match must be 'any'")))
+	}
+	if base.GroupsMatch != store.MatchAll || !sameAccess(base, in) {
+		in.GroupsMatch = store.MatchAny
+	}
+	if base.GroupsMatch == store.MatchAll && in.GroupsMatch == store.MatchAny && len(in.Groups) > 1 {
+		notice = noticeAnyGroup
 	}
 
-	// Every project has a proxy secret; an edit keeps the existing one.
-	proxySecret := existingSecret
-	if proxySecret == "" {
-		if proxySecret, err = store.NewProxySecret(); err != nil {
-			return store.ProjectInput{}, err
-		}
+	if isNew {
+		in.Enabled = true
 	}
-
-	note := strings.TrimSpace(body.Note)
-	if len(note) > 500 {
-		return store.ProjectInput{}, errors.New("note must be <= 500 characters")
+	setIf(&in.Enabled, body.Enabled)
+	setIf(&in.Note, body.Note)
+	in.Note = strings.TrimSpace(in.Note)
+	if utf8.RuneCountInString(in.Note) > 500 {
+		return fail(badRequest(errors.New("note must be <= 500 characters")))
 	}
+	return in, notice, nil
+}
 
+func sameAccess(a, b store.ProjectInput) bool {
+	return a.AuthMode == b.AuthMode && a.MTLSEnabled == b.MTLSEnabled && a.SSOEnabled == b.SSOEnabled &&
+		a.TokenEnabled == b.TokenEnabled && !lost(a.Groups, b.Groups) && !lost(b.Groups, a.Groups)
+}
+
+func inputOf(p store.Project) store.ProjectInput {
 	return store.ProjectInput{
-		Name:         name,
-		Domain:       domain,
-		Upstream:     upstream,
-		Enabled:      enabled,
-		AuthMode:     authMode,
-		MTLSEnabled:  mtls,
-		SSOEnabled:   ssoOn,
-		TokenEnabled: tok,
-		Groups:       groups,
-		GroupsMatch:  match,
-		ProxySecret:  proxySecret,
-		PublicPaths:  pubPaths,
-		Note:         note,
-	}, nil
+		Name: p.Name, Domain: p.Domain, Upstream: p.Upstream, Enabled: p.Enabled,
+		AuthMode: p.AuthMode, MTLSEnabled: p.MTLSEnabled, SSOEnabled: p.SSOEnabled, TokenEnabled: p.TokenEnabled,
+		Groups: p.Groups, GroupsMatch: p.GroupsMatch, ProxySecret: p.ProxySecret,
+		PublicPaths: p.PublicPaths, Note: p.Note,
+	}
+}
+
+// projectDiff is for the audit log: every changed field, never the secret.
+func projectDiff(a, b store.ProjectInput) map[string]any {
+	return diff(
+		field{"name", a.Name, b.Name},
+		field{"domain", a.Domain, b.Domain},
+		field{"upstream", a.Upstream, b.Upstream},
+		field{"enabled", a.Enabled, b.Enabled},
+		field{"auth", authWords(a), authWords(b)},
+		field{"groups", sorted(a.Groups), sorted(b.Groups)},
+		field{"groups_match", a.GroupsMatch, b.GroupsMatch},
+		field{"public_paths", sorted(a.PublicPaths), sorted(b.PublicPaths)},
+		field{"note", a.Note, b.Note},
+	)
+}
+
+func sorted(items []string) []string {
+	out := append([]string{}, items...)
+	sort.Strings(out)
+	return out
+}
+
+// authWords is "public" or the methods as in the CLI: "mtls,sso".
+func authWords(in store.ProjectInput) string {
+	if in.AuthMode == store.AuthModePublic {
+		return store.AuthModePublic
+	}
+	var on []string
+	for _, m := range []struct {
+		name string
+		on   bool
+	}{{"mtls", in.MTLSEnabled}, {"sso", in.SSOEnabled}, {"token", in.TokenEnabled}} {
+		if m.on {
+			on = append(on, m.name)
+		}
+	}
+	return strings.Join(on, ",")
+}
+
+func findProject(ctx context.Context, t *store.Store, key string) (*store.Project, error) {
+	p, err := t.GetProjectByNameOrDomain(ctx, key)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, &apiError{status: http.StatusNotFound, detail: fmt.Sprintf("Project %s not found.", key)}
+	}
+	return p, err
+}
+
+// saveProject creates the project (id 0) or updates it.
+func saveProject(ctx context.Context, t *store.Store, id int64, oldName string, in store.ProjectInput) (*store.Project, error) {
+	if id == 0 || !strings.EqualFold(in.Name, oldName) {
+		taken, err := t.ProjectNameTaken(ctx, in.Name, id)
+		if err != nil {
+			return nil, err
+		}
+		if taken {
+			return nil, &apiError{status: http.StatusConflict, detail: fmt.Sprintf("another project is already called %q; choose another name", in.Name)}
+		}
+	}
+	var p *store.Project
+	var err error
+	if id == 0 {
+		p, err = t.CreateProject(ctx, in)
+	} else {
+		p, err = t.UpdateProject(ctx, id, in)
+	}
+	if errors.Is(err, store.ErrConflict) {
+		return nil, &apiError{status: http.StatusConflict, detail: fmt.Sprintf("domain %q is already registered", in.Domain)}
+	}
+	return p, err
 }
 
 func (s *Server) handleProjectsList(w http.ResponseWriter, r *http.Request) {
@@ -147,7 +259,7 @@ func (s *Server) handleProjectsList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	params, err := s.renderParams(ctx)
+	params, err := s.renderParams(ctx, s.store)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -167,7 +279,7 @@ func (s *Server) handleProjectsList(w http.ResponseWriter, r *http.Request) {
 				if _, ok := managedSet[d.Domain]; ok {
 					continue
 				}
-				if params.SSO.Enabled && d.Domain == params.SSO.Host {
+				if params.SSO.State != store.SSOOff && d.Domain == params.SSO.Host {
 					continue
 				}
 				external = append(external, d)
@@ -183,16 +295,12 @@ func (s *Server) handleProjectsList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleProjectGet(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	p, err := s.store.GetProjectByNameOrDomain(ctx, r.PathValue("id"))
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, fmt.Sprintf("Project %s not found.", r.PathValue("id")))
-		return
-	}
+	p, err := findProject(ctx, s.store, r.PathValue("id"))
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		s.writeFailure(w, err)
 		return
 	}
-	params, err := s.renderParams(ctx)
+	params, err := s.renderParams(ctx, s.store)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -210,12 +318,12 @@ func (s *Server) handleProjectPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	in, err := s.validateProjectPayload(ctx, body, "<project-proxy-secret>")
+	in, _, err := s.mergeProject(ctx, s.store, store.ProjectInput{ProxySecret: "<project-proxy-secret>"}, body)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		s.writeFailure(w, err)
 		return
 	}
-	params, err := s.renderParams(ctx)
+	params, err := s.renderParams(ctx, s.store)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -248,37 +356,32 @@ func (s *Server) handleProjectCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	s.syncMu.Lock()
-	defer s.syncMu.Unlock()
-
-	in, err := s.validateProjectPayload(ctx, body, "")
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	p, err := s.store.CreateProject(ctx, in)
-	if errors.Is(err, store.ErrConflict) {
-		writeErr(w, http.StatusConflict, fmt.Sprintf("domain %q is already registered", in.Domain))
-		return
-	}
-	if errors.Is(err, store.ErrGroupNotFound) {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
+	secret, err := store.NewProxySecret()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if err := s.syncCaddy(ctx); err != nil {
-		_ = s.store.DeleteProject(ctx, p.ID)
-		writeErr(w, http.StatusBadGateway, err.Error())
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+
+	var p *store.Project
+	ok := s.change(w, r, func(t *store.Store) error {
+		in, _, err := s.mergeProject(ctx, t, store.ProjectInput{ProxySecret: secret}, body)
+		if err != nil {
+			return err
+		}
+		if p, err = saveProject(ctx, t, 0, "", in); err != nil {
+			return err
+		}
+		return t.RecordAudit(ctx, actorFrom(r), "project.create", "project", p.Domain, map[string]any{
+			"name": p.Name, "upstream": p.Upstream, "enabled": p.Enabled, "auth": authWords(in),
+			"groups": p.Groups, "public_paths": p.PublicPaths,
+		})
+	})
+	if !ok {
 		return
 	}
-	_ = s.store.RecordAudit(ctx, actorFrom(r), "project.create", "project", p.Domain, map[string]any{
-		"name": p.Name, "auth_mode": p.AuthMode, "groups": p.Groups,
-	})
-	params, _ := s.renderParams(ctx)
+	params, _ := s.renderParams(ctx, s.store)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"project": s.decorateProject(*p, params, true),
 	})
@@ -295,56 +398,56 @@ func (s *Server) handleProjectUpdate(w http.ResponseWriter, r *http.Request) {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
 
-	existing, err := s.store.GetProjectByNameOrDomain(ctx, r.PathValue("id"))
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, fmt.Sprintf("Project %s not found.", r.PathValue("id")))
-		return
-	}
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	in, err := s.validateProjectPayload(ctx, body, existing.ProxySecret)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	updated, err := s.store.UpdateProject(ctx, existing.ID, in)
-	if errors.Is(err, store.ErrConflict) {
-		writeErr(w, http.StatusConflict, fmt.Sprintf("domain %q is already registered", in.Domain))
-		return
-	}
-	if errors.Is(err, store.ErrGroupNotFound) {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if err := s.syncCaddy(ctx); err != nil {
-		// Roll back DB to previous project state.
-		_, _ = s.store.UpdateProject(ctx, existing.ID, store.ProjectInput{
-			Name: existing.Name, Domain: existing.Domain, Upstream: existing.Upstream,
-			Enabled:  existing.Enabled,
-			AuthMode: existing.AuthMode, MTLSEnabled: existing.MTLSEnabled,
-			SSOEnabled: existing.SSOEnabled, TokenEnabled: existing.TokenEnabled,
-			Groups: existing.Groups, GroupsMatch: existing.GroupsMatch,
-			ProxySecret: existing.ProxySecret,
-			PublicPaths: existing.PublicPaths, Note: existing.Note,
-		})
-		writeErr(w, http.StatusBadGateway, err.Error())
-		return
-	}
-	_ = s.store.RecordAudit(ctx, actorFrom(r), "project.update", "project", updated.Domain, map[string]any{
-		"enabled": updated.Enabled, "auth_mode": updated.AuthMode, "groups": updated.Groups,
+	var before, after *store.Project
+	var notice string
+	ok := s.change(w, r, func(t *store.Store) error {
+		var err error
+		if before, err = findProject(ctx, t, r.PathValue("id")); err != nil {
+			return err
+		}
+		if body.Version != nil && *body.Version != before.Version {
+			params, err := s.renderParams(ctx, t)
+			if err != nil {
+				return err
+			}
+			return changedMeanwhile("project", s.decorateProject(*before, params, false))
+		}
+		var in store.ProjectInput
+		if in, notice, err = s.mergeProject(ctx, t, inputOf(*before), body); err != nil {
+			return err
+		}
+		changes := projectDiff(inputOf(*before), in)
+		if len(changes) == 0 {
+			after = before
+			return nil
+		}
+		if after, err = saveProject(ctx, t, before.ID, before.Name, in); err != nil {
+			return err
+		}
+		return t.RecordAudit(ctx, actorFrom(r), "project.update", "project", after.Domain, changes)
 	})
-	params, _ := s.renderParams(ctx)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"project": s.decorateProject(*updated, params, false),
-	})
+	if !ok {
+		return
+	}
+	if lost(before.Groups, after.Groups) {
+		s.syncSoon()
+	}
+	params, _ := s.renderParams(ctx, s.store)
+	resp := map[string]any{"project": s.decorateProject(*after, params, false)}
+	if notice != "" {
+		resp["notice"] = notice
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// changedMeanwhile answers an edit of a state that is no longer the present
+// one, which it sends along.
+func changedMeanwhile(what string, now any) error {
+	return &apiError{
+		status: http.StatusConflict,
+		detail: "Somebody else changed this " + what + " meanwhile. Nothing was saved. Look at it as it is now, then try again.",
+		extra:  map[string]any{"code": "changed", what: now},
+	}
 }
 
 func (s *Server) handleProjectDelete(w http.ResponseWriter, r *http.Request) {
@@ -352,41 +455,18 @@ func (s *Server) handleProjectDelete(w http.ResponseWriter, r *http.Request) {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
 
-	existing, err := s.store.GetProjectByNameOrDomain(ctx, r.PathValue("id"))
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, fmt.Sprintf("Project %s not found.", r.PathValue("id")))
-		return
-	}
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	panelProj, _ := s.store.GetPanelProject(ctx)
-	wasPanel := panelProj != nil && panelProj.ID == existing.ID
-
-	if err := s.store.DeleteProject(ctx, existing.ID); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if err := s.syncCaddy(ctx); err != nil {
-		// Restore deleted project on reload failure.
-		restored, rErr := s.store.CreateProject(ctx, store.ProjectInput{
-			Name: existing.Name, Domain: existing.Domain, Upstream: existing.Upstream,
-			Enabled: existing.Enabled, AuthMode: existing.AuthMode,
-			MTLSEnabled: existing.MTLSEnabled, SSOEnabled: existing.SSOEnabled,
-			TokenEnabled: existing.TokenEnabled, Groups: existing.Groups,
-			GroupsMatch: existing.GroupsMatch, ProxySecret: existing.ProxySecret,
-			PublicPaths: existing.PublicPaths,
-			Note:        existing.Note,
-		})
-		if rErr == nil && restored != nil && wasPanel {
-			_ = s.store.SetPanelProjectID(ctx, restored.ID)
+	if s.change(w, r, func(t *store.Store) error {
+		p, err := findProject(ctx, t, r.PathValue("id"))
+		if err != nil {
+			return err
 		}
-		writeErr(w, http.StatusBadGateway, err.Error())
-		return
+		if err := t.DeleteProject(ctx, p.ID); err != nil {
+			return err
+		}
+		return t.RecordAudit(ctx, actorFrom(r), "project.delete", "project", p.Domain, nil)
+	}) {
+		w.WriteHeader(http.StatusNoContent)
 	}
-	_ = s.store.RecordAudit(ctx, actorFrom(r), "project.delete", "project", existing.Domain, nil)
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // ---------- Optional Web Panel Bootstrap (`aegis frontend add / remove`) ----------
@@ -426,109 +506,80 @@ func (s *Server) handleFrontendAdd(w http.ResponseWriter, r *http.Request) {
 	upstream := "127.0.0.1:" + strconv.Itoa(port)
 
 	ctx := r.Context()
+	freshSecret, err := store.NewProxySecret()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
 
-	ssoCfg, _ := s.store.GetSSOConfig(ctx)
-	if ssoCfg.Enabled && host == ssoCfg.Host {
-		writeErr(w, http.StatusConflict, "frontend host cannot match SSO portal host")
-		return
-	}
-
-	// Ensure the panel access group (default "sudo", or user's override) exists
-	// as a first-class group before registering the project.
-	if _, err := s.store.EnsureGroup(ctx, group, "Web panel access"); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	existing, err := s.store.GetPanelProject(ctx)
-	if err != nil {
-		existing = nil
-	}
-	// Re-running setup keeps the panel's secret, so a running panel keeps working.
-	proxySecret := ""
-	if existing != nil {
-		proxySecret = existing.ProxySecret
-	}
-	if proxySecret == "" {
-		if proxySecret, err = store.NewProxySecret(); err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-	}
-
-	in := store.ProjectInput{
-		Name:         "Aegis Panel",
-		Domain:       host,
-		Upstream:     upstream,
-		Enabled:      true,
-		AuthMode:     store.AuthModeProtected,
-		MTLSEnabled:  true,
-		SSOEnabled:   false,
-		TokenEnabled: false,
-		Groups:       []string{group},
-		GroupsMatch:  store.MatchAny,
-		ProxySecret:  proxySecret,
-		Note:         "Aegis web panel",
-	}
-	// It also keeps what was edited on the project since: setup only decides
-	// the address and the group.
-	if existing != nil {
-		in.Name, in.Note, in.PublicPaths = existing.Name, existing.Note, existing.PublicPaths
-		in.AuthMode, in.MTLSEnabled = existing.AuthMode, existing.MTLSEnabled
-		in.SSOEnabled, in.TokenEnabled = existing.SSOEnabled, existing.TokenEnabled
-	}
-
-	prevGroup, _ := s.store.GetPanelGroup(ctx)
-	if err := s.store.SetSetting(ctx, store.SettingPanelGroup, group); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
 	var saved *store.Project
-	if existing != nil {
-		saved, err = s.store.UpdateProject(ctx, existing.ID, in)
-	} else {
-		saved, err = s.store.CreateProject(ctx, in)
-	}
-	if errors.Is(err, store.ErrConflict) {
-		_ = s.store.SetSetting(ctx, store.SettingPanelGroup, prevGroup)
-		writeErr(w, http.StatusConflict, fmt.Sprintf("domain %q is already registered by another project", host))
-		return
-	}
-	if err != nil {
-		_ = s.store.SetSetting(ctx, store.SettingPanelGroup, prevGroup)
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	_ = s.store.SetPanelProjectID(ctx, saved.ID)
-	if err := s.syncCaddy(ctx); err != nil {
-		if existing == nil {
-			_ = s.store.DeleteProject(ctx, saved.ID)
-			_ = s.store.SetSetting(ctx, store.SettingPanelProjectID, "")
-		} else {
-			_, _ = s.store.UpdateProject(ctx, existing.ID, store.ProjectInput{
-				Name: existing.Name, Domain: existing.Domain, Upstream: existing.Upstream,
-				Enabled: existing.Enabled, AuthMode: existing.AuthMode,
-				MTLSEnabled: existing.MTLSEnabled, SSOEnabled: existing.SSOEnabled,
-				TokenEnabled: existing.TokenEnabled, Groups: existing.Groups,
-				GroupsMatch: existing.GroupsMatch, ProxySecret: existing.ProxySecret,
-				PublicPaths: existing.PublicPaths, Note: existing.Note,
-			})
-			_ = s.store.SetPanelProjectID(ctx, existing.ID)
+	ok := s.change(w, r, func(t *store.Store) error {
+		ssoCfg, err := t.GetSSOConfig(ctx)
+		if err != nil {
+			return err
 		}
-		_ = s.store.SetSetting(ctx, store.SettingPanelGroup, prevGroup)
-		writeErr(w, http.StatusBadGateway, err.Error())
+		if ssoCfg.State != store.SSOOff && host == ssoCfg.Host {
+			return &apiError{status: http.StatusConflict, detail: "frontend host cannot match SSO portal host"}
+		}
+
+		// Ensure the panel access group (default "sudo", or user's override) exists
+		// as a first-class group before registering the project.
+		if _, err := t.EnsureGroup(ctx, group, "Web panel access"); err != nil {
+			return err
+		}
+
+		// Re-running setup keeps the panel's secret, so a running panel keeps
+		// working, and what was edited on the project since: setup only decides
+		// the address and the group.
+		before := store.ProjectInput{}
+		in := store.ProjectInput{
+			Name:        "Aegis Panel",
+			AuthMode:    store.AuthModeProtected,
+			MTLSEnabled: true,
+			ProxySecret: freshSecret,
+			Note:        "Aegis web panel",
+		}
+		var id int64
+		existing, err := t.GetPanelProject(ctx)
+		if err == nil {
+			id, before = existing.ID, inputOf(*existing)
+			in = before
+			if in.ProxySecret == "" {
+				in.ProxySecret = freshSecret
+			}
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		in.Domain, in.Upstream, in.Enabled = host, upstream, true
+		in.Groups, in.GroupsMatch = []string{group}, store.MatchAny
+
+		if err := t.SetSetting(ctx, store.SettingPanelGroup, group); err != nil {
+			return err
+		}
+		if saved, err = saveProject(ctx, t, id, before.Name, in); err != nil {
+			return err
+		}
+		if err := t.SetPanelProjectID(ctx, saved.ID); err != nil {
+			return err
+		}
+		details := map[string]any{"port": port, "group": group}
+		if id != 0 {
+			details = projectDiff(before, in)
+		}
+		return t.RecordAudit(ctx, actorFrom(r), "frontend.add", "project", saved.Domain, details)
+	})
+	if !ok {
 		return
 	}
-	_ = s.store.RecordAudit(ctx, actorFrom(r), "frontend.add", "project", saved.Domain, map[string]any{"port": port, "group": group})
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"project":       saved,
 		"host":          saved.Domain,
 		"port":          port,
 		"backend_url":   "http://" + s.cfg.ListenAddr + "/api/v1",
 		"backend_token": s.cfg.BackendToken,
-		"proxy_secret":  proxySecret,
+		"proxy_secret":  saved.ProxySecret,
 		"auth_mode":     "headers",
 		"group":         group,
 	})
@@ -539,34 +590,19 @@ func (s *Server) handleFrontendRemove(w http.ResponseWriter, r *http.Request) {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
 
-	existing, err := s.store.GetPanelProject(ctx)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, "No web panel frontend is registered.")
-		return
-	}
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if err := s.store.DeleteProject(ctx, existing.ID); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if err := s.syncCaddy(ctx); err != nil {
-		restored, rErr := s.store.CreateProject(ctx, store.ProjectInput{
-			Name: existing.Name, Domain: existing.Domain, Upstream: existing.Upstream,
-			Enabled: existing.Enabled, AuthMode: existing.AuthMode,
-			MTLSEnabled: existing.MTLSEnabled, SSOEnabled: existing.SSOEnabled,
-			TokenEnabled: existing.TokenEnabled, Groups: existing.Groups,
-			GroupsMatch: existing.GroupsMatch, ProxySecret: existing.ProxySecret,
-			PublicPaths: existing.PublicPaths, Note: existing.Note,
-		})
-		if rErr == nil && restored != nil {
-			_ = s.store.SetPanelProjectID(ctx, restored.ID)
+	if s.change(w, r, func(t *store.Store) error {
+		panel, err := t.GetPanelProject(ctx)
+		if errors.Is(err, store.ErrNotFound) {
+			return &apiError{status: http.StatusNotFound, detail: "No web panel frontend is registered."}
 		}
-		writeErr(w, http.StatusBadGateway, err.Error())
-		return
+		if err != nil {
+			return err
+		}
+		if err := t.DeleteProject(ctx, panel.ID); err != nil {
+			return err
+		}
+		return t.RecordAudit(ctx, actorFrom(r), "frontend.remove", "project", panel.Domain, nil)
+	}) {
+		w.WriteHeader(http.StatusNoContent)
 	}
-	_ = s.store.RecordAudit(ctx, actorFrom(r), "frontend.remove", "project", existing.Domain, nil)
-	w.WriteHeader(http.StatusNoContent)
 }

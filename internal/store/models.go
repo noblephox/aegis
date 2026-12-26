@@ -12,6 +12,10 @@ const (
 	AuthModePublic    = "public"
 	AuthModeProtected = "protected"
 
+	SSOOff     = "off"
+	SSOWaiting = "waiting"
+	SSOActive  = "active"
+
 	MatchAny = "any"
 	MatchAll = "all"
 )
@@ -83,6 +87,7 @@ type User struct {
 	Token     *UserToken `json:"token,omitempty"`
 	SSO       *UserSSO   `json:"sso,omitempty"`
 	Sessions  int        `json:"active_sessions"`
+	Version   int64      `json:"version"` // goes up with every edit
 	CreatedAt time.Time  `json:"created_at"`
 	UpdatedAt time.Time  `json:"updated_at"`
 }
@@ -152,6 +157,7 @@ type Project struct {
 	ProxySecret  string    `json:"-"`            // sent to the upstream as X-Proxy-Secret
 	PublicPaths  []string  `json:"public_paths"`
 	Note         string    `json:"note"`
+	Version      int64     `json:"version"` // goes up with every edit
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }
@@ -159,8 +165,13 @@ type Project struct {
 // SSOConfig represents the SSO portal configuration stored in settings. The
 // login page itself is a separate service (the aegis-sso app on
 // 127.0.0.1:PortalPort); the daemon serves /_auth/login and /_auth/logout.
+//
+// A portal that was just set up is "waiting": everything goes on as without
+// one until it answers for the first time, then it is active for good.
 type SSOConfig struct {
-	Enabled       bool   `json:"enabled"`
+	Enabled       bool   `json:"enabled"`          // State is active
+	State         string `json:"state"`            // "off" | "waiting" | "active"
+	Reason        string `json:"reason,omitempty"` // why it still waits; not stored
 	Host          string `json:"host"`
 	CookieDomain  string `json:"cookie_domain"`
 	SessionTTLSec int    `json:"session_ttl_sec"`

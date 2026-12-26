@@ -172,13 +172,13 @@ func TestVerifyAllModesGroupsSudoAndInstantRevocation(t *testing.T) {
 		t.Fatalf("expected 200 via SSO cookie, got %d %+v", rec.Code, rec.Header())
 	}
 
-	// 8. Live group change: drop alice from ops -> 403 immediately
+	// 8. Live group change: drop alice from ops -> refused immediately
 	_, _ = st.UpdateUser(ctx, "alice", []string{"dev"}, true, "")
 	rec = doVerify("grafana.example.com", "/", "text/html", func(r *http.Request) {
 		r.AddCookie(&http.Cookie{Name: SessionCookieName, Value: rawSess})
 	})
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 after removing ops group, got %d", rec.Code)
+	if rec.Code != http.StatusFound || !strings.HasPrefix(rec.Header().Get("Location"), "https://auth.example.com/denied?next=") {
+		t.Fatalf("expected 302 to /denied after removing ops group, got %d", rec.Code)
 	}
 
 	// 9. Token via Bearer, Aegis-Token, and Basic Auth carrying token -> 200

@@ -1,16 +1,16 @@
 # aegis
 
-Single-server zero-trust reverse-proxy CA and Caddy access control (`aegis` Go daemon + root-only CLI) paired with stock Caddy v2, plus two optional, independent Ashy-based services: a web panel (`frontend/`) and an SSO login portal (`portal/`).
+Single-server zero-trust reverse-proxy CA and Caddy access control (`aegis` Go daemon + root-only CLI) paired with stock Caddy v2, plus two optional, independent Ashy-based services: a web panel (`frontend/`) and an SSO portal (`portal/`).
 
 ## Repository Layout
 
 - `docs/V2_SPEC.md` — Complete v2 architecture, threat model, SQLite schema, stock Caddy integration, built-in SSO contract, and 100% CLI ↔ Panel parity matrix.
-- `docs/SSO_PORTAL_CONTRACT.md` — Backend contract for optional SSO login portals (and management panel / enrolled apps) plus HTTP Basic Auth fallback behavior when no SSO portal is configured.
+- `docs/SSO_PORTAL_CONTRACT.md` — Backend contract for optional SSO portals (and management panel / enrolled apps) plus HTTP Basic Auth fallback behavior when no SSO portal is configured.
 - `cmd/aegis/` — Single Go binary entrypoint (`aegis serve` daemon + `aegis <cmd>` root-only CLI).
 - `internal/ca/` — ECDSA P-256 Root CA, client cert issuance (no groups in X.509), PKCS#12, atomic file writes.
 - `internal/store/` — Pure-Go SQLite (`modernc.org/sqlite`) store with first-class `groups`, unified `User` + `groups[]` + `0..1` (`user_mtls`, `user_tokens`, `user_sso`), `sso_sessions`, `projects`, `ca_keys`, `audit_log` (with TTL + max-size pruning), and `LogPolicy` settings.
 - `internal/logging/` — Rotating JSONL event logger (`/var/log/aegis/aegis.log`) for daemon lifecycle and auth/SSO events with per-file max size, total size cap, TTL pruning, stats, and tailing.
-- `internal/auth/` — `/internal/verify` (project access) and `/internal/session` (never-blocking identity for the SSO portal) handlers for stock Caddy `forward_auth` (in-memory cache flushed immediately on mutations, mTLS fingerprint lookup, SSO cookie sessions with HTTP Basic Auth fallback when no SSO portal is configured, Bearer/`Aegis-Token`/Basic-token auth, strict groups-only authorization — zero-group users and zero-group protected projects fail closed).
+- `internal/auth/` — `/internal/verify` (project access) and `/internal/session` (never-blocking identity for the SSO portal) handlers for stock Caddy `forward_auth` (in-memory cache flushed immediately on mutations, one password checker with limits for the password prompt and the SSO portal, HTML refusals for page loads, mTLS fingerprint lookup, SSO cookie sessions with HTTP Basic Auth fallback when no SSO portal is configured, Bearer/`Aegis-Token`/Basic-token auth, strict groups-only authorization — zero-group users and zero-group protected projects fail closed).
 - `internal/sso/` — SSO login API (`/_auth/login`, `/_auth/logout`: Argon2id, sessions, CSRF, rate limiting, `SafeReturnURL`); the login page is the `portal/` app.
 - `internal/caddy/` — Strict validators, stock Caddy v2 snippet renderer (`00-sso.caddy`, `10-projects.caddy` including rolling JSON access logs in `/var/log/aegis/caddy/access.log`; one header contract for every app: `X-Proxy-Secret`, `X-Forwarded-User`, `X-Forwarded-Groups`, `X-Auth-Method`, same-origin `/_auth/logout`), app env generator, and atomic Admin API Unix-socket sync/rollback.
 - `internal/api/` — Unified `/api/v1/*` management API served over `/run/aegis/aegis.sock` (`SO_PEERCRED uid == 0`, actor `root`) and loopback HTTP (`BACKEND_TOKEN` + panel project's live access policy, including public mode when configured).
@@ -18,7 +18,7 @@ Single-server zero-trust reverse-proxy CA and Caddy access control (`aegis` Go d
 - `internal/daemon/` — Idempotent bootstrap (used by `aegis init`) and systemd daemon runner (`aegis serve`, with periodic session/audit/log pruning).
 - `internal/cli/` — Thin Cobra CLI over `/run/aegis/aegis.sock` (`--json` everywhere): setup is `aegis init`, `aegis init webpanel` (creates `sudo` or `--group` override and registers the panel as a normal editable project), `aegis init sso`; management via `aegis groups`, `aegis users`, `aegis projects`, `aegis audit`, `aegis logs`.
 - `frontend/` — Optional Ashy Next.js 16 web panel + `frontend/deploy/docker-compose.yml` (`/opt/aegis-frontend`, `network_mode: host`).
-- `portal/` — Optional SSO login portal: a slim Ashy Next.js 16 app (login screen, signed-in card, theme) + `portal/deploy/docker-compose.yml` (`/opt/aegis-sso`). Served on `auth.<domain>` behind `/internal/session`; it never calls the daemon (the browser posts to `/_auth/*`).
+- `portal/` — Optional SSO portal: a slim Ashy Next.js 16 app (login screen, signed-in card, theme) + `portal/deploy/docker-compose.yml` (`/opt/aegis-sso`). Served on `auth.<domain>` behind `/internal/session`; it never calls the daemon (the browser posts to `/_auth/*`).
 - `scripts/install.sh` — One-line SHA-256-verified installer for `aegis` + stock Caddy + systemd units (`--domain` optional; otherwise `sudo aegis init` asks).
 - `.github/workflows/` — CI (`ci.yml`) and Release (`release.yml`: Linux `aegis` tarballs, `install.sh`, `SHA256SUMS`, and GHCR `aegis-frontend` + `aegis-sso` images).
 
