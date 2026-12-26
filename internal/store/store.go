@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,11 +26,14 @@ var (
 	ErrConflict      = errors.New("already exists")
 	ErrGroupNotFound = errors.New("group not found")
 	ErrGroupInUse    = errors.New("group is in use")
+	ErrChanged       = errors.New("changed meanwhile")
+	ErrAmbiguous     = errors.New("name is not unique")
 )
 
 const (
 	SettingDomain          = "domain"
 	SettingSSOEnabled      = "sso_enabled"
+	SettingSSOWaiting      = "sso_portal_waiting" // set up, but the portal has not answered yet
 	SettingSSOHost         = "sso_host"
 	SettingSSOSessionTTL   = "sso_session_ttl_sec"
 	SettingSSOPortalPort   = "sso_portal_port"
@@ -54,7 +59,8 @@ const (
 
 // Store manages Aegis v2 persistent SQLite state.
 type Store struct {
-	db       *sql.DB
+	pool     *sql.DB
+	db       execer // the pool, or the open transaction inside InTx
 	dbPath   string
 	mu       sync.Mutex
 	onMutate func()
@@ -67,6 +73,57 @@ const auditTimestampFormat = "2006-01-02T15:04:05.000000000Z"
 type querier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+type execer interface {
+	querier
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+type txn interface {
+	execer
+	Commit() error
+	Rollback() error
+}
+
+// innerTx is a method's own transaction inside InTx: only InTx ends it.
+type innerTx struct{ *sql.Tx }
+
+func (innerTx) Commit() error   { return nil }
+func (innerTx) Rollback() error { return nil }
+
+func (s *Store) begin(ctx context.Context, opts *sql.TxOptions) (txn, error) {
+	if tx, ok := s.db.(*sql.Tx); ok {
+		return innerTx{tx}, nil
+	}
+	return s.pool.BeginTx(ctx, opts)
+}
+
+// InTx runs fn with a store on which every read and write is part of one
+// transaction, and commits it if fn succeeds. With commit false it is undone
+// again: that shows what a change would lead to. There is one connection, so
+// fn must use t and never s.
+func (s *Store) InTx(ctx context.Context, commit bool, fn func(t *Store) error) error {
+	if _, ok := s.db.(*sql.Tx); ok {
+		return fn(s)
+	}
+	tx, err := s.pool.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	mutated := false
+	t := &Store{pool: s.pool, db: tx, dbPath: s.dbPath, onMutate: func() { mutated = true }}
+	if err := fn(t); err != nil || !commit {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if mutated {
+		s.notifyMutate()
+	}
+	return nil
 }
 
 // Open opens (or creates) the SQLite database at path with WAL mode and foreign keys enforced.
@@ -98,7 +155,7 @@ func Open(path string) (*Store, error) {
 		_ = os.Chmod(p, 0o600)
 	}
 
-	s := &Store{db: db, dbPath: path}
+	s := &Store{pool: db, db: db, dbPath: path}
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -126,7 +183,7 @@ func (s *Store) notifyMutate() {
 }
 
 func (s *Store) Close() error {
-	return s.db.Close()
+	return s.pool.Close()
 }
 
 func (s *Store) DBPath() string {
@@ -138,6 +195,31 @@ func (s *Store) VacuumInto(ctx context.Context, dstPath string) error {
 	escaped := strings.ReplaceAll(dstPath, "'", "''")
 	_, err := s.db.ExecContext(ctx, fmt.Sprintf("VACUUM INTO '%s'", escaped))
 	return err
+}
+
+// Check reads the whole database and reports damage.
+func (s *Store) Check(ctx context.Context) error {
+	var result string
+	if err := s.db.QueryRowContext(ctx, `PRAGMA integrity_check(1)`).Scan(&result); err != nil {
+		return err
+	}
+	if result != "ok" {
+		return fmt.Errorf("damaged: %s", result)
+	}
+	return nil
+}
+
+// SingleFile moves everything into the main file, so that it can be moved
+// around without its -wal.
+func (s *Store) SingleFile(ctx context.Context) error {
+	var mode string
+	if err := s.db.QueryRowContext(ctx, `PRAGMA journal_mode = DELETE`).Scan(&mode); err != nil {
+		return err
+	}
+	if mode != "delete" {
+		return fmt.Errorf("journal mode is still %s", mode)
+	}
+	return nil
 }
 
 func (s *Store) migrate() error {
@@ -262,7 +344,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 CREATE INDEX IF NOT EXISTS idx_audit_log_ts ON audit_log(timestamp DESC);
 `
-	if _, err := s.db.Exec(schema); err != nil {
+	if _, err := s.pool.Exec(schema); err != nil {
 		return fmt.Errorf("migrate sqlite schema: %w", err)
 	}
 	if err := s.migrateProxySecrets(); err != nil {
@@ -270,6 +352,24 @@ CREATE INDEX IF NOT EXISTS idx_audit_log_ts ON audit_log(timestamp DESC);
 	}
 	if err := s.migrateGroupsAndPanel(); err != nil {
 		return err
+	}
+	return s.migrateVersions()
+}
+
+// migrateVersions adds the counter that tells two edits of one user or
+// project apart.
+func (s *Store) migrateVersions() error {
+	for _, table := range []string{"users", "projects"} {
+		var n int
+		if err := s.pool.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = 'version'`, table).Scan(&n); err != nil {
+			return fmt.Errorf("inspect %s table: %w", table, err)
+		}
+		if n > 0 {
+			continue
+		}
+		if _, err := s.pool.Exec(`ALTER TABLE ` + table + ` ADD COLUMN version INTEGER NOT NULL DEFAULT 1`); err != nil {
+			return fmt.Errorf("add version to %s: %w", table, err)
+		}
 	}
 	return nil
 }
@@ -279,7 +379,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_log_ts ON audit_log(timestamp DESC);
 // and moves legacy is_system_panel references into settings(panel_project_id).
 func (s *Store) migrateGroupsAndPanel() error {
 	now := time.Now().UTC().Format(time.RFC3339)
-	if _, err := s.db.Exec(`
+	if _, err := s.pool.Exec(`
 		INSERT OR IGNORE INTO groups(name, description, created_at)
 		SELECT DISTINCT group_name, '', ? FROM user_groups
 		UNION
@@ -287,11 +387,11 @@ func (s *Store) migrateGroupsAndPanel() error {
 		return fmt.Errorf("backfill groups table: %w", err)
 	}
 	var existingPanelSetting string
-	err := s.db.QueryRow(`SELECT value FROM settings WHERE key = ?`, SettingPanelProjectID).Scan(&existingPanelSetting)
+	err := s.pool.QueryRow(`SELECT value FROM settings WHERE key = ?`, SettingPanelProjectID).Scan(&existingPanelSetting)
 	if errors.Is(err, sql.ErrNoRows) {
 		var panelID int64
-		if qErr := s.db.QueryRow(`SELECT id FROM projects WHERE is_system_panel = 1 LIMIT 1`).Scan(&panelID); qErr == nil && panelID > 0 {
-			_, _ = s.db.Exec(`INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)`, SettingPanelProjectID, strconv.FormatInt(panelID, 10))
+		if qErr := s.pool.QueryRow(`SELECT id FROM projects WHERE is_system_panel = 1 LIMIT 1`).Scan(&panelID); qErr == nil && panelID > 0 {
+			_, _ = s.pool.Exec(`INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)`, SettingPanelProjectID, strconv.FormatInt(panelID, 10))
 		}
 	}
 	return nil
@@ -302,7 +402,7 @@ func (s *Store) migrateGroupsAndPanel() error {
 // renamed, the Ashy flag dropped, and projects without a secret get one.
 func (s *Store) migrateProxySecrets() error {
 	cols := map[string]bool{}
-	rows, err := s.db.Query(`PRAGMA table_info(projects)`)
+	rows, err := s.pool.Query(`PRAGMA table_info(projects)`)
 	if err != nil {
 		return fmt.Errorf("inspect projects table: %w", err)
 	}
@@ -320,16 +420,16 @@ func (s *Store) migrateProxySecrets() error {
 	}
 	_ = rows.Close()
 	if cols["ashy_proxy_secret"] && !cols["proxy_secret"] {
-		if _, err := s.db.Exec(`ALTER TABLE projects RENAME COLUMN ashy_proxy_secret TO proxy_secret`); err != nil {
+		if _, err := s.pool.Exec(`ALTER TABLE projects RENAME COLUMN ashy_proxy_secret TO proxy_secret`); err != nil {
 			return fmt.Errorf("rename proxy secret column: %w", err)
 		}
 	}
 	if cols["ashy_enabled"] {
-		if _, err := s.db.Exec(`ALTER TABLE projects DROP COLUMN ashy_enabled`); err != nil {
+		if _, err := s.pool.Exec(`ALTER TABLE projects DROP COLUMN ashy_enabled`); err != nil {
 			return fmt.Errorf("drop ashy_enabled column: %w", err)
 		}
 	}
-	missing, err := s.db.Query(`SELECT id FROM projects WHERE proxy_secret = ''`)
+	missing, err := s.pool.Query(`SELECT id FROM projects WHERE proxy_secret = ''`)
 	if err != nil {
 		return err
 	}
@@ -348,7 +448,7 @@ func (s *Store) migrateProxySecrets() error {
 		if err != nil {
 			return err
 		}
-		if _, err := s.db.Exec(`UPDATE projects SET proxy_secret = ? WHERE id = ?`, secret, id); err != nil {
+		if _, err := s.pool.Exec(`UPDATE projects SET proxy_secret = ? WHERE id = ?`, secret, id); err != nil {
 			return err
 		}
 	}
@@ -403,6 +503,10 @@ func (s *Store) GetSSOConfig(ctx context.Context) (SSOConfig, error) {
 	if err != nil {
 		return SSOConfig{}, err
 	}
+	waiting, _, err := s.GetSetting(ctx, SettingSSOWaiting)
+	if err != nil {
+		return SSOConfig{}, err
+	}
 	host, _, err := s.GetSetting(ctx, SettingSSOHost)
 	if err != nil {
 		return SSOConfig{}, err
@@ -433,8 +537,16 @@ func (s *Store) GetSSOConfig(ctx context.Context) (SSOConfig, error) {
 	if domain != "" {
 		cookieDomain = "." + domain
 	}
+	state := SSOOff
+	switch {
+	case enStr == "1" || enStr == "true":
+		state = SSOActive
+	case waiting == "1":
+		state = SSOWaiting
+	}
 	return SSOConfig{
-		Enabled:       enStr == "1" || enStr == "true",
+		Enabled:       state == SSOActive,
+		State:         state,
 		Host:          host,
 		CookieDomain:  cookieDomain,
 		SessionTTLSec: ttl,
@@ -446,15 +558,17 @@ func (s *Store) GetSSOConfig(ctx context.Context) (SSOConfig, error) {
 // SetSSOConfig stores the SSO portal settings (CookieDomain is derived from
 // the server domain and ignored here).
 func (s *Store) SetSSOConfig(ctx context.Context, cfg SSOConfig) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.begin(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	enVal := "0"
+	enVal, waitVal := "0", "0"
 	if cfg.Enabled {
 		enVal = "1"
+	} else if cfg.State == SSOWaiting {
+		waitVal = "1"
 	}
 	ttlSec := cfg.SessionTTLSec
 	if ttlSec <= 0 {
@@ -467,6 +581,7 @@ func (s *Store) SetSSOConfig(ctx context.Context, cfg SSOConfig) error {
 	host := cfg.Host
 	pairs := [][2]string{
 		{SettingSSOEnabled, enVal},
+		{SettingSSOWaiting, waitVal},
 		{SettingSSOHost, host},
 		{SettingSSOSessionTTL, strconv.Itoa(ttlSec)},
 		{SettingSSOPortalPort, strconv.Itoa(port)},
@@ -516,6 +631,11 @@ func (s *Store) InsertCAKey(ctx context.Context, role, certPEM, keyPath, fingerp
 	}, nil
 }
 
+func (s *Store) SetCAKeyPath(ctx context.Context, id int64, path string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE ca_keys SET key_path = ? WHERE id = ?`, path, id)
+	return err
+}
+
 func (s *Store) ListCAKeys(ctx context.Context) ([]CAKey, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, role, cert_pem, key_path, fingerprint, serial, not_before, not_after, created_at
@@ -539,6 +659,15 @@ func (s *Store) ListCAKeys(ctx context.Context) ([]CAKey, error) {
 	return out, rows.Err()
 }
 
+// CABundle is the content of ca.pem: every CA that is still trusted.
+func CABundle(keys []CAKey) []byte {
+	var b []byte
+	for _, k := range keys {
+		b = append(append(b, strings.TrimSpace(k.CertPEM)...), '\n')
+	}
+	return b
+}
+
 func (s *Store) GetActiveCA(ctx context.Context) (*CAKey, error) {
 	keys, err := s.ListCAKeys(ctx)
 	if err != nil {
@@ -555,7 +684,7 @@ func (s *Store) GetActiveCA(ctx context.Context) (*CAKey, error) {
 // RotateCAStart demotes existing active CA to retiring and inserts the new active CA.
 // Any older retiring CAs (if a previous rotation wasn't finished) are returned for cleanup.
 func (s *Store) RotateCAStart(ctx context.Context, certPEM, keyPath, fingerprint, serial string, notBefore, notAfter time.Time) (*CAKey, []CAKey, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.begin(ctx, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -619,7 +748,7 @@ func (s *Store) RotateCAStart(ctx context.Context, certPEM, keyPath, fingerprint
 
 // RotateCAFinish deletes all retiring CAs (cascading any remaining client certs signed by them).
 func (s *Store) RotateCAFinish(ctx context.Context) ([]CAKey, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.begin(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -654,7 +783,7 @@ func (s *Store) RotateCAFinish(ctx context.Context) ([]CAKey, error) {
 // RotateCAImmediate deletes all previous CAs (cascading all mTLS certs), revokes all SSO sessions,
 // and installs the new active CA.
 func (s *Store) RotateCAImmediate(ctx context.Context, certPEM, keyPath, fingerprint, serial string, notBefore, notAfter time.Time) (*CAKey, []CAKey, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.begin(ctx, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -718,13 +847,13 @@ func (s *Store) CreateUser(ctx context.Context, username string, groups []string
 	if username == ReservedRootActor {
 		return nil, errors.New("username 'root' is reserved")
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.begin(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := requireGroupsExistTx(ctx, tx, groups); err != nil {
+	if err := requireGroupsExist(ctx, tx, groups); err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -754,50 +883,69 @@ func (s *Store) CreateUser(ctx context.Context, username string, groups []string
 	return s.GetUserByUsername(ctx, username)
 }
 
+// UserPatch names the fields of a user to change; nil leaves a field alone.
+type UserPatch struct {
+	Groups  *[]string
+	Enabled *bool
+	Note    *string
+	Version *int64 // refuse with ErrChanged if the user is no longer at it
+}
+
 func (s *Store) UpdateUser(ctx context.Context, username string, groups []string, enabled bool, note string) (*User, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
+	_, u, err := s.PatchUser(ctx, username, UserPatch{Groups: &groups, Enabled: &enabled, Note: &note})
+	return u, err
+}
 
-	var id int64
-	if err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE username = ?`, username).Scan(&id); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrNotFound
+// PatchUser changes the named fields and returns the user before and after.
+// With ErrChanged, before is the present state.
+func (s *Store) PatchUser(ctx context.Context, username string, p UserPatch) (before, after *User, err error) {
+	err = s.InTx(ctx, true, func(t *Store) error {
+		var err error
+		if before, err = t.GetUserByUsername(ctx, username); err != nil {
+			return err
 		}
-		return nil, err
-	}
-
-	if err := requireGroupsExistTx(ctx, tx, groups); err != nil {
-		return nil, err
-	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	en := 0
-	if enabled {
-		en = 1
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE users SET enabled = ?, note = ?, updated_at = ? WHERE id = ?`, en, note, now, id); err != nil {
-		return nil, err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM user_groups WHERE user_id = ?`, id); err != nil {
-		return nil, err
-	}
-	for _, g := range dedupeSort(groups) {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO user_groups(user_id, group_name) VALUES(?, ?)`, id, g); err != nil {
-			return nil, err
+		if p.Version != nil && *p.Version != before.Version {
+			return ErrChanged
 		}
-	}
-	if !enabled {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM sso_sessions WHERE user_id = ?`, id); err != nil {
-			return nil, err
+		next := *before
+		if p.Groups != nil {
+			next.Groups = dedupeSort(*p.Groups)
+			if err := requireGroupsExist(ctx, t.db, next.Groups); err != nil {
+				return err
+			}
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	s.notifyMutate()
-	return s.GetUserByUsername(ctx, username)
+		if p.Enabled != nil {
+			next.Enabled = *p.Enabled
+		}
+		if p.Note != nil {
+			next.Note = *p.Note
+		}
+		if next.Enabled == before.Enabled && next.Note == before.Note && slices.Equal(next.Groups, before.Groups) {
+			after = before
+			return nil
+		}
+		if _, err := t.db.ExecContext(ctx, `UPDATE users SET enabled = ?, note = ?, version = version + 1, updated_at = ? WHERE id = ?`,
+			boolInt(next.Enabled), next.Note, time.Now().UTC().Format(time.RFC3339), before.ID); err != nil {
+			return err
+		}
+		if _, err := t.db.ExecContext(ctx, `DELETE FROM user_groups WHERE user_id = ?`, before.ID); err != nil {
+			return err
+		}
+		for _, g := range next.Groups {
+			if _, err := t.db.ExecContext(ctx, `INSERT INTO user_groups(user_id, group_name) VALUES(?, ?)`, before.ID, g); err != nil {
+				return err
+			}
+		}
+		if !next.Enabled {
+			if _, err := t.db.ExecContext(ctx, `DELETE FROM sso_sessions WHERE user_id = ?`, before.ID); err != nil {
+				return err
+			}
+		}
+		t.notifyMutate()
+		after, err = t.GetUserByUsername(ctx, username)
+		return err
+	})
+	return before, after, err
 }
 
 func (s *Store) DeleteUser(ctx context.Context, username string) error {
@@ -814,7 +962,7 @@ func (s *Store) DeleteUser(ctx context.Context, username string) error {
 }
 
 func (s *Store) GetUserByUsername(ctx context.Context, username string) (*User, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.begin(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
@@ -824,8 +972,8 @@ func (s *Store) GetUserByUsername(ctx context.Context, username string) (*User, 
 	var en int
 	var ca, ua string
 	err = tx.QueryRowContext(ctx, `
-		SELECT id, username, enabled, note, created_at, updated_at
-		FROM users WHERE username = ?`, username).Scan(&u.ID, &u.Username, &en, &u.Note, &ca, &ua)
+		SELECT id, username, enabled, note, version, created_at, updated_at
+		FROM users WHERE username = ?`, username).Scan(&u.ID, &u.Username, &en, &u.Note, &u.Version, &ca, &ua)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -850,8 +998,8 @@ func (s *Store) getUserByIDQ(ctx context.Context, q querier, id int64) (*User, e
 	var en int
 	var ca, ua string
 	err := q.QueryRowContext(ctx, `
-		SELECT id, username, enabled, note, created_at, updated_at
-		FROM users WHERE id = ?`, id).Scan(&u.ID, &u.Username, &en, &u.Note, &ca, &ua)
+		SELECT id, username, enabled, note, version, created_at, updated_at
+		FROM users WHERE id = ?`, id).Scan(&u.ID, &u.Username, &en, &u.Note, &u.Version, &ca, &ua)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -869,7 +1017,7 @@ func (s *Store) getUserByIDQ(ctx context.Context, q querier, id int64) (*User, e
 
 func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, username, enabled, note, created_at, updated_at
+		SELECT id, username, enabled, note, version, created_at, updated_at
 		FROM users ORDER BY username ASC`)
 	if err != nil {
 		return nil, err
@@ -879,7 +1027,7 @@ func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 		var u User
 		var en int
 		var ca, ua string
-		if err := rows.Scan(&u.ID, &u.Username, &en, &u.Note, &ca, &ua); err != nil {
+		if err := rows.Scan(&u.ID, &u.Username, &en, &u.Note, &u.Version, &ca, &ua); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
@@ -1058,7 +1206,7 @@ func (s *Store) DeleteUserMTLS(ctx context.Context, userID int64) error {
 
 func (s *Store) FindUserByMTLSFingerprint(ctx context.Context, fingerprint string) (*User, *UserMTLS, error) {
 	fp := strings.ToLower(fingerprint)
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.begin(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1136,7 +1284,7 @@ func (s *Store) DeleteUserToken(ctx context.Context, userID int64) error {
 }
 
 func (s *Store) FindUserByTokenHash(ctx context.Context, tokenHash string) (*User, *UserToken, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.begin(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1165,7 +1313,7 @@ func (s *Store) TouchUserToken(ctx context.Context, userID int64, now time.Time)
 }
 
 func (s *Store) SetUserSSO(ctx context.Context, userID int64, passwordHash string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.begin(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -1194,7 +1342,7 @@ func (s *Store) SetUserSSO(ctx context.Context, userID int64, passwordHash strin
 }
 
 func (s *Store) DeleteUserSSO(ctx context.Context, userID int64) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.begin(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -1251,7 +1399,7 @@ func (s *Store) CreateSSOSession(ctx context.Context, userID int64, tokenHash, u
 }
 
 func (s *Store) FindUserBySessionHash(ctx context.Context, tokenHash string, now time.Time) (*User, *SSOSession, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.begin(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1354,13 +1502,13 @@ func (s *Store) PruneExpiredSessions(ctx context.Context, now time.Time) {
 // ---------- Projects ----------
 
 func (s *Store) CreateProject(ctx context.Context, in ProjectInput) (*Project, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.begin(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := requireGroupsExistTx(ctx, tx, in.Groups); err != nil {
+	if err := requireGroupsExist(ctx, tx, in.Groups); err != nil {
 		return nil, err
 	}
 	if in.GroupsMatch == "" {
@@ -1402,13 +1550,13 @@ func (s *Store) CreateProject(ctx context.Context, in ProjectInput) (*Project, e
 }
 
 func (s *Store) UpdateProject(ctx context.Context, id int64, in ProjectInput) (*Project, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.begin(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := requireGroupsExistTx(ctx, tx, in.Groups); err != nil {
+	if err := requireGroupsExist(ctx, tx, in.Groups); err != nil {
 		return nil, err
 	}
 	if in.GroupsMatch == "" {
@@ -1419,7 +1567,7 @@ func (s *Store) UpdateProject(ctx context.Context, id int64, in ProjectInput) (*
 		UPDATE projects SET
 			name = ?, domain = ?, upstream = ?, enabled = ?, is_system_panel = 0,
 			auth_mode = ?, mtls_enabled = ?, sso_enabled = ?, token_enabled = ?,
-			groups_match = ?, proxy_secret = ?, note = ?, updated_at = ?
+			groups_match = ?, proxy_secret = ?, note = ?, version = version + 1, updated_at = ?
 		WHERE id = ?`,
 		in.Name, in.Domain, in.Upstream, boolInt(in.Enabled),
 		in.AuthMode, boolInt(in.MTLSEnabled), boolInt(in.SSOEnabled), boolInt(in.TokenEnabled),
@@ -1492,7 +1640,50 @@ func (s *Store) GetProjectByNameOrDomain(ctx context.Context, key string) (*Proj
 	if p, err := s.GetProjectByDomain(ctx, k); err == nil {
 		return p, nil
 	}
-	return s.getProjectWhere(ctx, `WHERE lower(name) = lower(?)`, k)
+	domains, err := queryStrings(ctx, s.db, `SELECT domain FROM projects WHERE lower(name) = lower(?) ORDER BY domain`, k)
+	if err != nil {
+		return nil, err
+	}
+	switch len(domains) {
+	case 0:
+		return nil, ErrNotFound
+	case 1:
+		return s.GetProjectByDomain(ctx, domains[0])
+	}
+	return nil, fmt.Errorf("%w: %d projects are called %q. Use the domain: %s", ErrAmbiguous, len(domains), k, strings.Join(domains, ", "))
+}
+
+// ProjectNameTaken reports whether another project than id has this name.
+func (s *Store) ProjectNameTaken(ctx context.Context, name string, id int64) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM projects WHERE lower(name) = lower(?) AND id != ?`, name, id).Scan(&n)
+	return n > 0, err
+}
+
+// UsersWithCertsOf lists who still has a valid certificate from a CA in role.
+func (s *Store) UsersWithCertsOf(ctx context.Context, role string) ([]string, error) {
+	return queryStrings(ctx, s.db, `
+		SELECT u.username FROM user_mtls m
+		JOIN users u ON u.id = m.user_id
+		JOIN ca_keys c ON c.id = m.ca_id
+		WHERE c.role = ? AND m.not_after > ? ORDER BY u.username`, role, time.Now().UTC().Format(time.RFC3339))
+}
+
+func queryStrings(ctx context.Context, q querier, query string, args ...any) ([]string, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) GetPanelProject(ctx context.Context) (*Project, error) {
@@ -1522,7 +1713,7 @@ func (s *Store) SetPanelProjectID(ctx context.Context, id int64) error {
 }
 
 func (s *Store) getProjectWhere(ctx context.Context, where string, args ...any) (*Project, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.begin(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
@@ -1534,11 +1725,11 @@ func (s *Store) getProjectWhere(ctx context.Context, where string, args ...any) 
 	err = tx.QueryRowContext(ctx, `
 		SELECT id, name, domain, upstream, enabled,
 			auth_mode, mtls_enabled, sso_enabled, token_enabled,
-			groups_match, proxy_secret, note, created_at, updated_at
+			groups_match, proxy_secret, note, version, created_at, updated_at
 		FROM projects `+where, args...).Scan(
 		&p.ID, &p.Name, &p.Domain, &p.Upstream, &en,
 		&p.AuthMode, &mtls, &sso, &tok,
-		&p.GroupsMatch, &p.ProxySecret, &p.Note, &ca, &ua,
+		&p.GroupsMatch, &p.ProxySecret, &p.Note, &p.Version, &ca, &ua,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -1562,7 +1753,7 @@ func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, name, domain, upstream, enabled,
 			auth_mode, mtls_enabled, sso_enabled, token_enabled,
-			groups_match, proxy_secret, note, created_at, updated_at
+			groups_match, proxy_secret, note, version, created_at, updated_at
 		FROM projects ORDER BY domain ASC`)
 	if err != nil {
 		return nil, err
@@ -1575,7 +1766,7 @@ func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
 		if err := rows.Scan(
 			&p.ID, &p.Name, &p.Domain, &p.Upstream, &en,
 			&p.AuthMode, &mtls, &sso, &tok,
-			&p.GroupsMatch, &p.ProxySecret, &p.Note, &ca, &ua,
+			&p.GroupsMatch, &p.ProxySecret, &p.Note, &p.Version, &ca, &ua,
 		); err != nil {
 			_ = rows.Close()
 			return nil, err
@@ -1668,20 +1859,23 @@ func (s *Store) RecordAudit(ctx context.Context, actor, action, targetType, targ
 }
 
 func (s *Store) ListAudit(ctx context.Context, actor string, limit int) ([]AuditEntry, error) {
-	if limit <= 0 || limit > 500 {
+	return s.ListAuditBefore(ctx, actor, 0, limit)
+}
+
+// ListAuditBefore returns the newest entries first (100 unless limit says
+// otherwise, 500 at most); before > 0 goes on below that entry's id.
+func (s *Store) ListAuditBefore(ctx context.Context, actor string, before int64, limit int) ([]AuditEntry, error) {
+	if limit <= 0 {
 		limit = 100
 	}
-	var rows *sql.Rows
-	var err error
-	if strings.TrimSpace(actor) != "" {
-		rows, err = s.db.QueryContext(ctx, `
-			SELECT id, timestamp, actor, action, target_type, target_id, details_json
-			FROM audit_log WHERE actor = ? ORDER BY id DESC LIMIT ?`, strings.TrimSpace(actor), limit)
-	} else {
-		rows, err = s.db.QueryContext(ctx, `
-			SELECT id, timestamp, actor, action, target_type, target_id, details_json
-			FROM audit_log ORDER BY id DESC LIMIT ?`, limit)
+	if before <= 0 {
+		before = math.MaxInt64
 	}
+	actor = strings.TrimSpace(actor)
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, timestamp, actor, action, target_type, target_id, details_json
+		FROM audit_log WHERE id < ? AND (? = '' OR actor = ?) ORDER BY id DESC LIMIT ?`,
+		before, actor, actor, min(limit, 500))
 	if err != nil {
 		return nil, err
 	}

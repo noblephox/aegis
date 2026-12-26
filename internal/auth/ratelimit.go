@@ -6,8 +6,8 @@ import (
 	"time"
 )
 
-// FailureLimiter tracks failed authentication attempts per key (client IP and username)
-// over a sliding window to prevent brute-force attacks.
+// FailureLimiter tracks failed authentication attempts per key (an address, a
+// name, or both) over a sliding window to prevent brute-force attacks.
 type FailureLimiter struct {
 	limit  int
 	window time.Duration
@@ -86,6 +86,9 @@ func (l *FailureLimiter) RecordFailure(key string, now time.Time) {
 		}
 	}
 	kept := l.pruneLocked(key, now)
+	if len(kept) >= l.limit {
+		kept = kept[len(kept)-l.limit+1:]
+	}
 	l.buckets[key] = append(kept, now)
 }
 

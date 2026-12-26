@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/noblephox/aegis/internal/auth"
 	"github.com/noblephox/aegis/internal/ca"
@@ -66,95 +67,127 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		enabled = *body.Enabled
 	}
 	note := strings.TrimSpace(body.Note)
-	if len(note) > 500 {
+	if utf8.RuneCountInString(note) > 500 {
 		writeErr(w, http.StatusBadRequest, "note must be <= 500 characters")
 		return
 	}
 
-	u, err := s.store.CreateUser(r.Context(), username, groups, enabled, note)
-	if errors.Is(err, store.ErrConflict) {
-		writeErr(w, http.StatusConflict, fmt.Sprintf("user %q already exists", username))
+	var u *store.User
+	if !s.mutate(w, r, func(t *store.Store) error {
+		u, err = t.CreateUser(r.Context(), username, groups, enabled, note)
+		if errors.Is(err, store.ErrConflict) {
+			return &apiError{status: http.StatusConflict, detail: fmt.Sprintf("user %q already exists", username)}
+		}
+		if err != nil {
+			return err
+		}
+		return t.RecordAudit(r.Context(), actorFrom(r), "user.create", "user", u.Username, map[string]any{
+			"groups": u.Groups, "enabled": u.Enabled, "note": u.Note,
+		})
+	}) {
 		return
 	}
-	if errors.Is(err, store.ErrGroupNotFound) {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	_ = s.store.RecordAudit(r.Context(), actorFrom(r), "user.create", "user", u.Username, map[string]any{"groups": u.Groups})
 	writeJSON(w, http.StatusCreated, map[string]any{"user": u})
 }
 
 func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 	username := strings.ToLower(strings.TrimSpace(r.PathValue("username")))
-	existing, err := s.store.GetUserByUsername(r.Context(), username)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, fmt.Sprintf("User %s not found.", username))
-		return
-	}
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
 	var body struct {
 		Groups  *[]string `json:"groups"`
 		Enabled *bool     `json:"enabled"`
 		Note    *string   `json:"note"`
+		Version *int64    `json:"version"` // of the state that was edited
 	}
 	if err := decodeJSON(r, &body, 16*1024); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-
-	groups := existing.Groups
 	if body.Groups != nil {
-		groups, err = caddy.NormalizeGroups(*body.Groups)
+		groups, err := caddy.NormalizeGroups(*body.Groups)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		body.Groups = &groups
 	}
-	enabled := existing.Enabled
-	if body.Enabled != nil {
-		enabled = *body.Enabled
-	}
-	note := existing.Note
 	if body.Note != nil {
-		note = strings.TrimSpace(*body.Note)
-		if len(note) > 500 {
+		note := strings.TrimSpace(*body.Note)
+		if utf8.RuneCountInString(note) > 500 {
 			writeErr(w, http.StatusBadRequest, "note must be <= 500 characters")
 			return
 		}
+		body.Note = &note
 	}
 
-	u, err := s.store.UpdateUser(r.Context(), username, groups, enabled, note)
-	if errors.Is(err, store.ErrGroupNotFound) {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	var before, after *store.User
+	if !s.mutate(w, r, func(t *store.Store) error {
+		var err error
+		before, after, err = t.PatchUser(r.Context(), username, store.UserPatch{
+			Groups: body.Groups, Enabled: body.Enabled, Note: body.Note, Version: body.Version,
+		})
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			return userNotFound(username)
+		case errors.Is(err, store.ErrChanged):
+			return changedMeanwhile("user", before)
+		case err != nil:
+			return err
+		}
+		changes := diff(
+			field{"enabled", before.Enabled, after.Enabled},
+			field{"groups", before.Groups, after.Groups},
+			field{"note", before.Note, after.Note},
+		)
+		if len(changes) == 0 {
+			return nil
+		}
+		return t.RecordAudit(r.Context(), actorFrom(r), "user.update", "user", username, changes)
+	}) {
 		return
 	}
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
+	if before.Enabled && !after.Enabled || lost(before.Groups, after.Groups) {
+		s.syncSoon()
 	}
-	_ = s.store.RecordAudit(r.Context(), actorFrom(r), "user.update", "user", u.Username, map[string]any{"groups": u.Groups, "enabled": u.Enabled})
-	writeJSON(w, http.StatusOK, map[string]any{"user": u})
+	writeJSON(w, http.StatusOK, map[string]any{"user": after})
+}
+
+func userNotFound(username string) error {
+	return &apiError{status: http.StatusNotFound, detail: fmt.Sprintf("User %s not found.", username)}
+}
+
+// endAccess runs fn, which takes something away from the user in the path,
+// writes it to the audit log and closes the connections opened with it.
+func (s *Server) endAccess(w http.ResponseWriter, r *http.Request, action, missing string, fn func(t *store.Store, u *store.User) (details any, err error)) bool {
+	username := strings.ToLower(strings.TrimSpace(r.PathValue("username")))
+	ok := s.mutate(w, r, func(t *store.Store) error {
+		u, err := t.GetUserByUsername(r.Context(), username)
+		if errors.Is(err, store.ErrNotFound) {
+			return userNotFound(username)
+		}
+		if err != nil {
+			return err
+		}
+		details, err := fn(t, u)
+		if errors.Is(err, store.ErrNotFound) {
+			return &apiError{status: http.StatusNotFound, detail: missing}
+		}
+		if err != nil {
+			return err
+		}
+		return t.RecordAudit(r.Context(), actorFrom(r), action, "user", username, details)
+	})
+	if ok {
+		s.syncSoon()
+	}
+	return ok
 }
 
 func (s *Server) handleUserDelete(w http.ResponseWriter, r *http.Request) {
-	username := strings.ToLower(strings.TrimSpace(r.PathValue("username")))
-	if err := s.store.DeleteUser(r.Context(), username); errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, fmt.Sprintf("User %s not found.", username))
-		return
-	} else if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
+	if s.endAccess(w, r, "user.delete", "", func(t *store.Store, u *store.User) (any, error) {
+		return nil, t.DeleteUser(r.Context(), u.Username)
+	}) {
+		w.WriteHeader(http.StatusNoContent)
 	}
-	_ = s.store.RecordAudit(r.Context(), actorFrom(r), "user.delete", "user", username, nil)
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // ---------- User mTLS (0..1) ----------
@@ -227,22 +260,27 @@ func (s *Server) issueOrRotateMTLS(w http.ResponseWriter, r *http.Request, repla
 		return
 	}
 
-	if err := s.store.SetUserMTLS(ctx, u.ID, activeCA.ID, issued.Serial, issued.Fingerprint, string(issued.CertPEM), issued.NotBefore, issued.NotAfter, replace); err != nil {
-		if errors.Is(err, store.ErrConflict) {
-			writeErr(w, http.StatusConflict, "User already has an active mTLS certificate.")
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
 	action := "user.mtls.issue"
 	if replace {
 		action = "user.mtls.rotate"
 	}
-	_ = s.store.RecordAudit(ctx, actorFrom(r), action, "user", u.Username, map[string]any{
-		"serial": issued.Serial, "not_after": issued.NotAfter,
-	})
+	if !s.mutate(w, r, func(t *store.Store) error {
+		err := t.SetUserMTLS(ctx, u.ID, activeCA.ID, issued.Serial, issued.Fingerprint, string(issued.CertPEM), issued.NotBefore, issued.NotAfter, replace)
+		if errors.Is(err, store.ErrConflict) {
+			return &apiError{status: http.StatusConflict, detail: "User already has an active mTLS certificate."}
+		}
+		if err != nil {
+			return err
+		}
+		return t.RecordAudit(ctx, actorFrom(r), action, "user", u.Username, map[string]any{
+			"serial": issued.Serial, "not_after": issued.NotAfter,
+		})
+	}) {
+		return
+	}
+	if u.MTLS != nil {
+		s.syncSoon()
+	}
 	updated, _ := s.store.GetUserByUsername(ctx, u.Username)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"user":         updated,
@@ -259,26 +297,11 @@ func (s *Server) issueOrRotateMTLS(w http.ResponseWriter, r *http.Request, repla
 }
 
 func (s *Server) handleUserMTLSRevoke(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	username := strings.ToLower(strings.TrimSpace(r.PathValue("username")))
-	u, err := s.store.GetUserByUsername(ctx, username)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, fmt.Sprintf("User %s not found.", username))
-		return
+	if s.endAccess(w, r, "user.mtls.revoke", "User does not have an active mTLS certificate.", func(t *store.Store, u *store.User) (any, error) {
+		return nil, t.DeleteUserMTLS(r.Context(), u.ID)
+	}) {
+		w.WriteHeader(http.StatusNoContent)
 	}
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if err := s.store.DeleteUserMTLS(ctx, u.ID); errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, "User does not have an active mTLS certificate.")
-		return
-	} else if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	_ = s.store.RecordAudit(ctx, actorFrom(r), "user.mtls.revoke", "user", u.Username, nil)
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // ---------- User Token (0..1) ----------
@@ -355,20 +378,25 @@ func (s *Server) issueOrRotateToken(w http.ResponseWriter, r *http.Request, repl
 		expiresAt = &t
 	}
 
-	if err := s.store.SetUserToken(ctx, u.ID, prefix, hashHex, expiresAt, replace); err != nil {
-		if errors.Is(err, store.ErrConflict) {
-			writeErr(w, http.StatusConflict, "Token conflict (already exists).")
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
 	action := "user.token.issue"
 	if replace {
 		action = "user.token.rotate"
 	}
-	_ = s.store.RecordAudit(ctx, actorFrom(r), action, "user", u.Username, map[string]any{"prefix": prefix})
+	if !s.mutate(w, r, func(t *store.Store) error {
+		err := t.SetUserToken(ctx, u.ID, prefix, hashHex, expiresAt, replace)
+		if errors.Is(err, store.ErrConflict) {
+			return &apiError{status: http.StatusConflict, detail: "Token conflict (already exists)."}
+		}
+		if err != nil {
+			return err
+		}
+		return t.RecordAudit(ctx, actorFrom(r), action, "user", u.Username, map[string]any{"prefix": prefix})
+	}) {
+		return
+	}
+	if u.Token != nil {
+		s.syncSoon()
+	}
 	updated, _ := s.store.GetUserByUsername(ctx, u.Username)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"user":       updated,
@@ -379,26 +407,11 @@ func (s *Server) issueOrRotateToken(w http.ResponseWriter, r *http.Request, repl
 }
 
 func (s *Server) handleUserTokenRevoke(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	username := strings.ToLower(strings.TrimSpace(r.PathValue("username")))
-	u, err := s.store.GetUserByUsername(ctx, username)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, fmt.Sprintf("User %s not found.", username))
-		return
+	if s.endAccess(w, r, "user.token.revoke", "User does not have an active token.", func(t *store.Store, u *store.User) (any, error) {
+		return nil, t.DeleteUserToken(r.Context(), u.ID)
+	}) {
+		w.WriteHeader(http.StatusNoContent)
 	}
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if err := s.store.DeleteUserToken(ctx, u.ID); errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, "User does not have an active token.")
-		return
-	} else if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	_ = s.store.RecordAudit(ctx, actorFrom(r), "user.token.revoke", "user", u.Username, nil)
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // ---------- User SSO (0..1) & Sessions ----------
@@ -428,36 +441,27 @@ func (s *Server) handleUserSSOSet(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := s.store.SetUserSSO(ctx, u.ID, hash); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+	if !s.mutate(w, r, func(t *store.Store) error {
+		if err := t.SetUserSSO(ctx, u.ID, hash); err != nil {
+			return err
+		}
+		return t.RecordAudit(ctx, actorFrom(r), "user.sso.set_password", "user", u.Username, nil)
+	}) {
 		return
 	}
-	_ = s.store.RecordAudit(ctx, actorFrom(r), "user.sso.set_password", "user", u.Username, nil)
+	if u.SSO != nil {
+		s.syncSoon()
+	}
 	updated, _ := s.store.GetUserByUsername(ctx, u.Username)
 	writeJSON(w, http.StatusOK, map[string]any{"user": updated})
 }
 
 func (s *Server) handleUserSSODelete(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	username := strings.ToLower(strings.TrimSpace(r.PathValue("username")))
-	u, err := s.store.GetUserByUsername(ctx, username)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, fmt.Sprintf("User %s not found.", username))
-		return
+	if s.endAccess(w, r, "user.sso.disable", "User does not have SSO enabled.", func(t *store.Store, u *store.User) (any, error) {
+		return nil, t.DeleteUserSSO(r.Context(), u.ID)
+	}) {
+		w.WriteHeader(http.StatusNoContent)
 	}
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if err := s.store.DeleteUserSSO(ctx, u.ID); errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, "User does not have SSO enabled.")
-		return
-	} else if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	_ = s.store.RecordAudit(ctx, actorFrom(r), "user.sso.disable", "user", u.Username, nil)
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleUserSessionsList(w http.ResponseWriter, r *http.Request) {
@@ -481,22 +485,12 @@ func (s *Server) handleUserSessionsList(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleUserSessionsRevoke(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	username := strings.ToLower(strings.TrimSpace(r.PathValue("username")))
-	u, err := s.store.GetUserByUsername(ctx, username)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, fmt.Sprintf("User %s not found.", username))
-		return
+	var revoked int64
+	if s.endAccess(w, r, "user.sso.logout", "", func(t *store.Store, u *store.User) (any, error) {
+		var err error
+		revoked, err = t.DeleteUserSSOSessions(r.Context(), u.ID)
+		return map[string]any{"revoked": revoked}, err
+	}) {
+		writeJSON(w, http.StatusOK, map[string]any{"revoked": revoked})
 	}
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	revoked, err := s.store.DeleteUserSSOSessions(ctx, u.ID)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	_ = s.store.RecordAudit(ctx, actorFrom(r), "user.sso.logout", "user", u.Username, map[string]any{"revoked": revoked})
-	writeJSON(w, http.StatusOK, map[string]any{"revoked": revoked})
 }

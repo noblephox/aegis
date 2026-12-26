@@ -1,6 +1,7 @@
 package logging
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,5 +72,37 @@ func TestLoggerWriteTailRotateAndPrune(t *testing.T) {
 	dStats, _ := l.Stats()
 	if dStats.Files == 0 || dStats.Bytes == 0 {
 		t.Fatalf("expected non-zero daemon log stats, got %+v", dStats)
+	}
+}
+
+func TestTailGoesOnInRotatedFiles(t *testing.T) {
+	l, err := Open(t.TempDir(), Policy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	now := time.Now().UTC()
+	for i := range 9 {
+		l.Write(Event{Event: fmt.Sprint(i)})
+		if i%3 == 2 && i < 8 {
+			l.mu.Lock()
+			err := l.rotateLocked(now.Add(time.Duration(i) * time.Second))
+			l.mu.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+	}
+	events, err := l.Tail(8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ""
+	for _, e := range events {
+		got += e.Event
+	}
+	if got != "87654321" {
+		t.Fatalf("events %q", got)
 	}
 }

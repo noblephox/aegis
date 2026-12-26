@@ -12,12 +12,12 @@ import (
 
 // ---------- First-class Groups ----------
 
-func requireGroupsExistTx(ctx context.Context, tx *sql.Tx, groups []string) error {
+func requireGroupsExist(ctx context.Context, tx querier, groups []string) error {
 	for _, g := range dedupeSort(groups) {
 		var exists int
 		err := tx.QueryRowContext(ctx, `SELECT 1 FROM groups WHERE name = ?`, g).Scan(&exists)
 		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("%w: %q (create it first via `aegis groups new %s`)", ErrGroupNotFound, g, g)
+			return fmt.Errorf("%w: %q. Create it first", ErrGroupNotFound, g)
 		}
 		if err != nil {
 			return err
@@ -166,7 +166,7 @@ func (s *Store) UpdateGroup(ctx context.Context, name, description string) (*Gro
 // ErrGroupInUse while any user or project references the group.
 func (s *Store) DeleteGroup(ctx context.Context, name string, force bool) error {
 	name = strings.ToLower(strings.TrimSpace(name))
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.begin(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -188,7 +188,28 @@ func (s *Store) DeleteGroup(ctx context.Context, name string, force bool) error 
 		return err
 	}
 	if !force && (userCount > 0 || projCount > 0) {
-		return fmt.Errorf("%w: group %q is assigned to %d user(s) and %d project(s); unassign it first or pass --force", ErrGroupInUse, name, userCount, projCount)
+		msg := fmt.Sprintf("group %q is assigned to %s and %s; take it away there first, or force the deletion",
+			name, count(userCount, "user"), count(projCount, "project"))
+		strict, err := queryStrings(ctx, tx, `
+			SELECT p.domain FROM projects p JOIN project_groups g ON g.project_id = p.id
+			WHERE g.group_name = ? AND p.groups_match = 'all' ORDER BY p.domain`, name)
+		if err != nil {
+			return err
+		}
+		if len(strict) > 0 {
+			msg += ". People need all groups of " + strings.Join(strict, ", ") + ": without this one, more of them get in"
+		}
+		return fmt.Errorf("%w: %s", ErrGroupInUse, msg)
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	for _, q := range []string{
+		`UPDATE users SET version = version + 1, updated_at = ? WHERE id IN (SELECT user_id FROM user_groups WHERE group_name = ?)`,
+		`UPDATE projects SET version = version + 1, updated_at = ? WHERE id IN (SELECT project_id FROM project_groups WHERE group_name = ?)`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, now, name); err != nil {
+			return err
+		}
 	}
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM user_groups WHERE group_name = ?`, name); err != nil {
@@ -205,6 +226,13 @@ func (s *Store) DeleteGroup(ctx context.Context, name string, force bool) error 
 	}
 	s.notifyMutate()
 	return nil
+}
+
+func count(n int, what string) string {
+	if n != 1 {
+		what += "s"
+	}
+	return fmt.Sprintf("%d %s", n, what)
 }
 
 // ---------- Log Policy & Audit Retention ----------
@@ -269,7 +297,7 @@ func (s *Store) GetLogPolicy(ctx context.Context) (LogPolicy, error) {
 }
 
 func (s *Store) SetLogPolicy(ctx context.Context, p LogPolicy) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.begin(ctx, nil)
 	if err != nil {
 		return err
 	}
