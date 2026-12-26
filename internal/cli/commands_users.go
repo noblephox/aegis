@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -352,15 +353,43 @@ func capitalize(s string) string {
 func credentialNames(u store.User) []string {
 	var out []string
 	if u.MTLS != nil {
-		out = append(out, "mtls")
+		out = append(out, "mtls"+expiredMark(&u.MTLS.NotAfter))
 	}
 	if u.Token != nil {
-		out = append(out, "token")
+		out = append(out, "token"+expiredMark(u.Token.ExpiresAt))
 	}
 	if u.SSO != nil {
 		out = append(out, "sso")
 	}
 	return out
+}
+
+// expired reports whether a credential's date has passed (nil: it has none).
+func expired(at *time.Time) bool { return at != nil && !at.After(time.Now()) }
+
+func expiredMark(at *time.Time) string {
+	if expired(at) {
+		return " (expired)"
+	}
+	return ""
+}
+
+// activeWord is a credential's state in a user's details.
+func activeWord(at *time.Time) string {
+	if expired(at) {
+		return "expired"
+	}
+	return "active"
+}
+
+func expiresWord(at *time.Time) string {
+	switch {
+	case at == nil:
+		return "never expires"
+	case expired(at):
+		return "since " + fmtDate(*at)
+	}
+	return "expires " + fmtDate(*at)
 }
 
 // ---------- mtls ----------
@@ -625,16 +654,14 @@ func showUser(cmd *cobra.Command, f *appFlags, username string) error {
 		fmt.Printf("  Note:   %s\n", u.Note)
 	}
 	if u.MTLS != nil {
-		fmt.Printf("  mTLS:   active, serial %s, expires %s\n", short(u.MTLS.Serial, 16), fmtDate(u.MTLS.NotAfter))
+		at := &u.MTLS.NotAfter
+		fmt.Printf("  mTLS:   %s, serial %s, %s\n", activeWord(at), short(u.MTLS.Serial, 16), expiresWord(at))
 	} else {
 		fmt.Printf("  mTLS:   not set\n")
 	}
 	if u.Token != nil {
-		exp := "never"
-		if u.Token.ExpiresAt != nil {
-			exp = fmtDate(*u.Token.ExpiresAt)
-		}
-		fmt.Printf("  Token:  active, %s_••••, expires %s\n", u.Token.Prefix, exp)
+		at := u.Token.ExpiresAt
+		fmt.Printf("  Token:  %s, %s_••••, %s\n", activeWord(at), u.Token.Prefix, expiresWord(at))
 	} else {
 		fmt.Printf("  Token:  not set\n")
 	}

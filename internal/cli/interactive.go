@@ -471,7 +471,9 @@ func anyoneCanSignIn(p store.Project, users []store.User) bool {
 		allowed[g] = true
 	}
 	for _, u := range users {
-		if !u.Enabled || !(p.SSOEnabled && u.SSO != nil || p.MTLSEnabled && u.MTLS != nil || p.TokenEnabled && u.Token != nil) {
+		if !u.Enabled || !(p.SSOEnabled && u.SSO != nil ||
+			p.MTLSEnabled && u.MTLS != nil && !expired(&u.MTLS.NotAfter) ||
+			p.TokenEnabled && u.Token != nil && !expired(u.Token.ExpiresAt)) {
 			continue
 		}
 		for _, g := range u.Groups {
