@@ -8,7 +8,12 @@ import { ActionButton } from "@/components/kit/action-button";
 import { ConfirmDialog } from "@/components/kit/confirm-dialog";
 import { FieldRow } from "@/components/kit/form-layout";
 import { StatusBadge, defineStatuses } from "@/components/kit/status-badge";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import {
+  Alert,
+  AlertAction,
+  AlertDescription,
+  AlertTitle,
+} from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -35,6 +40,7 @@ import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
 import { usePoll } from "@/hooks/use-poll";
 import { aegisApi, type SSOConfig } from "@/lib/aegis-api";
+import { ApiError } from "@/lib/api";
 import { formatLifetime, parseLifetime } from "@/lib/lifetime";
 import type { AuthMethod } from "@/lib/lockout";
 import { plainError, plainReason } from "@/lib/plain-error";
@@ -76,10 +82,22 @@ function check(values: Values): Errors {
 }
 
 /** Asks for the state while the portal is not running yet. */
-function WatchPortal({ onState }: { onState: (sso: SSOConfig) => void }) {
-  const { data } = usePoll((signal) => aegisApi.ssoGet({ signal }), {
-    every: 4000,
-  });
+function WatchPortal({
+  onState,
+  onSignedOut,
+}: {
+  onState: (sso: SSOConfig) => void;
+  /** The portal took over from the password this operator came in with. */
+  onSignedOut: () => void;
+}) {
+  const { data } = usePoll(
+    (signal) =>
+      aegisApi.ssoGet({ signal }).catch((err: unknown) => {
+        if (err instanceof ApiError && err.status === 401) onSignedOut();
+        throw err;
+      }),
+    { every: 4000 },
+  );
   useEffect(() => {
     if (data) onState(data);
     // Only a new answer counts, not a new callback.
@@ -115,6 +133,7 @@ export function SettingsSSOCard({
   const [offOpen, setOffOpen] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
   const [nowOpen, setNowOpen] = useState(false);
+  const [signedOut, setSignedOut] = useState(false);
 
   const stored = valuesOf(sso, domain);
   const values = { ...stored, ...typed };
@@ -205,7 +224,7 @@ export function SettingsSSOCard({
             <GlobeLockIcon className="size-4" aria-hidden />
             SSO portal
           </CardTitle>
-          <StatusBadge look={STATE[sso.state]} />
+          <StatusBadge look={signedOut ? STATE.active : STATE[sso.state]} />
         </div>
         <CardDescription>
           Optional. A sign-in page of its own: one sign-in counts for every SSO
@@ -242,7 +261,25 @@ export function SettingsSSOCard({
           </FieldRow>
           {failure ? <FieldError>{failure}</FieldError> : null}
 
-          {sso.state === "waiting" ? (
+          {signedOut ? (
+            <Alert variant="info">
+              <GlobeLockIcon aria-hidden />
+              <AlertTitle>The portal is running</AlertTitle>
+              <AlertDescription>
+                The password prompt is no longer used, so sign in there to go
+                on.
+              </AlertDescription>
+              <AlertAction>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => window.location.reload()}
+                >
+                  Sign in
+                </Button>
+              </AlertAction>
+            </Alert>
+          ) : sso.state === "waiting" ? (
             <Alert variant="info">
               <HourglassIcon aria-hidden />
               <AlertTitle>Waiting for the portal</AlertTitle>
@@ -270,7 +307,8 @@ export function SettingsSSOCard({
               <CodeBlockContent>{env.join("\n")}</CodeBlockContent>
             </CodeBlock>
           ) : null}
-          {sso.state === "waiting" || (env && sso.state !== "off") ? (
+          {!signedOut &&
+          (sso.state === "waiting" || (env && sso.state !== "off")) ? (
             <CodeBlock size="sm">
               <CodeBlockHeader>
                 <CodeBlockTitle>
@@ -313,8 +351,9 @@ export function SettingsSSOCard({
         )}
       </CardFooter>
 
-      {sso.state === "waiting" ? (
+      {sso.state === "waiting" && !signedOut ? (
         <WatchPortal
+          onSignedOut={() => setSignedOut(true)}
           key={`${sso.host}:${sso.portal_port}`}
           onState={(next) => {
             setSSO(next);
