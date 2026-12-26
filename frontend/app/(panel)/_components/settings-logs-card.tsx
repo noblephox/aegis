@@ -27,7 +27,8 @@ import {
   type LogPolicyResponse,
 } from "@/lib/aegis-api";
 import { bytes, num, plural } from "@/lib/format";
-import { plainReason } from "@/lib/plain-error";
+import { plainReason, plainSaveReason } from "@/lib/plain-error";
+import { typedSince } from "@/lib/typed-since";
 
 type NumberKey = Exclude<keyof LogPolicy, "caddy_access_logs">;
 
@@ -129,14 +130,17 @@ export function SettingsLogsCard({
     );
     if (accessLogs !== policy.caddy_access_logs)
       patch.caddy_access_logs = accessLogs;
+    const sent = Object.fromEntries(
+      FIELDS.map((f) => [f.key, textOf(f.key)]),
+    ) as Record<NumberKey, string>;
     try {
       setLogs(await aegisApi.logsPolicyUpdate(patch));
-      setTyped({});
-      setAccess(null);
+      setTyped((now) => typedSince(now, sent));
+      setAccess((now) => (now === accessLogs ? null : now));
       setFailure(null);
       toast.add({ type: "success", title: "Saved the log settings" });
     } catch (err) {
-      setFailure(plainReason(err));
+      setFailure(plainSaveReason(err));
     }
   }
 

@@ -16,7 +16,7 @@ import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
 import { requestRaw } from "@/lib/api";
-import { plainReason } from "@/lib/plain-error";
+import { plainSaveReason } from "@/lib/plain-error";
 
 export function SettingsBackupCard({
   onEdits,
@@ -65,7 +65,7 @@ export function SettingsBackupCard({
       setAgain("");
       toast.add({ type: "success", title: `Downloaded ${filename}` });
     } catch (err) {
-      setError({ field: "all", text: plainReason(err) });
+      setError({ field: "all", text: plainSaveReason(err) });
     }
   }
 

@@ -39,11 +39,17 @@ import {
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
 import { usePoll } from "@/hooks/use-poll";
-import { aegisApi, type SSOConfig } from "@/lib/aegis-api";
+import { OLDER_SERVER, aegisApi, type SSOConfig } from "@/lib/aegis-api";
 import { ApiError } from "@/lib/api";
 import { formatLifetime, parseLifetime } from "@/lib/lifetime";
 import type { AuthMethod } from "@/lib/lockout";
-import { plainError, plainReason } from "@/lib/plain-error";
+import {
+  isConflict,
+  plainReason,
+  plainSaveReason,
+  plainThrow,
+} from "@/lib/plain-error";
+import { typedSince } from "@/lib/typed-since";
 
 const STATE = defineStatuses({
   off: { tone: "neutral", label: "Off" },
@@ -150,10 +156,25 @@ export function SettingsSSOCard({
     sso.state === "active" &&
     (edited.includes("host") || edited.includes("port"));
 
+  /** Shows what the server has now. */
+  async function look() {
+    try {
+      const now = await aegisApi.ssoGet();
+      if (now.host !== sso.host || now.state !== sso.state) setEnv(null);
+      setSSO(now);
+      return now;
+    } catch {
+      return null;
+    }
+  }
+
   async function save() {
     const was = sso.state;
+    const sent = values;
     const updated = await aegisApi.ssoSet({
-      host: values.host.trim(),
+      ...(was === "off" || edited.includes("host")
+        ? { host: values.host.trim() }
+        : {}),
       ...(was === "off" || edited.includes("lifetime")
         ? { session_ttl_sec: parseLifetime(values.lifetime) ?? undefined }
         : {}),
@@ -162,7 +183,7 @@ export function SettingsSSOCard({
         : {}),
     });
     setSSO(updated);
-    setTyped({});
+    setTyped((now) => typedSince(now, sent));
     setFailure(null);
     if (updated.state !== "active" || moves) setEnv(updated.env);
     toast.add({
@@ -178,6 +199,31 @@ export function SettingsSSOCard({
     const found = check(values);
     setErrors(found);
     if (Object.keys(found).length > 0) return;
+    // It would take what is left out for "back to the default".
+    if (sso.older) {
+      setFailure(`${OLDER_SERVER}.`);
+      return;
+    }
+    setFailure(null);
+    // Setting up and moving start from what this page shows: is that still so?
+    if (
+      sso.state === "off" ||
+      edited.includes("host") ||
+      edited.includes("port")
+    ) {
+      const now = await look();
+      if (
+        now &&
+        (now.state !== sso.state ||
+          now.host !== sso.host ||
+          now.portal_port !== sso.portal_port)
+      ) {
+        setFailure(
+          "The portal was changed meanwhile, so nothing was saved. You see it as it is now, with what you typed. Check it, then try again.",
+        );
+        return;
+      }
+    }
     if (moves) {
       setMoveOpen(true);
       return;
@@ -185,13 +231,24 @@ export function SettingsSSOCard({
     try {
       await save();
     } catch (err) {
-      setFailure(plainReason(err));
+      setFailure(plainSaveReason(err));
+      if (isConflict(err)) void look();
     }
   }
 
   async function showEnv() {
+    if (sso.older) {
+      setFailure(
+        "Aegis on this server is older than this panel and cannot show it here. On the server, look at /opt/aegis-sso/.env.",
+      );
+      return;
+    }
     try {
-      setEnv((await aegisApi.ssoSet({ host: stored.host })).env);
+      const { env: lines, ...now } = await aegisApi.ssoGetEnv();
+      setSSO(now);
+      setEnv(lines ?? null);
+      if (!lines)
+        toast.add({ type: "info", title: "The portal is turned off now" });
     } catch (err) {
       toast.add({ type: "error", title: plainReason(err) });
     }
@@ -390,7 +447,7 @@ export function SettingsSSOCard({
           try {
             await save();
           } catch (err) {
-            throw plainError(err);
+            throw plainThrow(err);
           }
         }}
       />
@@ -415,9 +472,10 @@ export function SettingsSSOCard({
         action="Switch now"
         onConfirm={async () => {
           try {
-            setSSO(await aegisApi.ssoSet({ host: sso.host, activate: true }));
+            setSSO(await aegisApi.ssoSet({ activate: true }));
           } catch (err) {
-            throw plainError(err);
+            if (isConflict(err)) void look();
+            throw plainThrow(err);
           }
           toast.add({ type: "success", title: "SSO projects use the portal" });
         }}
@@ -436,7 +494,7 @@ export function SettingsSSOCard({
           try {
             setSSO(await aegisApi.ssoDisable());
           } catch (err) {
-            throw plainError(err);
+            throw plainThrow(err);
           }
           setEnv(null);
           toast.add({ type: "success", title: "Turned off the SSO portal" });

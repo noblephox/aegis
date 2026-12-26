@@ -5,6 +5,7 @@ import {
   losersOnEmergency,
   losersOnFinish,
   nameLosers,
+  onOldCA,
 } from "@/lib/ca-rotation";
 
 const user = (username: string, ca?: number) =>
@@ -38,4 +39,12 @@ describe("who loses a certificate", () => {
     const many = { names: ["a", "b", "c", "d"], self: false };
     expect(nameLosers(many, 2)).toBe("a, b and 2 more");
   });
+});
+
+it("knows an old certificate only while a rotation is open", () => {
+  expect(users.filter((u) => onOldCA(u, keys)).map((u) => u.username)).toEqual([
+    "carol",
+    "alice",
+  ]);
+  expect(users.some((u) => onOldCA(u, keys.slice(0, 1)))).toBe(false);
 });

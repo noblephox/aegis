@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   EyeIcon,
@@ -17,13 +17,14 @@ import {
 } from "lucide-react";
 
 import { LockoutNote } from "@/app/(panel)/_components/lockout-note";
-import { isConflict } from "@/app/(panel)/_components/plain-error";
 import { ActionButton } from "@/components/kit/action-button";
 import { ConfirmDialog } from "@/components/kit/confirm-dialog";
 import { CopyButton } from "@/components/kit/copy-button";
 import { SetCrumb } from "@/components/kit/crumbs";
 import { FormBar } from "@/components/kit/form-bar";
+import { useFormErrors } from "@/components/kit/form-errors";
 import { FormGrid } from "@/components/kit/form-layout";
+import { CardStack } from "@/components/kit/layout";
 import { LeaveGuardDialog, useLeaveGuard } from "@/components/kit/leave-guard";
 import { MultiSelect } from "@/components/kit/multi-select";
 import { PageHeader } from "@/components/kit/page-header";
@@ -44,6 +45,7 @@ import {
   Field,
   FieldContent,
   FieldDescription,
+  FieldError,
   FieldLabel,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -51,6 +53,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import {
+  OLDER_SERVER,
   aegisApi,
   changedMeanwhile,
   type AegisGroup,
@@ -58,11 +61,26 @@ import {
   type ProjectPatch,
   type ProjectPayload,
 } from "@/lib/aegis-api";
+import {
+  carriedDraft,
+  carryDraft,
+  dropCarriedDraft,
+} from "@/lib/carried-draft";
 import { plural } from "@/lib/format";
+import { ApiError } from "@/lib/api";
 import { diffLines, diffStats } from "@/lib/line-diff";
 import type { OperatorContext } from "@/lib/lockout";
+import { lookAgain } from "@/lib/lost-answer";
 import { panelRisk, type PanelProject } from "@/lib/panel-project";
-import { plainError, plainReason } from "@/lib/plain-error";
+import {
+  isConflict,
+  isUnknownOutcome,
+  plainReason,
+  plainSaveReason,
+  plainThrow,
+} from "@/lib/plain-error";
+import { projectProblems, type CheckedField } from "@/lib/project-check";
+import { keepTyped } from "@/lib/typed-since";
 import { cn } from "@/lib/utils";
 
 const STATUS = defineStatuses({
@@ -198,6 +216,32 @@ const fieldsThatDiffer = (a: Draft, b: Draft) =>
     (key) => !sameValue(a[key], b[key]),
   );
 
+/** `project` is what `sent` asked for, as far as it says who gets in where. */
+const isAsSent = (project: AegisProject, sent: ProjectPatch) =>
+  (
+    [
+      "name",
+      "domain",
+      "upstream",
+      "enabled",
+      "auth_mode",
+      "mtls_enabled",
+      "sso_enabled",
+      "token_enabled",
+      "groups",
+      "public_paths",
+      "note",
+    ] as const
+  ).every((key) => {
+    const want = sent[key];
+    if (want === undefined) return true;
+    return key === "domain"
+      ? sameJson(project.domain, sent.domain?.toLowerCase().replace(/\.$/, ""))
+      : sameJson(project[key], want);
+  });
+
+const CHECKED: readonly CheckedField[] = ["name", "domain", "upstream"];
+
 const panelView = (p: ProjectPayload): PanelProject => ({
   ...p,
   enabled: p.enabled ?? true,
@@ -226,23 +270,33 @@ export function ProjectFormScreen({
   // The last saved project: what the form compares against, and the source
   // of the status actions (they never save unsaved form edits).
   const [saved, setSaved] = useState(initial);
-  const [draft, setDraft] = useState<Draft>(() => draftFrom(initial));
+  const [draft, setDraft] = useState<Draft>(
+    () => carriedDraft<Draft>(initial?.id) ?? draftFrom(initial),
+  );
+  useEffect(dropCarriedDraft, []);
+  // As it is now, for a save that comes back later.
+  const latest = useRef(draft);
+  useEffect(() => {
+    latest.current = draft;
+  });
   const [env, setEnv] = useState<string[]>(initial?.env ?? []);
   // The same lines with the secret in them, while it is shown.
   const [secretEnv, setSecretEnv] = useState<string[] | null>(null);
   const [prevInitial, setPrevInitial] = useState(initial);
   if (prevInitial !== initial) {
-    const hasEdits = fieldsThatDiffer(draft, draftFrom(saved)).length > 0;
     setPrevInitial(initial);
     setSaved(initial);
     setEnv(initial?.env ?? []);
-    if (!hasEdits) {
-      setDraft(draftFrom(initial));
-    }
+    setDraft(keepTyped(draftFrom(saved), draft, draftFrom(initial)));
   }
   const baseline = useMemo(() => draftFrom(saved), [saved]);
-  const set = <K extends keyof Draft>(key: K, value: Draft[K]) =>
+  const { formRef, errors, refuse, clear, reset } = useFormErrors(CHECKED);
+  const [error, setError] = useState<string | null>(null);
+  const set = <K extends keyof Draft>(key: K, value: Draft[K]) => {
     setDraft((d) => ({ ...d, [key]: value }));
+    clear(key as CheckedField);
+    setError(null);
+  };
 
   const enabled = saved?.enabled ?? draft.enabled;
   // From the server's own setting, not from who is signed in: on a public
@@ -286,10 +340,6 @@ export function ProjectFormScreen({
   const [saveConfirmOpen, setSaveConfirmOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [disableOpen, setDisableOpen] = useState(false);
-  const [error, setError] = useState<{ message: string; key: string } | null>(
-    null,
-  );
-  const visibleError = error && error.key === payloadKey ? error.message : null;
 
   // The Caddyfile preview: the saved project's block against the form's.
   const [preview, setPreview] = useState<{ text: string; key: string } | null>(
@@ -306,8 +356,16 @@ export function ProjectFormScreen({
 
   const guard = useLeaveGuard(userEdited);
 
-  function fail(err: unknown, fallback: string) {
-    setError({ message: plainReason(err, fallback), key: payloadKey });
+  /** Marks what is wrong with the form; true when nothing is. */
+  function check(): boolean {
+    setError(null);
+    const problems = projectProblems(draft);
+    if (Object.keys(problems).length === 0) {
+      reset();
+      return true;
+    }
+    refuse(problems);
+    return false;
   }
 
   /**
@@ -324,20 +382,17 @@ export function ProjectFormScreen({
     const names = fieldsThatDiffer(theirs, baseline).map(
       (k) => FIELD_LABELS[k],
     );
-    const merged = { ...theirs };
-    for (const key of edited) Object.assign(merged, { [key]: draft[key] });
     setSaved(fresh.project);
-    setDraft(merged);
+    setDraft((now) => keepTyped(baseline, now, theirs));
     setPreview(null);
-    setError({
-      message: `Not saved: someone else changed this project meanwhile${names.length ? ` (${names.join(", ")})` : ""}. You see it as it is now, with your own changes kept. Check it, then try again`,
-      key: JSON.stringify(payloadFrom(merged)),
-    });
+    setError(
+      `Not saved: someone else changed this project meanwhile${names.length ? ` (${names.join(", ")})` : ""}. You see it as it is now, with your own changes kept. Check it, then try again`,
+    );
     return true;
   }
 
   async function handlePreview() {
-    setError(null);
+    if (!check()) return;
     const key = payloadKey;
     try {
       const res = await aegisApi.projectPreview(payload);
@@ -353,7 +408,64 @@ export function ProjectFormScreen({
         });
       });
     } catch (err) {
-      fail(err, "Could not make the preview");
+      setError(plainReason(err));
+    }
+  }
+
+  /** The change, or what the server has of it when its answer was lost. */
+  async function update(
+    was: AegisProject,
+    patch: ProjectPatch,
+  ): Promise<{ project: AegisProject; notice?: string }> {
+    // It wants every field, and would not see a colleague's change.
+    if (was.version === undefined) throw new ApiError(426, OLDER_SERVER);
+    try {
+      return await aegisApi.projectUpdate(was.id, patch);
+    } catch (err) {
+      if (isConflict(err) && patch.version !== undefined) {
+        // WebKit sends a PUT again by itself when its answer was lost: then
+        // this refusal is about our own change.
+        const fresh = await aegisApi.projectGet(was.id).catch(() => null);
+        if (
+          fresh?.project.version === patch.version + 1 &&
+          isAsSent(fresh.project, patch)
+        )
+          return fresh;
+      }
+      if (!isUnknownOutcome(err)) throw err;
+      const { found } = await lookAgain(async () => {
+        const { project } = await aegisApi.projectGet(was.id);
+        return project.version > was.version && isAsSent(project, patch)
+          ? project
+          : null;
+      });
+      if (!found) throw err;
+      return { project: found };
+    }
+  }
+
+  async function create(): Promise<AegisProject> {
+    try {
+      return (await aegisApi.projectCreate(payload)).project;
+    } catch (err) {
+      if (!isUnknownOutcome(err)) throw err;
+      const domain = payload.domain.toLowerCase().replace(/\.$/, "");
+      const { found, asked } = await lookAgain(async () => {
+        const { managed } = await aegisApi.projectsList();
+        return managed.find((p) => p.domain === domain) ?? null;
+      });
+      if (found && isAsSent(found, payload)) return found;
+      if (found)
+        throw new ApiError(
+          409,
+          `${domain} is already there, but not as filled in here. Look at it under Projects`,
+        );
+      if (asked)
+        throw new ApiError(
+          0,
+          "The answer was lost, and the project is not there. Try again",
+        );
+      throw err;
     }
   }
 
@@ -364,12 +476,12 @@ export function ProjectFormScreen({
     setSaving(true);
     try {
       if (isEdit && saved) {
-        const res = await aegisApi.projectUpdate(saved.id, {
+        const res = await update(saved, {
           ...patchFrom(baseline, draft),
           version: saved.version,
         });
         setSaved(res.project);
-        setDraft(draftFrom(res.project));
+        setDraft((now) => keepTyped(draft, now, draftFrom(res.project)));
         setEnv(res.project.env ?? []);
         setPreview(null);
         toast.add({
@@ -379,12 +491,15 @@ export function ProjectFormScreen({
         });
         router.refresh();
       } else {
-        const res = await aegisApi.projectCreate(payload);
-        toast.add({
-          type: "success",
-          title: `Created ${res.project.domain}`,
-        });
-        guard.done(`/projects/${res.project.id}`);
+        const project = await create();
+        const fresh = draftFrom(project);
+        const typed = keepTyped(draft, latest.current, fresh);
+        // The new page has no switch for it, only its own Enable button.
+        typed.enabled = fresh.enabled;
+        if (fieldsThatDiffer(typed, fresh).length > 0)
+          carryDraft(project.id, typed);
+        toast.add({ type: "success", title: `Created ${project.domain}` });
+        guard.done(`/projects/${project.id}`);
       }
     } finally {
       savingRef.current = false;
@@ -396,12 +511,13 @@ export function ProjectFormScreen({
     try {
       await performSave();
     } catch (err) {
-      if (!(await takeOver(err))) fail(err, "Could not save the project");
+      if (!(await takeOver(err))) setError(plainSaveReason(err));
     }
   }
 
   function requestSave() {
     if (savingRef.current || saving || (isEdit && !userEdited)) return;
+    if (!check()) return;
     if (saveRisk || opensToAll) setSaveConfirmOpen(true);
     else void save();
   }
@@ -411,15 +527,13 @@ export function ProjectFormScreen({
   // state of it; disabling always goes through.
   async function setProjectEnabled(next: boolean) {
     if (!saved) return;
-    const res = await aegisApi.projectUpdate(
-      saved.id,
+    const res = await update(
+      saved,
       next ? { enabled: true, version: saved.version } : { enabled: false },
     );
     // Fields not edited here follow what the server has now.
-    const now = draftFrom(res.project);
-    for (const key of edited) Object.assign(now, { [key]: draft[key] });
     setSaved(res.project);
-    setDraft(now);
+    setDraft((now) => keepTyped(baseline, now, draftFrom(res.project)));
     setEnv(res.project.env ?? []);
     toast.add({
       type: "success",
@@ -452,6 +566,15 @@ export function ProjectFormScreen({
     }
   }
 
+  const invalid = (key: CheckedField) =>
+    errors[key]
+      ? { "aria-invalid": true, "aria-describedby": `proj-${key}-error` }
+      : {};
+  const fieldError = (key: CheckedField) =>
+    errors[key] ? (
+      <FieldError id={`proj-${key}-error`}>{errors[key]}</FieldError>
+    ) : null;
+
   const routingCard = (
     <Card>
       <CardHeader>
@@ -462,34 +585,49 @@ export function ProjectFormScreen({
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        <Field>
+        <Field
+          data-name="name"
+          data-invalid={Boolean(errors.name) || undefined}
+        >
           <FieldLabel htmlFor="proj-name">Name</FieldLabel>
           <Input
             id="proj-name"
             value={draft.name}
             onChange={(e) => set("name", e.target.value)}
+            {...invalid("name")}
             placeholder="Grafana"
           />
+          {fieldError("name")}
         </Field>
-        <Field>
+        <Field
+          data-name="domain"
+          data-invalid={Boolean(errors.domain) || undefined}
+        >
           <FieldLabel htmlFor="proj-domain">Domain</FieldLabel>
           <Input
             id="proj-domain"
             value={draft.domain}
             onChange={(e) => set("domain", e.target.value)}
+            {...invalid("domain")}
             placeholder={
               serverDomain ? `app.${serverDomain}` : "app.example.com"
             }
           />
+          {fieldError("domain")}
         </Field>
-        <Field>
+        <Field
+          data-name="upstream"
+          data-invalid={Boolean(errors.upstream) || undefined}
+        >
           <FieldLabel htmlFor="proj-upstream">Upstream</FieldLabel>
           <Input
             id="proj-upstream"
             value={draft.upstream}
             onChange={(e) => set("upstream", e.target.value)}
+            {...invalid("upstream")}
             placeholder="127.0.0.1:3000"
           />
+          {fieldError("upstream")}
         </Field>
         <Field>
           <FieldLabel htmlFor="proj-note">Note</FieldLabel>
@@ -749,191 +887,201 @@ export function ProjectFormScreen({
         }
       />
 
-      {isPanel ? (
-        <Alert variant="info">
-          <ShieldAlertIcon aria-hidden />
-          <AlertTitle>This is the panel&apos;s own project</AlertTitle>
-          <AlertDescription>
-            The panel asks before a change that opens it to everyone or may lock
-            you out.
-          </AlertDescription>
-        </Alert>
-      ) : null}
-
-      <form
-        method="dialog"
-        onSubmit={(e) => {
-          e.preventDefault();
-          requestSave();
-        }}
-        noValidate
-        className="grid min-w-0 grid-cols-1 gap-(--card-gap)"
-      >
-        {/* Both columns as tall as the taller one: the last card of each
-            stretches, so switching to public leaves no hole beside Routing. */}
-        <FormGrid
-          className="[&_[data-slot=form-grid]]:items-stretch [&_[data-slot=form-grid]>div]:flex [&_[data-slot=form-grid]>div]:flex-col [&_[data-slot=form-grid]>div>:last-child]:flex-1"
-          left={
-            <>
-              {routingCard}
-              {pathsCard}
-            </>
-          }
-          right={accessCard}
-        />
-
-        {preview ? (
-          <Card ref={previewRef} className="scroll-mt-4">
-            <CardHeader className="flex flex-row items-start justify-between gap-2">
-              <div className="grid gap-1">
-                <CardTitle as="h2">
-                  {isEdit ? "Caddyfile changes" : "Generated Caddyfile"}
-                </CardTitle>
-                <CardDescription>
-                  {previewStale
-                    ? "Out of date: the form changed. Preview again to refresh."
-                    : isEdit
-                      ? stats.added + stats.removed === 0
-                        ? "Saving doesn't change this site's Caddy config."
-                        : `Against the saved config: ${plural(stats.added, "line")} added, ${stats.removed} removed.`
-                      : "What Caddy gets for this site once you create it."}
-                </CardDescription>
-              </div>
-              <CopyButton value={preview.text} label="Caddyfile snippet" />
-            </CardHeader>
-            <CardContent>
-              <CodeBlock
-                size="sm"
-                className={cn(
-                  "transition-opacity duration-150",
-                  previewStale && "opacity-60",
-                )}
-              >
-                <CodeBlockContent className="px-0 group-data-[size=sm]/code-block:px-0">
-                  {diff.map((line, i) => (
-                    <div
-                      key={i}
-                      className={cn(
-                        "flex min-w-fit px-2.5",
-                        line.kind === "add" && "bg-ok-bg text-ok-fg",
-                        line.kind === "del" && "bg-danger-bg text-danger-fg",
-                      )}
-                    >
-                      <span
-                        aria-hidden
-                        className="w-4 shrink-0 text-muted-foreground select-none"
-                      >
-                        {line.kind === "add"
-                          ? "+"
-                          : line.kind === "del"
-                            ? "−"
-                            : " "}
-                      </span>
-                      <span className="sr-only">
-                        {line.kind === "add"
-                          ? "Added: "
-                          : line.kind === "del"
-                            ? "Removed: "
-                            : ""}
-                      </span>
-                      <span className="whitespace-pre">{line.text || " "}</span>
-                    </div>
-                  ))}
-                </CodeBlockContent>
-              </CodeBlock>
-            </CardContent>
-          </Card>
+      <CardStack>
+        {isPanel ? (
+          <Alert variant="info">
+            <ShieldAlertIcon aria-hidden />
+            <AlertTitle>This is the panel&apos;s own project</AlertTitle>
+            <AlertDescription>
+              The panel asks before a change that opens it to everyone or may
+              lock you out.
+            </AlertDescription>
+          </Alert>
         ) : null}
 
-        {env.length > 0 ? (
-          <Card>
-            <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
-              <div>
-                <CardTitle as="h2">App environment</CardTitle>
-                <CardDescription>
-                  Put these lines in the app&apos;s .env. Caddy sends the secret
-                  with every request, so the app can check it before trusting
-                  the user headers. AUTH_MODE is only read by Ashy apps.
-                </CardDescription>
-              </div>
-              {saved ? (
-                <div>
-                  <ActionButton
-                    variant="outline"
-                    className="min-w-34"
-                    icon={
-                      secretEnv ? (
-                        <EyeOffIcon aria-hidden />
-                      ) : (
-                        <EyeIcon aria-hidden />
-                      )
-                    }
-                    onAction={toggleSecret}
-                  >
-                    {secretEnv ? "Hide secret" : "Reveal secret"}
-                  </ActionButton>
+        <form
+          ref={formRef}
+          method="dialog"
+          onSubmit={(e) => {
+            e.preventDefault();
+            requestSave();
+          }}
+          noValidate
+          className="grid min-w-0 grid-cols-1 gap-(--card-gap)"
+        >
+          {/* Both columns as tall as the taller one: the last card of each
+            stretches, so switching to public leaves no hole beside Routing. */}
+          <FormGrid
+            className="[&_[data-slot=form-grid]]:items-stretch [&_[data-slot=form-grid]>div]:flex [&_[data-slot=form-grid]>div]:flex-col [&_[data-slot=form-grid]>div>:last-child]:flex-1"
+            left={
+              <>
+                {routingCard}
+                {pathsCard}
+              </>
+            }
+            right={accessCard}
+          />
+
+          {preview ? (
+            <Card ref={previewRef} className="scroll-mt-4">
+              <CardHeader className="flex flex-row items-start justify-between gap-2">
+                <div className="grid gap-1">
+                  <CardTitle as="h2">
+                    {isEdit ? "Caddyfile changes" : "Generated Caddyfile"}
+                  </CardTitle>
+                  <CardDescription>
+                    {previewStale
+                      ? "Out of date: the form changed. Preview again to refresh."
+                      : isEdit
+                        ? stats.added + stats.removed === 0
+                          ? "Saving doesn't change this site's Caddy config."
+                          : `Against the saved config: ${plural(stats.added, "line")} added, ${stats.removed} removed.`
+                        : "What Caddy gets for this site once you create it."}
+                  </CardDescription>
                 </div>
-              ) : null}
-            </CardHeader>
-            <CardContent>
-              <CodeBlock size="sm">
-                <CodeBlockContent>
-                  {(secretEnv ?? env.map(maskSecret)).join("\n")}
-                </CodeBlockContent>
-                {secretEnv ? (
-                  <div className="absolute top-1.5 right-1.5">
-                    <CopyButton
-                      value={secretEnv.join("\n")}
-                      label="App environment"
-                      size="icon-xs"
-                    />
+                <CopyButton value={preview.text} label="Caddyfile snippet" />
+              </CardHeader>
+              <CardContent>
+                <CodeBlock
+                  size="sm"
+                  className={cn(
+                    "transition-opacity duration-150",
+                    previewStale && "opacity-60",
+                  )}
+                >
+                  <CodeBlockContent className="px-0 group-data-[size=sm]/code-block:px-0">
+                    {diff.map((line, i) => (
+                      <div
+                        key={i}
+                        className={cn(
+                          "flex min-w-fit px-2.5",
+                          line.kind === "add" && "bg-ok-bg text-ok-fg",
+                          line.kind === "del" && "bg-danger-bg text-danger-fg",
+                        )}
+                      >
+                        <span
+                          aria-hidden
+                          className="w-4 shrink-0 text-muted-foreground select-none"
+                        >
+                          {line.kind === "add"
+                            ? "+"
+                            : line.kind === "del"
+                              ? "−"
+                              : " "}
+                        </span>
+                        <span className="sr-only">
+                          {line.kind === "add"
+                            ? "Added: "
+                            : line.kind === "del"
+                              ? "Removed: "
+                              : ""}
+                        </span>
+                        <span className="whitespace-pre">
+                          {line.text || " "}
+                        </span>
+                      </div>
+                    ))}
+                  </CodeBlockContent>
+                </CodeBlock>
+              </CardContent>
+            </Card>
+          ) : null}
+
+          {env.length > 0 ? (
+            <Card>
+              <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
+                <div>
+                  <CardTitle as="h2">App environment</CardTitle>
+                  <CardDescription>
+                    Put these lines in the app&apos;s .env. Caddy sends the
+                    secret with every request, so the app can check it before
+                    trusting the user headers. AUTH_MODE is only read by Ashy
+                    apps.
+                  </CardDescription>
+                </div>
+                {saved ? (
+                  <div>
+                    <ActionButton
+                      variant="outline"
+                      className="min-w-34"
+                      icon={
+                        secretEnv ? (
+                          <EyeOffIcon aria-hidden />
+                        ) : (
+                          <EyeIcon aria-hidden />
+                        )
+                      }
+                      onAction={toggleSecret}
+                    >
+                      {secretEnv ? "Hide secret" : "Reveal secret"}
+                    </ActionButton>
                   </div>
                 ) : null}
-              </CodeBlock>
-            </CardContent>
-          </Card>
-        ) : null}
+              </CardHeader>
+              <CardContent>
+                <CodeBlock size="sm">
+                  <CodeBlockContent>
+                    {(secretEnv ?? env.map(maskSecret)).join("\n")}
+                  </CodeBlockContent>
+                  {secretEnv ? (
+                    <div className="absolute top-1.5 right-1.5">
+                      <CopyButton
+                        value={secretEnv.join("\n")}
+                        label="App environment"
+                        size="icon-xs"
+                      />
+                    </div>
+                  ) : null}
+                </CodeBlock>
+              </CardContent>
+            </Card>
+          ) : null}
 
-        <FormBar
-          form={{
-            isNew: !isEdit,
-            changes,
-            problems: [],
-            otherErrors: visibleError ? [visibleError] : [],
-          }}
-        >
-          {isEdit ? (
-            <Button
+          <FormBar
+            form={{
+              isNew: !isEdit,
+              changes,
+              problems: CHECKED.filter((key) => errors[key]).map((key) => ({
+                name: key,
+                label: FIELD_LABELS[key],
+              })),
+              otherErrors: error ? [error] : [],
+            }}
+          >
+            {isEdit ? (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!userEdited || saving}
+                onClick={() => {
+                  setDraft(draftFrom(saved));
+                  setError(null);
+                  reset();
+                }}
+              >
+                <Undo2Icon aria-hidden />
+                Discard
+              </Button>
+            ) : null}
+            <ActionButton
               type="button"
               variant="outline"
-              disabled={!userEdited || saving}
-              onClick={() => {
-                setDraft(draftFrom(saved));
-                setError(null);
-              }}
+              icon={<FileDiffIcon aria-hidden />}
+              onAction={handlePreview}
             >
-              <Undo2Icon aria-hidden />
-              Discard
-            </Button>
-          ) : null}
-          <ActionButton
-            type="button"
-            variant="outline"
-            icon={<FileDiffIcon aria-hidden />}
-            onAction={handlePreview}
-          >
-            {isEdit ? "Preview changes" : "Preview Caddyfile"}
-          </ActionButton>
-          <ActionButton
-            type="submit"
-            icon={<SaveIcon aria-hidden />}
-            busy={saving}
-            disabled={isEdit && !userEdited}
-          >
-            {isEdit ? "Save" : "Create"}
-          </ActionButton>
-        </FormBar>
-      </form>
+              Preview
+            </ActionButton>
+            <ActionButton
+              type="submit"
+              icon={<SaveIcon aria-hidden />}
+              busy={saving}
+              disabled={isEdit && !userEdited}
+            >
+              {isEdit ? "Save" : "Create"}
+            </ActionButton>
+          </FormBar>
+        </form>
+      </CardStack>
 
       <LeaveGuardDialog
         guard={guard}
@@ -974,7 +1122,7 @@ export function ProjectFormScreen({
           try {
             await performSave();
           } catch (err) {
-            if (!(await takeOver(err))) throw plainError(err);
+            if (!(await takeOver(err))) throw plainThrow(err);
           }
         }}
       />
@@ -997,7 +1145,7 @@ export function ProjectFormScreen({
               try {
                 await setProjectEnabled(false);
               } catch (err) {
-                throw plainError(err);
+                throw plainThrow(err);
               }
             }}
           />
@@ -1017,7 +1165,7 @@ export function ProjectFormScreen({
               try {
                 await aegisApi.projectDelete(saved.id);
               } catch (err) {
-                throw plainError(err);
+                throw plainThrow(err);
               }
               toast.add({ type: "success", title: `Deleted ${saved.domain}` });
               guard.done("/projects");

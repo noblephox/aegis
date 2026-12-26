@@ -17,6 +17,7 @@ import { DataTable, type Columns } from "@/components/kit/data-table";
 import { FilterBar, FilterField } from "@/components/kit/filter-bar";
 import { MultiSelect } from "@/components/kit/multi-select";
 import { PageHeader } from "@/components/kit/page-header";
+import { PhoneRow } from "@/components/kit/phone-row";
 import { SearchInput } from "@/components/kit/search-input";
 import { SelectField } from "@/components/kit/select-field";
 import { EmptyState, NoMatches } from "@/components/kit/states";
@@ -24,12 +25,13 @@ import { StatusBadge, defineStatuses } from "@/components/kit/status-badge";
 import { Tag } from "@/components/kit/tag";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/toast";
+import { useSearchState } from "@/hooks/use-search-state";
 import {
   aegisApi,
   type AegisProject,
   type ExternalSite,
 } from "@/lib/aegis-api";
-import { describeError } from "@/lib/api";
+import { plainReason } from "@/lib/plain-error";
 
 const DOMAIN_RE =
   /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
@@ -70,6 +72,10 @@ const STATUS_OPTIONS = [
   { value: "external", label: "External (Caddyfile)" },
 ];
 
+/** The filters as the address holds them: Back brings them all back. */
+const NO_FILTERS = { q: "", auth: "", group: "", status: "" };
+const listOf = (value: string) => value.split(",").filter(Boolean);
+
 type ProjectRow = {
   id: string;
   kind: "managed" | "external";
@@ -78,6 +84,48 @@ type ProjectRow = {
   upstream: string;
   project?: AegisProject;
 };
+
+/** On a phone: who gets in, how, and where, in plain words. */
+function ProjectPhoneRow({ row }: { row: ProjectRow }) {
+  const p = row.project;
+  if (!p) {
+    return (
+      <PhoneRow
+        mono
+        name={row.domain}
+        badge={<StatusBadge look={STATUS.external} />}
+        facts={["Unmanaged", ...(row.upstream ? [row.upstream] : [])]}
+      />
+    );
+  }
+  const methods = [
+    ...(p.mtls_enabled ? ["mTLS"] : []),
+    ...(p.sso_enabled ? ["SSO"] : []),
+    ...(p.token_enabled ? ["Token"] : []),
+  ].join(", ");
+  const groups = p.groups.join(", ");
+  return (
+    <PhoneRow
+      name={p.name}
+      badge={
+        <StatusBadge look={p.enabled ? STATUS.enabled : STATUS.disabled} />
+      }
+      facts={[
+        ...(p.auth_mode === "public"
+          ? ["Public"]
+          : [
+              !groups
+                ? "No groups"
+                : p.groups_match === "all" && p.groups.length > 1
+                  ? `All of ${groups}`
+                  : groups,
+              methods || "No sign-in method",
+            ]),
+        p.domain,
+      ]}
+    />
+  );
+}
 
 export function ProjectsScreen({
   initialManaged,
@@ -100,10 +148,11 @@ export function ProjectsScreen({
     setManaged(initialManaged);
     setExternal(initialExternal);
   }
-  const [query, setQuery] = useState("");
-  const [authFilters, setAuthFilters] = useState<string[]>([]);
-  const [groupFilters, setGroupFilters] = useState<string[]>([]);
-  const [statusFilter, setStatusFilter] = useState<string | null>(null);
+  const [params, setParams, resetFilters] = useSearchState(NO_FILTERS);
+  const query = params.q;
+  const authFilters = useMemo(() => listOf(params.auth), [params.auth]);
+  const groupFilters = useMemo(() => listOf(params.group), [params.group]);
+  const statusFilter = params.status || null;
 
   async function refresh() {
     try {
@@ -111,7 +160,7 @@ export function ProjectsScreen({
       setManaged(data.managed);
       setExternal(data.external);
     } catch (err) {
-      toast.add({ type: "error", title: describeError(err) });
+      toast.add({ type: "error", title: plainReason(err) });
     }
   }
 
@@ -142,7 +191,7 @@ export function ProjectsScreen({
         kind: "external" as const,
         name: e.domain,
         domain: e.domain,
-        upstream: e.upstreams.join(", ") || "—",
+        upstream: e.upstreams.join(", "),
       })),
     ],
     [managed, external],
@@ -187,13 +236,6 @@ export function ProjectsScreen({
     (groupFilters.length > 0 ? 1 : 0) +
     (statusFilter ? 1 : 0);
 
-  function resetFilters() {
-    setQuery("");
-    setAuthFilters([]);
-    setGroupFilters([]);
-    setStatusFilter(null);
-  }
-
   const filterBar = (
     <FilterBar
       active={activeFilters}
@@ -203,7 +245,7 @@ export function ProjectsScreen({
           id="projects-search"
           aria-label="Search projects"
           value={query}
-          onChange={setQuery}
+          onChange={(q) => setParams({ q })}
           placeholder="Search projects"
         />
       }
@@ -212,7 +254,7 @@ export function ProjectsScreen({
         id="projects-auth"
         label="Auth"
         active={authFilters.length > 0}
-        onClear={() => setAuthFilters([])}
+        onClear={() => setParams({ auth: "" })}
       >
         <MultiSelect
           id="projects-auth"
@@ -220,7 +262,7 @@ export function ProjectsScreen({
           icon={<LockIcon aria-hidden />}
           noun="methods"
           value={authFilters}
-          onChange={setAuthFilters}
+          onChange={(next) => setParams({ auth: next.join(",") })}
           options={AUTH_OPTIONS}
         />
       </FilterField>
@@ -228,7 +270,7 @@ export function ProjectsScreen({
         id="projects-group"
         label="Group"
         active={groupFilters.length > 0}
-        onClear={() => setGroupFilters([])}
+        onClear={() => setParams({ group: "" })}
       >
         <MultiSelect
           id="projects-group"
@@ -236,7 +278,7 @@ export function ProjectsScreen({
           icon={<LayersIcon aria-hidden />}
           noun="groups"
           value={groupFilters}
-          onChange={setGroupFilters}
+          onChange={(next) => setParams({ group: next.join(",") })}
           options={groupOptions}
         />
       </FilterField>
@@ -244,14 +286,14 @@ export function ProjectsScreen({
         id="projects-status"
         label="Status"
         active={statusFilter !== null}
-        onClear={() => setStatusFilter(null)}
+        onClear={() => setParams({ status: "" })}
       >
         <SelectField
           id="projects-status"
           labelledBy="projects-status-label"
           icon={<SignalIcon aria-hidden />}
           value={statusFilter}
-          onValueChange={setStatusFilter}
+          onValueChange={(next) => setParams({ status: next ?? "" })}
           options={STATUS_OPTIONS}
         />
       </FilterField>
@@ -308,7 +350,9 @@ export function ProjectsScreen({
         header: "Upstream",
         meta: { width: "fit", priority: 4 },
         cell: ({ row }) => (
-          <span className="font-mono text-xs">{row.original.upstream}</span>
+          <span className="font-mono text-xs">
+            {row.original.upstream || "—"}
+          </span>
         ),
       },
       {
@@ -389,6 +433,7 @@ export function ProjectsScreen({
       />
 
       <DataTable
+        urlState
         data={rows}
         columns={columns}
         getRowId={(r) => r.id}
@@ -400,6 +445,7 @@ export function ProjectsScreen({
         ])}
         rowHref={(r) => (r.project ? `/projects/${r.project.id}` : "")}
         rowLabel={(r) => `Open ${r.name}`}
+        mobileRow={(r) => <ProjectPhoneRow row={r} />}
         filters={filterBar}
         empty={
           activeFilters > 0 ? (
