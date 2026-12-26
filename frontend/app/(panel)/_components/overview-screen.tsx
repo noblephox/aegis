@@ -67,7 +67,7 @@ import {
 } from "@/lib/expiry";
 import { day, num, plural } from "@/lib/format";
 import type { OperatorContext } from "@/lib/lockout";
-import { plainError } from "@/lib/plain-error";
+import { caddyWaitReason, plainError } from "@/lib/plain-error";
 import { toast } from "@/components/ui/toast";
 
 const HEALTH = defineStatuses({
@@ -151,7 +151,7 @@ function attentionItems(
       key: "caddy-waiting",
       icon: GlobeIcon,
       title: "Caddy does not have the latest changes",
-      detail: "Sites still follow the old rules. Aegis keeps trying",
+      detail: `${caddyWaitReason(status.caddy_sync.reason)}. Aegis keeps trying`,
       look: ATTENTION.waiting,
       href: "/audit",
       rank: 0,

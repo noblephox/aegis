@@ -374,6 +374,7 @@ export function ProjectFormScreen({
         toast.add({
           type: "success",
           title: `Saved ${res.project.domain}`,
+          description: res.notice,
         });
         router.refresh();
       } else {

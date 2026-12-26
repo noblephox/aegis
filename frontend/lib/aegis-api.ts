@@ -251,14 +251,17 @@ export function createAegisApi(fetchFn: Fetcher) {
       }),
 
     ssoGet: (init?: RequestOptions) => fetchFn<SSOConfig>("/sso", init),
-    ssoEnable: (host: string, sessionTtlSec: number, portalPort: number) =>
+    /** A lifetime or port that is left out stays as it is. */
+    ssoSet: (body: {
+      host: string;
+      session_ttl_sec?: number;
+      portal_port?: number;
+      /** Use the portal at once, without waiting for it to answer. */
+      activate?: boolean;
+    }) =>
       fetchFn<SSOSetupResponse>("/sso", {
         method: "PUT",
-        body: JSON.stringify({
-          host,
-          session_ttl_sec: sessionTtlSec,
-          portal_port: portalPort,
-        }),
+        body: JSON.stringify(body),
       }),
     ssoDisable: () => fetchFn<SSOConfig>("/sso", { method: "DELETE" }),
 

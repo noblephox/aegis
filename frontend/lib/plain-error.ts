@@ -1,4 +1,4 @@
-import { ApiError, errorReason } from "@/lib/api";
+import { ApiError, SESSION_ENDED, errorReason } from "@/lib/api";
 
 /** What Caddy itself said, out of the status line and JSON around it. */
 function caddyWords(raw: string): string {
@@ -13,6 +13,15 @@ function caddyWords(raw: string): string {
   return text
     .replace(/^(loading config|adapting config using caddyfile adapter): /i, "")
     .trim();
+}
+
+/** Why Caddy does not have the latest changes, as GET /status says it. */
+export function caddyWaitReason(reason = ""): string {
+  const refused = /^Caddy refuses its config: ([\s\S]*)$/.exec(reason);
+  if (refused) return `Caddy refuses its config: ${caddyWords(refused[1])}`;
+  return reason.startsWith("Caddy cannot be reached")
+    ? "Caddy cannot be reached"
+    : reason;
 }
 
 /** The API's words for the CLI and for JSON fields, as this panel names them. */
@@ -40,6 +49,8 @@ export function plainReason(
   error: unknown,
   fallback = "Could not do that. Try again",
 ): string {
+  // Also with a certificate, where the kit cannot know that it means this.
+  if (error instanceof ApiError && error.status === 401) return SESSION_ENDED;
   const text = errorReason(error, fallback);
   const refused = /caddy reload failed \(\d+\):\s*([\s\S]*)$/i.exec(text);
   if (refused)

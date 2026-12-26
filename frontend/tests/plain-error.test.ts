@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { ApiError, BACKEND_DOWN } from "@/lib/api";
-import { plainError, plainReason } from "@/lib/plain-error";
+import { ApiError, BACKEND_DOWN, SESSION_ENDED } from "@/lib/api";
+import { caddyWaitReason, plainError, plainReason } from "@/lib/plain-error";
 
 describe("plainReason", () => {
   it("never shows a bare status", () => {
@@ -25,6 +25,21 @@ describe("plainReason", () => {
     ]) {
       expect(plainReason(new ApiError(400, raw))).not.toMatch(/--|_mb/);
     }
+  });
+  it("says that the session ended, and what a full disk needs", () => {
+    expect(plainReason(new ApiError(401, "Authentication required."))).toBe(
+      SESSION_ENDED,
+    );
+    const full = "The disk is full, so nothing was changed.";
+    expect(plainReason(new ApiError(507, full))).toBe(full);
+  });
+  it("says why Caddy is behind without sockets and JSON", () => {
+    expect(
+      caddyWaitReason("Caddy cannot be reached: dial unix /run/x: no such file"),
+    ).toBe("Caddy cannot be reached");
+    expect(caddyWaitReason('Caddy refuses its config: {"error":"bad"}')).toBe(
+      "Caddy refuses its config: bad",
+    );
   });
   it("keeps an unknown outcome as it is for the dialog", () => {
     const err = new ApiError(504, "x", undefined, true);

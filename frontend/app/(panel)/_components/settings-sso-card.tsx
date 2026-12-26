@@ -114,6 +114,7 @@ export function SettingsSSOCard({
   const [env, setEnv] = useState<string[] | null>(null);
   const [offOpen, setOffOpen] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
+  const [nowOpen, setNowOpen] = useState(false);
 
   const stored = valuesOf(sso, domain);
   const values = { ...stored, ...typed };
@@ -130,24 +131,18 @@ export function SettingsSSOCard({
     sso.state === "active" &&
     (edited.includes("host") || edited.includes("port"));
 
-  async function put(next: Values) {
-    // The stored lifetime goes back exactly as it was unless it was edited.
-    const seconds =
-      next.lifetime.trim() === stored.lifetime && sso.session_ttl_sec
-        ? sso.session_ttl_sec
-        : (parseLifetime(next.lifetime) ?? 0);
-    const updated = await aegisApi.ssoEnable(
-      next.host.trim(),
-      seconds,
-      Number(next.port),
-    );
-    setSSO(updated);
-    return updated;
-  }
-
   async function save() {
     const was = sso.state;
-    const updated = await put(values);
+    const updated = await aegisApi.ssoSet({
+      host: values.host.trim(),
+      ...(was === "off" || edited.includes("lifetime")
+        ? { session_ttl_sec: parseLifetime(values.lifetime) ?? undefined }
+        : {}),
+      ...(was === "off" || edited.includes("port")
+        ? { portal_port: Number(values.port) }
+        : {}),
+    });
+    setSSO(updated);
     setTyped({});
     setFailure(null);
     if (updated.state !== "active" || moves) setEnv(updated.env);
@@ -177,7 +172,7 @@ export function SettingsSSOCard({
 
   async function showEnv() {
     try {
-      setEnv((await put(stored)).env);
+      setEnv((await aegisApi.ssoSet({ host: stored.host })).env);
     } catch (err) {
       toast.add({ type: "error", title: plainReason(err) });
     }
@@ -306,6 +301,11 @@ export function SettingsSSOCard({
             >
               {env ? "Hide .env" : "Show .env"}
             </ActionButton>
+            {sso.state === "waiting" ? (
+              <Button variant="outline" onClick={() => setNowOpen(true)}>
+                Switch now
+              </Button>
+            ) : null}
             <Button variant="outline" onClick={() => setOffOpen(true)}>
               Turn off
             </Button>
@@ -353,6 +353,34 @@ export function SettingsSSOCard({
           } catch (err) {
             throw plainError(err);
           }
+        }}
+      />
+      <ConfirmDialog
+        open={nowOpen}
+        onOpenChange={setNowOpen}
+        title="Switch to the portal without waiting?"
+        description={
+          <LockoutNote
+            title="This may lock you out of the panel"
+            reasons={
+              method === "basic" || method === "sso"
+                ? ["You signed in with your SSO password yourself."]
+                : []
+            }
+          >
+            Only for a portal of your own that does not answer Aegis. SSO
+            projects send people to {sso.host} right away, and nobody can sign in
+            with SSO if it does not run.
+          </LockoutNote>
+        }
+        action="Switch now"
+        onConfirm={async () => {
+          try {
+            setSSO(await aegisApi.ssoSet({ host: sso.host, activate: true }));
+          } catch (err) {
+            throw plainError(err);
+          }
+          toast.add({ type: "success", title: "SSO projects use the portal" });
         }}
       />
       <ConfirmDialog
