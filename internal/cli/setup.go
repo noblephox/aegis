@@ -366,7 +366,11 @@ port, or session lifetime.`,
 			if err != nil {
 				return err
 			}
-			// Running it again starts from the current settings.
+			target := envTarget(cmd, envPath, defaultSSOEnv)
+			if err := checkTarget(target); err != nil {
+				return err
+			}
+			// Running it again starts from the current settings, or the last ones.
 			var cur store.SSOConfig
 			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodGet, "/api/v1/sso", nil, &cur); err != nil {
 				return err
@@ -398,7 +402,6 @@ port, or session lifetime.`,
 			}, &resp); err != nil {
 				return err
 			}
-			target := envTarget(cmd, envPath, defaultSSOEnv)
 			if f.asJSON {
 				if target != "" {
 					if err := upsertEnvFile(target, envMap(resp.Env), ssoEnvKeys); err != nil {

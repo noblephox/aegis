@@ -259,6 +259,9 @@ func newCACmd(f *appFlags) *cobra.Command {
 			}
 			toStdout := outPath == "" || outPath == "-"
 			if !toStdout {
+				if err := checkTarget(outPath); err != nil {
+					return err
+				}
 				if err := ca.WriteFileAtomic(outPath, raw, 0o644); err != nil {
 					return err
 				}
@@ -452,6 +455,9 @@ func newBackupCmd(f *appFlags) *cobra.Command {
 			if outPath == "" {
 				return fmt.Errorf("-o is required (e.g. -o aegis-backup.enc)")
 			}
+			if err := checkTarget(outPath); err != nil {
+				return err
+			}
 			pass, err := readSecret(secretPrompt{label: "Backup passphrase", noun: "passphrases", confirm: true}, passFile)
 			if err != nil {
 				return err
@@ -517,6 +523,9 @@ func newRestoreCmd(f *appFlags) *cobra.Command {
 // upsertEnvFile sets keys in a .env file, keeping its other lines and
 // comments; keys not yet in it are appended in the given order.
 func upsertEnvFile(path string, updates map[string]string, order []string) error {
+	if err := checkTarget(path); err != nil {
+		return err
+	}
 	var lines []string
 	if raw, err := os.ReadFile(path); err == nil {
 		lines = strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
@@ -546,6 +555,15 @@ func upsertEnvFile(path string, updates map[string]string, order []string) error
 	}
 	content := strings.Join(out, "\n") + "\n"
 	return ca.WriteFileAtomic(path, []byte(content), 0o600)
+}
+
+// checkTarget refuses to write over anything but a normal file. Files are
+// written by renaming, so -o /dev/null as root would replace the device.
+func checkTarget(path string) error {
+	if fi, err := os.Stat(path); err == nil && !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a normal file; choose another path", path)
+	}
+	return nil
 }
 
 // Execute runs the CLI; kept for callers that print errors themselves.
