@@ -24,6 +24,7 @@ const (
 	rememberFor     = 8 * time.Hour
 	knownAddressFor = 7 * 24 * time.Hour
 	maxSignIns      = 4096
+	maxWrong        = 4096
 	maxNameLen      = 128
 	waitForSlot     = 2 * time.Second
 
@@ -61,6 +62,13 @@ type signIn struct {
 	lastGuess [32]byte
 }
 
+// wrongPassword is the last one that failed for a name from an address.
+type wrongPassword struct {
+	digest [32]byte
+	hash   string // the stored hash it did not match, empty without a user
+	at     time.Time
+}
+
 type passwordCheck struct {
 	done chan struct{}
 	res  PasswordResult
@@ -84,6 +92,7 @@ type PasswordChecker struct {
 
 	mu       sync.Mutex
 	signIns  map[string]*signIn
+	wrong    map[string]wrongPassword
 	inflight map[string]*passwordCheck
 }
 
@@ -97,6 +106,7 @@ func NewPasswordChecker(st *store.Store) *PasswordChecker {
 		byName:    NewFailureLimiter(nameFailures, failureWindow),
 		guesses:   NewFailureLimiter(refusedGuesses, failureWindow),
 		signIns:   make(map[string]*signIn),
+		wrong:     make(map[string]wrongPassword),
 		inflight:  make(map[string]*passwordCheck),
 	}
 	_, _ = rand.Read(c.digestKey[:])
@@ -125,6 +135,11 @@ func (c *PasswordChecker) Check(ctx context.Context, name, password, clientIP st
 		if guessed, _ := c.guesses.RetryAfter(pair, now); !guessed {
 			return PasswordResult{Status: PasswordOK, User: user, Actor: user.Username}
 		}
+	}
+	// A program with an old password sends it again and again. That is no
+	// guessing: it is refused, but must not use up its owner's tries.
+	if !remembered && c.knownWrong(pair, digest, passwordHash(user), now) {
+		return PasswordResult{Status: PasswordWrong, Actor: actorName(user)}
 	}
 	if res, limited := c.limited(name, address, pair, user, now); limited {
 		if !remembered {
@@ -209,6 +224,7 @@ func (c *PasswordChecker) run(name, password, address, pair string, digest [32]b
 			c.byAddress.RecordFailure(address, now)
 			c.byPair.RecordFailure(pair, now)
 			c.byName.RecordFailure(name, now)
+			c.rememberWrong(pair, digest, hash, now)
 			return PasswordResult{Status: PasswordWrong, Actor: actorName(user), Detail: "invalid credentials"}
 		}
 		c.byPair.Reset(pair)
@@ -296,6 +312,25 @@ func (c *PasswordChecker) remember(pair string, digest [32]byte, hash string, no
 		delete(c.signIns, oldest)
 	}
 	c.signIns[pair] = &signIn{digest: digest, hash: hash, at: now}
+}
+
+func (c *PasswordChecker) knownWrong(pair string, digest [32]byte, hash string, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	w, ok := c.wrong[pair]
+	return ok && w.hash == hash && now.Sub(w.at) < rememberFor && hmac.Equal(w.digest[:], digest[:])
+}
+
+func (c *PasswordChecker) rememberWrong(pair string, digest [32]byte, hash string, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.wrong[pair]; !ok && len(c.wrong) >= maxWrong {
+		for k := range c.wrong { // any one: losing it costs one more check
+			delete(c.wrong, k)
+			break
+		}
+	}
+	c.wrong[pair] = wrongPassword{digest: digest, hash: hash, at: now}
 }
 
 func (c *PasswordChecker) countGuess(pair string, digest [32]byte, now time.Time) {

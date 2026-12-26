@@ -63,11 +63,17 @@ func TestPasswordLimits(t *testing.T) {
 	want("first sign-in", check(c, "alice", testPassword, office), PasswordOK)
 
 	// A stranger who knows the name keeps out only himself.
-	for range pairFailures {
-		want("wrong password", check(c, "alice", "wrong-password", stranger), PasswordWrong)
+	for i := range pairFailures {
+		want("wrong password", check(c, "alice", fmt.Sprint("wrong-", i), stranger), PasswordWrong)
 	}
 	want("stranger at his limit", check(c, "alice", testPassword, stranger), PasswordLimited)
 	want("same name, other address", check(c, "alice", testPassword, phone), PasswordOK)
+
+	// A program that repeats one old password does not use up the tries.
+	for range addressFailures + 1 {
+		want("same wrong password again", check(c, "alice", "old-password", "192.0.2.77"), PasswordWrong)
+	}
+	want("right one beside it", check(c, "alice", testPassword, "192.0.2.77"), PasswordOK)
 
 	// A colleague's failures close the address for new sign-ins only.
 	for range addressFailures {

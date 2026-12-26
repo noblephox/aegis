@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -384,11 +385,11 @@ func TestVerifySSOBasicAuthFallback(t *testing.T) {
 		t.Fatalf("expected immediate 401 after password rotation, got %d", rec.Code)
 	}
 
-	// 9. Rate limiting kicks in after repeated Basic Auth failures (8 per user)
+	// 9. Rate limiting kicks in after repeated Basic Auth failures (8 different ones per user)
 	for i := 0; i < 8; i++ {
 		r := doVerify("grafana.example.com", "/", "text/html", func(req *http.Request) {
 			req.Header.Set("X-Forwarded-For", "198.51.100.99")
-			req.Header.Set("Authorization", basicHeader("bob", "wrong-password-123"))
+			req.Header.Set("Authorization", basicHeader("bob", fmt.Sprint("wrong-password-", i)))
 		})
 		if r.Code != http.StatusUnauthorized {
 			t.Fatalf("attempt %d: expected 401, got %d", i+1, r.Code)
