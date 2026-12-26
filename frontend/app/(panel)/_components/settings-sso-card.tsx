@@ -1,0 +1,380 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { GlobeLockIcon, HourglassIcon } from "lucide-react";
+
+import { LockoutNote } from "@/app/(panel)/_components/lockout-note";
+import { ActionButton } from "@/components/kit/action-button";
+import { ConfirmDialog } from "@/components/kit/confirm-dialog";
+import { FieldRow } from "@/components/kit/form-layout";
+import { StatusBadge, defineStatuses } from "@/components/kit/status-badge";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  CodeBlock,
+  CodeBlockContent,
+  CodeBlockCopyButton,
+  CodeBlockHeader,
+  CodeBlockTitle,
+} from "@/components/ui/code-block";
+import {
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldLabel,
+} from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { toast } from "@/components/ui/toast";
+import { usePoll } from "@/hooks/use-poll";
+import { aegisApi, type SSOConfig } from "@/lib/aegis-api";
+import { formatLifetime, parseLifetime } from "@/lib/lifetime";
+import type { AuthMethod } from "@/lib/lockout";
+import { plainError, plainReason } from "@/lib/plain-error";
+
+const STATE = defineStatuses({
+  off: { tone: "neutral", label: "Off" },
+  waiting: { tone: "warn", label: "Waiting" },
+  active: { tone: "ok", label: "Active" },
+});
+
+const START = "cd /opt/aegis-sso && sudo docker compose up -d";
+
+type Values = { host: string; lifetime: string; port: string };
+type Errors = Partial<Record<keyof Values, string>>;
+
+export const SSO_LABELS: Record<keyof Values, string> = {
+  host: "Portal hostname",
+  lifetime: "Session lifetime",
+  port: "Portal port",
+};
+
+function valuesOf(sso: SSOConfig, domain: string): Values {
+  return {
+    host: sso.host || (domain ? `auth.${domain}` : ""),
+    lifetime: formatLifetime(sso.session_ttl_sec || 604_800),
+    port: String(sso.portal_port || 3200),
+  };
+}
+
+function check(values: Values): Errors {
+  const errors: Errors = {};
+  if (!values.host.trim()) errors.host = "Enter a hostname";
+  if (parseLifetime(values.lifetime) === null)
+    errors.lifetime = "Between 5m and 90d, like 90m, 12h or 7d";
+  const port = Number(values.port);
+  if (!/^\d+$/.test(values.port.trim()) || port < 1 || port > 65535)
+    errors.port = "A number from 1 to 65535";
+  return errors;
+}
+
+/** Asks for the state while the portal is not running yet. */
+function WatchPortal({ onState }: { onState: (sso: SSOConfig) => void }) {
+  const { data } = usePoll((signal) => aegisApi.ssoGet({ signal }), {
+    every: 4000,
+  });
+  useEffect(() => {
+    if (data) onState(data);
+    // Only a new answer counts, not a new callback.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
+  return null;
+}
+
+export function SettingsSSOCard({
+  domain,
+  initial,
+  method,
+  onEdits,
+}: {
+  domain: string;
+  initial: SSOConfig;
+  /** How the operator signed in. */
+  method: AuthMethod | null;
+  /** Names of the fields with unsaved text. */
+  onEdits: (labels: string[]) => void;
+}) {
+  const [sso, setSSO] = useState(initial);
+  const [prevInitial, setPrevInitial] = useState(initial);
+  if (prevInitial !== initial) {
+    setPrevInitial(initial);
+    setSSO(initial);
+  }
+  // Only what was typed; every other field follows the server.
+  const [typed, setTyped] = useState<Partial<Values>>({});
+  const [errors, setErrors] = useState<Errors>({});
+  const [failure, setFailure] = useState<string | null>(null);
+  const [env, setEnv] = useState<string[] | null>(null);
+  const [offOpen, setOffOpen] = useState(false);
+  const [moveOpen, setMoveOpen] = useState(false);
+
+  const stored = valuesOf(sso, domain);
+  const values = { ...stored, ...typed };
+  const edited = (Object.keys(SSO_LABELS) as (keyof Values)[]).filter(
+    (key) => values[key].trim() !== stored[key],
+  );
+  const editedKey = edited.join();
+  useEffect(() => {
+    onEdits(edited.map((key) => SSO_LABELS[key]));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editedKey]);
+
+  const moves =
+    sso.state === "active" &&
+    (edited.includes("host") || edited.includes("port"));
+
+  async function put(next: Values) {
+    // The stored lifetime goes back exactly as it was unless it was edited.
+    const seconds =
+      next.lifetime.trim() === stored.lifetime && sso.session_ttl_sec
+        ? sso.session_ttl_sec
+        : (parseLifetime(next.lifetime) ?? 0);
+    const updated = await aegisApi.ssoEnable(
+      next.host.trim(),
+      seconds,
+      Number(next.port),
+    );
+    setSSO(updated);
+    return updated;
+  }
+
+  async function save() {
+    const was = sso.state;
+    const updated = await put(values);
+    setTyped({});
+    setFailure(null);
+    if (updated.state !== "active" || moves) setEnv(updated.env);
+    toast.add({
+      type: "success",
+      title:
+        was === "off"
+          ? "SSO portal set up. Start it now"
+          : "Saved the SSO portal settings",
+    });
+  }
+
+  async function submit() {
+    const found = check(values);
+    setErrors(found);
+    if (Object.keys(found).length > 0) return;
+    if (moves) {
+      setMoveOpen(true);
+      return;
+    }
+    try {
+      await save();
+    } catch (err) {
+      setFailure(plainReason(err));
+    }
+  }
+
+  async function showEnv() {
+    try {
+      setEnv((await put(stored)).env);
+    } catch (err) {
+      toast.add({ type: "error", title: plainReason(err) });
+    }
+  }
+
+  const input = (key: keyof Values, id: string) => ({
+    id,
+    value: values[key],
+    "aria-invalid": errors[key] ? true : undefined,
+    "aria-describedby": `${id}-note`,
+    autoComplete: "off",
+    onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
+      setTyped((t) => ({ ...t, [key]: e.target.value }));
+      setErrors((x) => ({ ...x, [key]: undefined }));
+      setFailure(null);
+    },
+  });
+  const note = (key: keyof Values, id: string, text?: string) =>
+    errors[key] ? (
+      <FieldError id={`${id}-note`}>{errors[key]}</FieldError>
+    ) : text ? (
+      <FieldDescription id={`${id}-note`}>{text}</FieldDescription>
+    ) : null;
+
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex items-center justify-between gap-2">
+          <CardTitle as="h2" className="flex items-center gap-2">
+            <GlobeLockIcon className="size-4" aria-hidden />
+            SSO portal
+          </CardTitle>
+          <StatusBadge look={STATE[sso.state]} />
+        </div>
+        <CardDescription>
+          Optional. A sign-in page of its own: one sign-in counts for every SSO
+          project under {sso.cookie_domain || `.${domain || "domain"}`}. Without
+          it, the browser asks for the password.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex-1">
+        <form
+          method="dialog"
+          noValidate
+          className="grid min-w-0 grid-cols-1 gap-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (sso.state === "off" || edited.length > 0) void submit();
+          }}
+        >
+          <Field data-invalid={errors.host ? true : undefined}>
+            <FieldLabel htmlFor="sso-host">{SSO_LABELS.host}</FieldLabel>
+            <Input {...input("host", "sso-host")} />
+            {note("host", "sso-host")}
+          </Field>
+          <FieldRow>
+            <Field data-invalid={errors.lifetime ? true : undefined}>
+              <FieldLabel htmlFor="sso-ttl">{SSO_LABELS.lifetime}</FieldLabel>
+              <Input {...input("lifetime", "sso-ttl")} />
+              {note("lifetime", "sso-ttl", "Like 90m, 12h or 7d. Default: 7d.")}
+            </Field>
+            <Field data-invalid={errors.port ? true : undefined}>
+              <FieldLabel htmlFor="sso-port">{SSO_LABELS.port}</FieldLabel>
+              <Input {...input("port", "sso-port")} inputMode="numeric" />
+              {note("port", "sso-port", "On 127.0.0.1. Default: 3200.")}
+            </Field>
+          </FieldRow>
+          {failure ? <FieldError>{failure}</FieldError> : null}
+
+          {sso.state === "waiting" ? (
+            <Alert variant="info">
+              <HourglassIcon aria-hidden />
+              <AlertTitle>Waiting for the portal</AlertTitle>
+              <AlertDescription>
+                {sso.reason ? `${sso.reason} ` : null}
+                Until it runs, people keep the browser&apos;s password prompt.
+                Then Aegis switches to the portal by itself.
+              </AlertDescription>
+            </Alert>
+          ) : null}
+
+          {/* Enter sends a form with several fields only when it has a submit button. */}
+          <button type="submit" hidden />
+
+          {env ? (
+            <CodeBlock size="sm">
+              <CodeBlockHeader>
+                <CodeBlockTitle>/opt/aegis-sso/.env</CodeBlockTitle>
+                <CodeBlockCopyButton
+                  className="ml-auto"
+                  value={env.join("\n")}
+                  label="Portal .env"
+                />
+              </CodeBlockHeader>
+              <CodeBlockContent>{env.join("\n")}</CodeBlockContent>
+            </CodeBlock>
+          ) : null}
+          {sso.state === "waiting" || (env && sso.state !== "off") ? (
+            <CodeBlock size="sm">
+              <CodeBlockHeader>
+                <CodeBlockTitle>
+                  {sso.state === "waiting" ? "Start it" : "Restart it"}
+                </CodeBlockTitle>
+                <CodeBlockCopyButton
+                  className="ml-auto"
+                  value={START}
+                  label="start command"
+                />
+              </CodeBlockHeader>
+              <CodeBlockContent>{START}</CodeBlockContent>
+            </CodeBlock>
+          ) : null}
+        </form>
+      </CardContent>
+      <CardFooter className="mt-auto flex-wrap gap-2">
+        {sso.state === "off" ? (
+          <ActionButton onAction={submit}>Set up SSO portal</ActionButton>
+        ) : (
+          <>
+            <ActionButton onAction={submit} disabled={edited.length === 0}>
+              Save
+            </ActionButton>
+            <ActionButton
+              variant="outline"
+              onAction={env ? () => setEnv(null) : showEnv}
+            >
+              {env ? "Hide .env" : "Show .env"}
+            </ActionButton>
+            <Button variant="outline" onClick={() => setOffOpen(true)}>
+              Turn off
+            </Button>
+          </>
+        )}
+      </CardFooter>
+
+      {sso.state === "waiting" ? (
+        <WatchPortal
+          key={`${sso.host}:${sso.portal_port}`}
+          onState={(next) => {
+            setSSO(next);
+            if (next.state === "active") {
+              setEnv(null);
+              toast.add({
+                type: "success",
+                title: `SSO portal is running at ${next.host}`,
+              });
+            }
+          }}
+        />
+      ) : null}
+
+      <ConfirmDialog
+        open={moveOpen}
+        onOpenChange={setMoveOpen}
+        title="Move the SSO portal?"
+        description={
+          <LockoutNote
+            title="This may lock you out of the panel"
+            reasons={
+              method === "sso"
+                ? ["You signed in through the portal yourself."]
+                : []
+            }
+          >
+            People are sent to {values.host.trim()}, port {values.port.trim()},
+            right away. Nobody can sign in with SSO until the portal runs there.
+          </LockoutNote>
+        }
+        action="Move the portal"
+        onConfirm={async () => {
+          try {
+            await save();
+          } catch (err) {
+            throw plainError(err);
+          }
+        }}
+      />
+      <ConfirmDialog
+        open={offOpen}
+        onOpenChange={setOffOpen}
+        title="Turn off the SSO portal?"
+        description={
+          sso.state === "waiting"
+            ? "Aegis stops waiting for it. People keep the browser's password prompt."
+            : `Everyone signed in through it is signed out${method === "sso" ? ", you too" : ""}. SSO projects then use the browser's password prompt, with the same passwords. Stop the portal's container afterwards.`
+        }
+        action="Turn off"
+        onConfirm={async () => {
+          try {
+            setSSO(await aegisApi.ssoDisable());
+          } catch (err) {
+            throw plainError(err);
+          }
+          setEnv(null);
+          toast.add({ type: "success", title: "Turned off the SSO portal" });
+        }}
+      />
+    </Card>
+  );
+}
