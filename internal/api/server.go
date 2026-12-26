@@ -563,13 +563,26 @@ func rotationOpen(users []string) error {
 	}
 }
 
+// ssoResponse carries the portal's .env only when it was asked for or just set.
+type ssoResponse struct {
+	store.SSOConfig
+	Env []string `json:"env,omitempty"`
+}
+
+// handleSSOGet tells the settings, with ?reveal_secret=1 also the portal's
+// .env. A portal that is turned off has none.
 func (s *Server) handleSSOGet(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.ssoConfig(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, cfg)
+	resp := ssoResponse{SSOConfig: cfg}
+	if r.URL.Query().Get("reveal_secret") == "1" && cfg.State != store.SSOOff {
+		w.Header().Set("Cache-Control", "no-store")
+		resp.Env = ssoEnvLines(cfg)
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // ssoEnvLines is what the aegis-sso portal app needs in its .env.
@@ -582,6 +595,8 @@ func ssoEnvLines(cfg store.SSOConfig) []string {
 	}
 }
 
+// handleSSOPut sets the portal up, or changes one that is: what is left out
+// stays as it is. Without a host it never turns a portal on.
 func (s *Server) handleSSOPut(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Host          string `json:"host"`
@@ -593,10 +608,13 @@ func (s *Server) handleSSOPut(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	host, err := caddy.ValidateDomain(body.Host)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
+	named := ""
+	if strings.TrimSpace(body.Host) != "" {
+		var err error
+		if named, err = caddy.ValidateDomain(body.Host); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	if ttl := body.SessionTTLSec; ttl != 0 && (ttl < 300 || ttl > 90*24*3600) {
 		writeErr(w, http.StatusBadRequest, "session lifetime must be between 5 minutes and 90 days")
@@ -613,6 +631,17 @@ func (s *Server) handleSSOPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ok := s.change(w, r, func(t *store.Store) error {
+		prev, err := t.GetSSOConfig(ctx)
+		if err != nil {
+			return err
+		}
+		host := named
+		if host == "" {
+			if prev.State == store.SSOOff {
+				return &apiError{status: http.StatusConflict, detail: "The SSO portal is turned off, so nothing was changed. Set it up with a hostname first."}
+			}
+			host = prev.Host
+		}
 		domain, err := t.GetDomain(ctx)
 		if err != nil {
 			return err
@@ -623,10 +652,6 @@ func (s *Server) handleSSOPut(w http.ResponseWriter, r *http.Request) {
 		if existing, err := t.GetProjectByDomain(ctx, host); err == nil {
 			return &apiError{status: http.StatusConflict, detail: fmt.Sprintf("host %q is already used by project %q", host, existing.Name)}
 		} else if !errors.Is(err, store.ErrNotFound) {
-			return err
-		}
-		prev, err := t.GetSSOConfig(ctx)
-		if err != nil {
 			return err
 		}
 		next := store.SSOConfig{State: store.SSOWaiting, Host: host, SessionTTLSec: body.SessionTTLSec, PortalPort: body.PortalPort, PortalSecret: prev.PortalSecret}
@@ -668,10 +693,7 @@ func (s *Server) handleSSOPut(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, struct {
-		store.SSOConfig
-		Env []string `json:"env"`
-	}{updated, ssoEnvLines(updated)})
+	writeJSON(w, http.StatusOK, ssoResponse{updated, ssoEnvLines(updated)})
 }
 
 func (s *Server) handleSSODelete(w http.ResponseWriter, r *http.Request) {
