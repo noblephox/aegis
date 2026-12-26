@@ -103,6 +103,9 @@ func ValidatePublicPath(raw string) (string, error) {
 	if strings.Contains(p, "..") {
 		return "", fmt.Errorf("public path %q must not contain '..'", p)
 	}
+	if strings.Contains(p, "//") || strings.Contains(p+"/", "/./") {
+		return "", fmt.Errorf("public path %q must not contain '//' or '/./'", p)
+	}
 	return p, nil
 }
 
