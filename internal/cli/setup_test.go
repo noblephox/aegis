@@ -293,3 +293,21 @@ func TestRestoreRefusesWhileInUse(t *testing.T) {
 	defer func() { _ = holder.Process.Kill(); _ = holder.Wait() }()
 	mustFail(t, aegis(t, "", "a passphrase\n", "restore", file, "--data-dir", dir, "-y"), "aegis is running; stop it first")
 }
+
+func TestSSOEnvPrintsWhatSetupWrote(t *testing.T) {
+	sock := startDaemon(t)
+	if r := aegis(t, sock, "", "sso", "env"); r.code == 0 || !strings.Contains(r.stderr, "aegis init sso") {
+		t.Fatalf("without a portal: %+v", r)
+	}
+	file := filepath.Join(t.TempDir(), "sso.env")
+	mustOK(t, aegis(t, sock, "", "init", "sso", "--env", file))
+	want, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := aegis(t, sock, "", "sso", "env")
+	mustOK(t, r)
+	if !strings.Contains(r.stdout, "PROXY_SECRET=") || r.stdout != string(want) {
+		t.Fatalf("printed %q, setup wrote %q", r.stdout, want)
+	}
+}

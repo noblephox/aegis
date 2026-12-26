@@ -69,7 +69,7 @@ sudo docker compose up -d
 
 People keep the browser's password prompt until the portal answers for the first time. It then takes over by itself.
 
-The panel and the portal are completely optional and independent: core Aegis (including `--auth sso` via HTTP Basic Auth fallback) works without either, and any custom web app implementing the backend contract can replace `aegis-sso`. `aegis webpanel status|remove` and `aegis sso status|remove` show or undo them.
+The panel and the portal are completely optional and independent: core Aegis (including `--auth sso` via HTTP Basic Auth fallback) works without either, and any custom web app implementing the backend contract can replace `aegis-sso`. `aegis webpanel status|remove` and `aegis sso status|remove` show or undo them; `aegis sso env` prints the portal's `.env` lines again.
 
 ### Behind Cloudflare or a load balancer
 

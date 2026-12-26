@@ -583,7 +583,7 @@ func portalLine(s store.SSOConfig) string {
 }
 
 func newSSOCmd(f *appFlags) *cobra.Command {
-	ssoCmd := &cobra.Command{Use: "sso", Short: "Show or remove the SSO portal (set it up with: aegis init sso)"}
+	ssoCmd := &cobra.Command{Use: "sso", Short: "Show or remove the SSO portal, or print its .env (set it up with: aegis init sso)"}
 	ssoCmd.AddCommand(&cobra.Command{
 		Use:   "status",
 		Short: "Show whether the SSO portal is set up, and where",
@@ -616,6 +616,29 @@ func newSSOCmd(f *appFlags) *cobra.Command {
 			fmt.Printf("  Upstream:         127.0.0.1:%d\n", cfg.PortalPort)
 			fmt.Printf("  Cookie scope:     %s\n", cfg.CookieDomain)
 			fmt.Printf("  Session lifetime: %s\n", fmtDuration(time.Duration(cfg.SessionTTLSec)*time.Second))
+			return nil
+		},
+	})
+	ssoCmd.AddCommand(&cobra.Command{
+		Use:   "env",
+		Short: "Print the portal's .env lines, including its PROXY_SECRET",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			var resp struct {
+				Host string   `json:"host"`
+				Env  []string `json:"env"`
+			}
+			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodGet, "/api/v1/sso?reveal_secret=1", nil, &resp); err != nil {
+				return err
+			}
+			if len(resp.Env) == 0 {
+				return fmt.Errorf("the SSO portal is not set up; run: sudo aegis init sso")
+			}
+			if f.asJSON {
+				return printJSON(resp)
+			}
+			for _, line := range resp.Env {
+				fmt.Println(line)
+			}
 			return nil
 		},
 	})
