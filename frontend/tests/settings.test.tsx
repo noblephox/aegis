@@ -40,13 +40,20 @@ const logs: LogPolicyResponse = {
 };
 
 let sent: { path: string; body: unknown }[] = [];
+let asked: string[] = [];
+let ssoNow = sso;
 beforeEach(() => {
   sent = [];
+  asked = [];
+  ssoNow = sso;
   vi.stubGlobal(
     "fetch",
     vi.fn(async (path: string, init?: RequestInit) => {
       if (init?.body) sent.push({ path, body: JSON.parse(String(init.body)) });
-      const body = path.endsWith("/sso") ? { ...sso, env: [] } : logs;
+      asked.push(`${init?.method ?? "GET"} ${path}`);
+      const body = path.includes("/sso")
+        ? { ...ssoNow, env: path.includes("reveal") ? ["PORT=3200"] : [] }
+        : logs;
       return new Response(JSON.stringify(body));
     }),
   );
@@ -86,11 +93,56 @@ describe("settings", () => {
       fireEvent.click(save);
     await waitFor(() => expect(sent).toHaveLength(2));
     expect(sent.map((s) => s.body)).toEqual(
-      expect.arrayContaining([
-        { host: "auth.example.com", session_ttl_sec: 7200 },
-        { log_ttl_days: 31 },
-      ]),
+      expect.arrayContaining([{ session_ttl_sec: 7200 }, { log_ttl_days: 31 }]),
     );
+  });
+
+  it("shows the .env without a write", async () => {
+    ssoNow = { ...sso, host: "login.example.com" };
+    show();
+    fireEvent.click(screen.getByRole("button", { name: "Show .env" }));
+    await screen.findByText("PORT=3200");
+    expect(asked).toEqual(["GET /api/sso?reveal_secret=1"]);
+    expect(
+      screen.getByLabelText<HTMLInputElement>("Portal hostname").value,
+    ).toBe("login.example.com");
+  });
+
+  it("does not move a portal that somebody else has just changed", async () => {
+    ssoNow = { ...sso, enabled: false, state: "off" };
+    show();
+    type("Portal port", "3999");
+    fireEvent.click(screen.getAllByRole("button", { name: "Save" })[0]);
+    await screen.findByText(/changed meanwhile, so nothing was saved/);
+    expect(sent).toHaveLength(0);
+  });
+
+  it("keeps what is typed while a save runs", async () => {
+    show();
+    type("Keep log files (days)", "31");
+    type("Session lifetime", "2h");
+    for (const save of screen.getAllByRole("button", { name: "Save" }))
+      fireEvent.click(save);
+    type("Keep log files (days)", "60");
+    type("Session lifetime", "3h");
+    await waitFor(() => expect(sent).toHaveLength(2));
+    await new Promise((done) => setTimeout(done, 50));
+    expect(
+      screen.getByLabelText<HTMLInputElement>("Keep log files (days)").value,
+    ).toBe("60");
+    expect(
+      screen.getByLabelText<HTMLInputElement>("Session lifetime").value,
+    ).toBe("3h");
+  });
+
+  it("changes nothing on an older Aegis, and says why", async () => {
+    show({ ...sso, older: true });
+    type("Session lifetime", "2h");
+    fireEvent.click(screen.getAllByRole("button", { name: "Save" })[0]);
+    await screen.findByText(/older than this panel, so nothing was changed/);
+    fireEvent.click(screen.getByRole("button", { name: "Show .env" }));
+    await screen.findByText(/cannot show it here/);
+    expect(asked).toHaveLength(0);
   });
 
   it("asks before an active portal moves", async () => {

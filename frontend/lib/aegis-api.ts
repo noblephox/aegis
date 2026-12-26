@@ -28,6 +28,8 @@ export type SSOConfig = {
   cookie_domain: string;
   session_ttl_sec: number;
   portal_port: number;
+  /** Set here, not sent: Aegis on this server is from before 2.2. */
+  older?: boolean;
 };
 
 /** PUT /sso answers with the portal app's .env lines (incl. its secret). */
@@ -247,9 +249,22 @@ export type AuditEntry = {
   details_json?: string;
 };
 
+/** What to say where a daemon from before this panel cannot do something. */
+export const OLDER_SERVER =
+  "Aegis on this server is older than this panel, so nothing was changed. Run the installer on the server again, then try again";
+
+/** An older daemon has no `state`; there a portal that is set up is active. */
+const withState = <T extends SSOConfig>(sso: T): T =>
+  sso.state
+    ? sso
+    : { ...sso, state: sso.enabled ? "active" : "off", older: true };
+
 export function createAegisApi(fetchFn: Fetcher) {
   return {
-    status: () => fetchFn<StatusResponse>("/status"),
+    status: async () => {
+      const status = await fetchFn<StatusResponse>("/status");
+      return { ...status, sso: withState(status.sso) };
+    },
     caList: () => fetchFn<{ ca_keys: CAKey[] }>("/ca"),
     caRotate: (mode: "grace" | "finish" | "immediate", caDays?: number) =>
       fetchFn<{ mode: string; ca_keys: CAKey[] }>("/ca/rotate", {
@@ -257,10 +272,14 @@ export function createAegisApi(fetchFn: Fetcher) {
         body: JSON.stringify({ mode, ca_days: caDays ?? 0 }),
       }),
 
-    ssoGet: (init?: RequestOptions) => fetchFn<SSOConfig>("/sso", init),
-    /** A lifetime or port that is left out stays as it is. */
+    ssoGet: async (init?: RequestOptions) =>
+      withState(await fetchFn<SSOConfig>("/sso", init)),
+    /** Also the portal's .env, with its secret; none while it is off. */
+    ssoGetEnv: () =>
+      fetchFn<SSOConfig & { env?: string[] }>("/sso?reveal_secret=1"),
+    /** What is left out stays as it is; only with a host is it turned on. */
     ssoSet: (body: {
-      host: string;
+      host?: string;
       session_ttl_sec?: number;
       portal_port?: number;
       /** Use the portal at once, without waiting for it to answer. */
@@ -270,7 +289,8 @@ export function createAegisApi(fetchFn: Fetcher) {
         method: "PUT",
         body: JSON.stringify(body),
       }),
-    ssoDisable: () => fetchFn<SSOConfig>("/sso", { method: "DELETE" }),
+    ssoDisable: async () =>
+      withState(await fetchFn<SSOConfig>("/sso", { method: "DELETE" })),
 
     projectsList: () =>
       fetchFn<{ managed: AegisProject[]; external: ExternalSite[] }>(

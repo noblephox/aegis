@@ -48,3 +48,19 @@ it("says that the disk is full, not that the daemon is down", async () => {
   const error = await aegisApi.userDelete("bob").catch((e: unknown) => e);
   expect(plainReason(error)).toBe(text);
 });
+
+it("reads the answers of a daemon from before 2.2", async () => {
+  const old = { enabled: true, host: "auth.example.com", portal_port: 3200 };
+  answer(old);
+  expect(await aegisApi.ssoGet()).toMatchObject({
+    state: "active",
+    older: true,
+  });
+  answer({ version: "2.1.1", sso: { ...old, enabled: false } });
+  expect((await aegisApi.status()).sso).toMatchObject({
+    state: "off",
+    older: true,
+  });
+  answer({ ...old, state: "waiting" });
+  expect((await aegisApi.ssoGet()).older).toBeUndefined();
+});
