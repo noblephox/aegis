@@ -474,3 +474,17 @@ func TestVerifyTriesEveryMethod(t *testing.T) {
 		}
 	}
 }
+
+func TestPasswordLengthCountsCharacters(t *testing.T) {
+	if _, err := HashPassword("пароль"); err == nil { // 6 characters, 12 bytes
+		t.Error("a password of 6 characters was taken")
+	}
+	long := strings.Repeat("ж", MaxPasswordLen)
+	hash, err := HashPassword(long)
+	if err != nil || !VerifyPassword(long, hash) {
+		t.Errorf("a password of %d characters: %v", MaxPasswordLen, err)
+	}
+	if _, err := HashPassword(long + "ж"); err == nil {
+		t.Error("a longer one was taken")
+	}
+}

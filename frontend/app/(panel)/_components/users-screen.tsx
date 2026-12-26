@@ -11,12 +11,19 @@ import {
   UsersIcon,
 } from "lucide-react";
 
+import {
+  plainError,
+  plainSaveError,
+} from "@/app/(panel)/_components/plain-error";
 import { ActionButton } from "@/components/kit/action-button";
 import { useNow } from "@/components/kit/ashy-context";
 import { DataTable, type Columns } from "@/components/kit/data-table";
 import { FilterBar, FilterField } from "@/components/kit/filter-bar";
+import { DialogError } from "@/components/kit/form-errors";
+import { LeaveGuardDialog, useCloseGuard } from "@/components/kit/leave-guard";
 import { MultiSelect } from "@/components/kit/multi-select";
 import { PageHeader } from "@/components/kit/page-header";
+import { PhoneRow } from "@/components/kit/phone-row";
 import { SearchInput } from "@/components/kit/search-input";
 import { SelectField } from "@/components/kit/select-field";
 import { EmptyState, NoMatches } from "@/components/kit/states";
@@ -31,7 +38,6 @@ import {
   Dialog,
   DialogBody,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -39,8 +45,8 @@ import {
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
+import { useSearchState } from "@/hooks/use-search-state";
 import { aegisApi, type AegisGroup, type AegisUser } from "@/lib/aegis-api";
-import { describeError } from "@/lib/api";
 import {
   CREDENTIAL_WARN_DAYS,
   expiryPhrase,
@@ -50,6 +56,7 @@ import {
   shortLeft,
 } from "@/lib/expiry";
 import { day, num } from "@/lib/format";
+import { nameProblem } from "@/lib/identifier";
 
 const USER_STATUS = defineStatuses({
   enabled: { tone: "ok", label: "Enabled" },
@@ -67,7 +74,14 @@ const CRED_OPTIONS = [
   { value: "none", label: "No credentials" },
 ];
 
-type CredentialChip = { key: string; look: StatusLook; title: string };
+type CredentialChip = {
+  key: string;
+  name: string;
+  /** Expired or about to: a phone row says it first. */
+  urgent: boolean;
+  look: StatusLook;
+  title: string;
+};
 
 /**
  * One chip per credential the user holds: "mTLS · 12d", "Token · never",
@@ -86,6 +100,8 @@ function credentialChips(u: AegisUser, now: string | null): CredentialChip[] {
     const when = iso ? ` (${day(iso, now ?? undefined)})` : "";
     chips.push({
       key,
+      name,
+      urgent: u.enabled && needsRenewal(state),
       look: {
         tone: u.enabled ? expiryTone(state) : "neutral",
         label: `${name} · ${shortLeft(iso, now)}`,
@@ -98,6 +114,8 @@ function credentialChips(u: AegisUser, now: string | null): CredentialChip[] {
   if (u.sso) {
     chips.push({
       key: "sso",
+      name: "SSO",
+      urgent: false,
       look: { tone: u.enabled ? "ok" : "neutral", label: "SSO" },
       title: `SSO password set${u.enabled ? "" : "; user disabled"}`,
     });
@@ -112,6 +130,35 @@ function hasExpiringCredential(u: AegisUser, now: string | null): boolean {
     (u.token != null && needsRenewal(expiryState(u.token.expires_at, now)))
   );
 }
+
+/** On a phone: what runs out first, then the groups and what is in order. */
+function UserPhoneRow({ user, now }: { user: AegisUser; now: string | null }) {
+  const chips = credentialChips(user, now);
+  const calm = chips.filter((c) => !c.urgent).map((c) => c.name);
+  return (
+    <PhoneRow
+      mono
+      name={user.username}
+      badge={
+        <StatusBadge
+          look={user.enabled ? USER_STATUS.enabled : USER_STATUS.disabled}
+        />
+      }
+      facts={[
+        ...chips
+          .filter((c) => c.urgent)
+          .map((c) => <StatusBadge key={c.key} look={c.look} />),
+        user.groups.join(", ") || "No groups",
+        ...(chips.length === 0 ? ["No credentials"] : []),
+        ...(calm.length > 0 ? [calm.join(", ")] : []),
+      ]}
+    />
+  );
+}
+
+/** The filters as the address holds them: Back brings them all back. */
+const NO_FILTERS = { q: "", group: "", credential: "", status: "" };
+const listOf = (value: string) => value.split(",").filter(Boolean);
 
 const STATUS_OPTIONS = [
   { value: "enabled", label: "Enabled" },
@@ -133,18 +180,19 @@ export function UsersScreen({
     users: initial,
     groups: availableGroups,
   });
-  if (
-    prevInitial.users !== initial ||
-    prevInitial.groups !== availableGroups
-  ) {
+  if (prevInitial.users !== initial || prevInitial.groups !== availableGroups) {
     setPrevInitial({ users: initial, groups: availableGroups });
     setUsers(initial);
     setGroupsCatalog(availableGroups);
   }
-  const [query, setQuery] = useState("");
-  const [groupFilters, setGroupFilters] = useState<string[]>([]);
-  const [credFilters, setCredFilters] = useState<string[]>([]);
-  const [statusFilter, setStatusFilter] = useState<string | null>(null);
+  const [params, setParams, resetFilters] = useSearchState(NO_FILTERS);
+  const query = params.q;
+  const groupFilters = useMemo(() => listOf(params.group), [params.group]);
+  const credFilters = useMemo(
+    () => listOf(params.credential),
+    [params.credential],
+  );
+  const statusFilter = params.status || null;
 
   const [createOpen, setCreateOpen] = useState(false);
   const [newUsername, setNewUsername] = useState("");
@@ -153,12 +201,16 @@ export function UsersScreen({
   const [createErr, setCreateErr] = useState<string | null>(null);
   const [createBusy, setCreateBusy] = useState(false);
   const createBusyRef = useRef(false);
-
-  function closeCreate() {
-    if (createBusy) return;
-    setCreateOpen(false);
-    setCreateErr(null);
-  }
+  const typed = [
+    ...(newUsername.trim() ? ["Username"] : []),
+    ...(newGroups.length > 0 ? ["Groups"] : []),
+    ...(newNote.trim() ? ["Note"] : []),
+  ];
+  const createGuard = useCloseGuard({
+    open: createOpen,
+    onOpenChange: setCreateOpen,
+    dirty: typed.length > 0,
+  });
 
   async function refresh() {
     try {
@@ -169,7 +221,7 @@ export function UsersScreen({
       setUsers(uData.users);
       setGroupsCatalog(gData.groups);
     } catch (err) {
-      toast.add({ type: "error", title: describeError(err) });
+      toast.add({ type: "error", title: plainError(err) });
     }
   }
 
@@ -227,13 +279,6 @@ export function UsersScreen({
     (credFilters.length > 0 ? 1 : 0) +
     (statusFilter ? 1 : 0);
 
-  function resetFilters() {
-    setQuery("");
-    setGroupFilters([]);
-    setCredFilters([]);
-    setStatusFilter(null);
-  }
-
   const filterBar = (
     <FilterBar
       active={activeFilters}
@@ -243,7 +288,7 @@ export function UsersScreen({
           id="users-search"
           aria-label="Search users"
           value={query}
-          onChange={setQuery}
+          onChange={(q) => setParams({ q })}
           placeholder="Search users"
         />
       }
@@ -252,7 +297,7 @@ export function UsersScreen({
         id="users-group"
         label="Group"
         active={groupFilters.length > 0}
-        onClear={() => setGroupFilters([])}
+        onClear={() => setParams({ group: "" })}
       >
         <MultiSelect
           id="users-group"
@@ -260,7 +305,7 @@ export function UsersScreen({
           icon={<LayersIcon aria-hidden />}
           noun="groups"
           value={groupFilters}
-          onChange={setGroupFilters}
+          onChange={(next) => setParams({ group: next.join(",") })}
           options={groupOptions}
         />
       </FilterField>
@@ -268,7 +313,7 @@ export function UsersScreen({
         id="users-creds"
         label="Credential"
         active={credFilters.length > 0}
-        onClear={() => setCredFilters([])}
+        onClear={() => setParams({ credential: "" })}
       >
         <MultiSelect
           id="users-creds"
@@ -276,7 +321,7 @@ export function UsersScreen({
           icon={<KeyRoundIcon aria-hidden />}
           noun="credentials"
           value={credFilters}
-          onChange={setCredFilters}
+          onChange={(next) => setParams({ credential: next.join(",") })}
           options={CRED_OPTIONS}
         />
       </FilterField>
@@ -284,14 +329,14 @@ export function UsersScreen({
         id="users-status"
         label="Status"
         active={statusFilter !== null}
-        onClear={() => setStatusFilter(null)}
+        onClear={() => setParams({ status: "" })}
       >
         <SelectField
           id="users-status"
           labelledBy="users-status-label"
           icon={<SignalIcon aria-hidden />}
           value={statusFilter}
-          onValueChange={setStatusFilter}
+          onValueChange={(next) => setParams({ status: next ?? "" })}
           options={STATUS_OPTIONS}
         />
       </FilterField>
@@ -369,8 +414,10 @@ export function UsersScreen({
 
   async function handleCreate() {
     if (createBusyRef.current) return;
+    const wrong = nameProblem(newUsername, "The username");
+    setCreateErr(wrong);
+    if (wrong) return;
     createBusyRef.current = true;
-    setCreateErr(null);
     setCreateBusy(true);
     try {
       const res = await aegisApi.userCreate({
@@ -382,14 +429,11 @@ export function UsersScreen({
         type: "success",
         title: `Created user ${res.user.username}`,
       });
-      setCreateOpen(false);
-      setNewUsername("");
-      setNewGroups([]);
-      setNewNote("");
-      router.push(`/users/${encodeURIComponent(res.user.username)}`);
+      // The dialog stays until its page is gone: closing it takes a step back in
+      // the history, which would race this one.
+      router.replace(`/users/${encodeURIComponent(res.user.username)}`);
     } catch (err) {
-      setCreateErr(describeError(err));
-    } finally {
+      setCreateErr(plainSaveError(err));
       createBusyRef.current = false;
       setCreateBusy(false);
     }
@@ -399,7 +443,6 @@ export function UsersScreen({
     <>
       <PageHeader
         title="Users"
-        description="Unified identities with groups and up to one mTLS certificate, API token, and SSO login each."
         actions={
           <div className="flex items-center gap-2">
             <ActionButton
@@ -409,12 +452,7 @@ export function UsersScreen({
             >
               Refresh
             </ActionButton>
-            <Button
-              onClick={() => {
-                setCreateErr(null);
-                setCreateOpen(true);
-              }}
-            >
+            <Button onClick={() => setCreateOpen(true)}>
               <PlusIcon aria-hidden />
               New user
             </Button>
@@ -423,6 +461,7 @@ export function UsersScreen({
       />
 
       <DataTable
+        urlState
         data={filtered}
         columns={columns}
         getRowId={(u) => String(u.id)}
@@ -434,6 +473,7 @@ export function UsersScreen({
         ])}
         rowHref={(u) => `/users/${encodeURIComponent(u.username)}`}
         rowLabel={(u) => `Open ${u.username}`}
+        mobileRow={(u) => <UserPhoneRow user={u} now={now} />}
         filters={filterBar}
         empty={
           activeFilters > 0 ? (
@@ -451,8 +491,15 @@ export function UsersScreen({
       <Dialog
         open={createOpen}
         onOpenChange={(open) => {
-          if (!open) closeCreate();
-          else setCreateOpen(true);
+          if (!open && createBusy) return;
+          createGuard.onOpenChange(open);
+        }}
+        onOpenChangeComplete={(open) => {
+          if (open) return;
+          setNewUsername("");
+          setNewGroups([]);
+          setNewNote("");
+          setCreateErr(null);
         }}
       >
         <DialogContent>
@@ -465,20 +512,9 @@ export function UsersScreen({
           >
             <DialogHeader>
               <DialogTitle>New user</DialogTitle>
-              <DialogDescription>
-                Create an identity first, then issue its mTLS certificate,
-                token, or SSO password on the user profile.
-              </DialogDescription>
             </DialogHeader>
             <DialogBody>
-              {createErr ? (
-                <div
-                  role="alert"
-                  className="rounded-lg border border-danger-edge bg-danger-bg px-3 py-2 text-sm text-danger-fg"
-                >
-                  {createErr}
-                </div>
-              ) : null}
+              <DialogError message={createErr} />
               <Field>
                 <FieldLabel htmlFor="new-user-name">Username</FieldLabel>
                 <Input
@@ -488,8 +524,7 @@ export function UsersScreen({
                   placeholder="alice or billing-worker"
                 />
                 <FieldDescription>
-                  Lowercase letters, digits, ., _, -. &quot;root&quot; is
-                  reserved for CLI.
+                  Small letters, digits, dots, hyphens and underscores.
                 </FieldDescription>
               </Field>
               <Field>
@@ -504,7 +539,7 @@ export function UsersScreen({
                   labelledBy="new-user-groups-label"
                   icon={<LayersIcon aria-hidden />}
                   noun="groups"
-                  placeholder="No groups (optional)"
+                  placeholder="No groups"
                   options={pickGroupOptions}
                   value={newGroups}
                   onChange={setNewGroups}
@@ -512,17 +547,18 @@ export function UsersScreen({
                 />
                 <FieldDescription>
                   {pickGroupOptions.length === 0
-                    ? "No groups exist yet (create them under Control Plane → Groups). A user without groups cannot access protected projects."
-                    : "Optional. A user without groups cannot access any protected project."}
+                    ? "There are no groups yet. Create one under Groups first."
+                    : "Without a group, every protected project is closed."}
                 </FieldDescription>
               </Field>
               <Field>
-                <FieldLabel htmlFor="new-user-note">Note</FieldLabel>
+                <FieldLabel htmlFor="new-user-note" optional>
+                  Note
+                </FieldLabel>
                 <Input
                   id="new-user-note"
                   value={newNote}
                   onChange={(e) => setNewNote(e.target.value)}
-                  placeholder="Optional note"
                 />
               </Field>
             </DialogBody>
@@ -531,7 +567,7 @@ export function UsersScreen({
                 type="button"
                 variant="outline"
                 disabled={createBusy}
-                onClick={closeCreate}
+                onClick={createGuard.close}
               >
                 Cancel
               </Button>
@@ -540,6 +576,7 @@ export function UsersScreen({
               </ActionButton>
             </DialogFooter>
           </form>
+          <LeaveGuardDialog guard={createGuard} changes={typed} />
         </DialogContent>
       </Dialog>
     </>

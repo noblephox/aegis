@@ -146,7 +146,7 @@ function attentionItems(
     });
   }
 
-  if (status.caddy_sync.state === "waiting") {
+  if (status.caddy_sync?.state === "waiting") {
     items.push({
       key: "caddy-waiting",
       icon: GlobeIcon,
@@ -471,7 +471,7 @@ export function OverviewScreen({
                   look={
                     !status.caddy_reachable
                       ? HEALTH.down
-                      : status.caddy_sync.state === "waiting"
+                      : status.caddy_sync?.state === "waiting"
                         ? HEALTH.behind
                         : HEALTH.ok
                   }

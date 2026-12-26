@@ -1,3 +1,4 @@
+import { cache } from "react";
 import type { Metadata } from "next";
 
 import { UserDetailScreen } from "@/app/(panel)/_components/user-detail-screen";
@@ -7,22 +8,23 @@ import { orNotFound } from "@/lib/server-api";
 
 export const dynamic = "force-dynamic";
 
-export async function generateMetadata({
-  params,
-}: {
-  params: Promise<{ username: string }>;
-}): Promise<Metadata> {
-  return { title: decodeURIComponent((await params).username) };
+/** Once per request, for the title and the page. */
+const loadUser = cache((username: string) =>
+  orNotFound(serverAegisApi.userGet(username)),
+);
+
+type Props = { params: Promise<{ username: string }> };
+
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  // A user who is gone has no title here: not-found.tsx has its own.
+  const { user } = await loadUser((await params).username);
+  return { title: user.username };
 }
 
-export default async function UserDetailPage({
-  params,
-}: {
-  params: Promise<{ username: string }>;
-}) {
+export default async function UserDetailPage({ params }: Props) {
   const { username } = await params;
   const [data, groupsData, operator] = await Promise.all([
-    orNotFound(serverAegisApi.userGet(username)),
+    loadUser(username),
     serverAegisApi.groupsList(),
     getOperatorContext(),
   ]);

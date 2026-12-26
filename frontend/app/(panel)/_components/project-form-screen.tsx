@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 
 import { LockoutNote } from "@/app/(panel)/_components/lockout-note";
+import { isConflict } from "@/app/(panel)/_components/plain-error";
 import { ActionButton } from "@/components/kit/action-button";
 import { ConfirmDialog } from "@/components/kit/confirm-dialog";
 import { CopyButton } from "@/components/kit/copy-button";
@@ -51,12 +52,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import {
   aegisApi,
+  changedMeanwhile,
   type AegisGroup,
   type AegisProject,
   type ProjectPatch,
   type ProjectPayload,
 } from "@/lib/aegis-api";
-import { ApiError } from "@/lib/api";
 import { plural } from "@/lib/format";
 import { diffLines, diffStats } from "@/lib/line-diff";
 import type { OperatorContext } from "@/lib/lockout";
@@ -315,10 +316,10 @@ export function ProjectFormScreen({
    * so. False when that was not the reason.
    */
   async function takeOver(err: unknown): Promise<boolean> {
-    if (!saved || !(err instanceof ApiError) || err.status !== 409)
-      return false;
+    if (!saved || !isConflict(err)) return false;
     const fresh = await aegisApi.projectGet(saved.id).catch(() => null);
-    if (!fresh || fresh.project.version === saved.version) return false;
+    if (!fresh || !changedMeanwhile(err, saved.version, fresh.project))
+      return false;
     const theirs = draftFrom(fresh.project);
     const names = fieldsThatDiffer(theirs, baseline).map(
       (k) => FIELD_LABELS[k],

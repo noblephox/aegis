@@ -11,6 +11,8 @@ import (
 	"github.com/noblephox/aegis/internal/store"
 )
 
+const nameRule = "use up to 63 small letters, digits, dots, dashes and underscores, and start with a letter or digit"
+
 var (
 	domainRe    = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$`)
 	subdomainRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$`)
@@ -30,7 +32,7 @@ func ValidateDomain(raw string) (string, error) {
 		return "", fmt.Errorf("domain must be 3..253 characters")
 	}
 	if !domainRe.MatchString(d) {
-		return "", fmt.Errorf("invalid domain %q (must be a lowercase FQDN like app.example.com)", raw)
+		return "", fmt.Errorf("invalid domain %q: use a full name like app.example.com", raw)
 	}
 	return d, nil
 }
@@ -42,7 +44,7 @@ func ValidateUsername(raw string) (string, error) {
 		return "", fmt.Errorf("username %q is reserved for root CLI", store.ReservedRootActor)
 	}
 	if !identRe.MatchString(u) {
-		return "", fmt.Errorf("invalid username %q (must match ^[a-z0-9][a-z0-9._-]{0,62}$)", raw)
+		return "", fmt.Errorf("invalid username %q: "+nameRule, raw)
 	}
 	return u, nil
 }
@@ -51,7 +53,7 @@ func ValidateUsername(raw string) (string, error) {
 func ValidateGroup(raw string) (string, error) {
 	g := strings.ToLower(strings.TrimSpace(raw))
 	if !identRe.MatchString(g) {
-		return "", fmt.Errorf("invalid group %q (must match ^[a-z0-9][a-z0-9._-]{0,62}$)", raw)
+		return "", fmt.Errorf("invalid group %q: "+nameRule, raw)
 	}
 	return g, nil
 }
@@ -95,7 +97,7 @@ func ValidateDisplayName(name string) (string, error) {
 func ValidatePublicPath(raw string) (string, error) {
 	p := strings.TrimSpace(raw)
 	if p == "" || !pathPatRe.MatchString(p) {
-		return "", fmt.Errorf("invalid public path %q (must start with / and contain no whitespace or Caddyfile metacharacters)", raw)
+		return "", fmt.Errorf("invalid public path %q (it starts with / and has no spaces, quotes or braces)", raw)
 	}
 	if p == "/" || strings.Trim(p, "/*") == "" {
 		return "", fmt.Errorf("public path %q would bypass auth for the entire site; use --auth public instead", p)

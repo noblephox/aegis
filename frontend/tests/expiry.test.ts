@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   CA_WARN_DAYS,
+  credentialLabel,
   daysLeft,
   expiryPhrase,
   expiryState,
@@ -77,6 +78,15 @@ describe("tone and renewal", () => {
 });
 
 describe("labels", () => {
+  it("credentialLabel never calls an expired credential active", () => {
+    expect(credentialLabel(null, NOW)).toBe("Active");
+    expect(credentialLabel(inDays(90), NOW)).toBe("Active");
+    expect(credentialLabel(inDays(4), NOW)).toBe("4 days left");
+    expect(credentialLabel(inDays(1), NOW)).toBe("1 day left");
+    expect(credentialLabel(inDays(0.5), NOW)).toBe("Under a day left");
+    expect(credentialLabel(inDays(-0.01), NOW)).toBe("Expired");
+  });
+
   it("shortLeft", () => {
     expect(shortLeft(null, NOW)).toBe("never");
     expect(shortLeft(inDays(-1), NOW)).toBe("expired");

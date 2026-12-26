@@ -1,6 +1,7 @@
 import {
+  ApiError,
   query,
-  request,
+  requestRaw,
   segment,
   type Fetcher,
   type RequestOptions,
@@ -92,8 +93,12 @@ export type StatusResponse = {
   domain: string;
   actor: string;
   caddy_reachable: boolean;
-  /** Waiting: saved, but Caddy does not have it yet; Aegis keeps trying. */
-  caddy_sync: { state: "in_step" | "waiting"; reason?: string; since?: string };
+  /** Whether Caddy has what the database says, else why not and since when. */
+  caddy_sync?: {
+    state: "in_step" | "waiting";
+    reason?: string;
+    since?: string;
+  };
   panel_domain: string;
   panel_auth_mode: "" | "public" | "protected";
   panel_group: string;
@@ -156,6 +161,8 @@ export type AegisUser = {
   enabled: boolean;
   groups: string[];
   note: string;
+  /** Goes up with every edit; send it back with one (`changedMeanwhile`). */
+  version: number;
   mtls?: UserMTLS | null;
   token?: UserToken | null;
   sso?: UserSSO | null;
@@ -198,7 +205,7 @@ export type AegisProject = {
   groups_match: "any" | "all";
   public_paths: string[];
   note: string;
-  /** Goes up with every edit. */
+  /** Goes up with every edit; send it back with one (`changedMeanwhile`). */
   version: number;
   created_at: string;
   updated_at: string;
@@ -278,11 +285,15 @@ export function createAegisApi(fetchFn: Fetcher) {
         method: "POST",
         body: JSON.stringify(body),
       }),
+    /** Changes only the fields it names. */
     projectUpdate: (id: string | number, body: ProjectPatch) =>
-      fetchFn<{ project: AegisProject }>(`/projects/${segment(String(id))}`, {
-        method: "PUT",
-        body: JSON.stringify(body),
-      }),
+      fetchFn<{ project: AegisProject; notice?: string }>(
+        `/projects/${segment(String(id))}`,
+        {
+          method: "PUT",
+          body: JSON.stringify(body),
+        },
+      ),
     projectDelete: (id: string | number) =>
       fetchFn<void>(`/projects/${segment(String(id))}`, {
         method: "DELETE",
@@ -312,9 +323,15 @@ export function createAegisApi(fetchFn: Fetcher) {
         method: "POST",
         body: JSON.stringify(body),
       }),
+    /** Changes only the fields it names. */
     userUpdate: (
       username: string,
-      body: { groups?: string[]; enabled?: boolean; note?: string },
+      body: {
+        groups?: string[];
+        enabled?: boolean;
+        note?: string;
+        version?: number;
+      },
     ) =>
       fetchFn<{ user: AegisUser }>(`/users/${segment(username)}`, {
         method: "PUT",
@@ -411,4 +428,52 @@ export function createAegisApi(fetchFn: Fetcher) {
   };
 }
 
-export const aegisApi = createAegisApi(request);
+/**
+ * An edit that named the `version` it started from was refused because
+ * somebody else had changed the thing: `fresh`, read again after the refusal,
+ * is newer. Any other 409 (a domain that is taken) is not that.
+ */
+export function changedMeanwhile(
+  error: unknown,
+  version: number,
+  fresh: { version: number } | null,
+): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 409 &&
+    fresh !== null &&
+    fresh.version !== version
+  );
+}
+
+const waitingListeners = new Set<() => void>();
+
+/** Called when a change was saved but Caddy could not be reached for it yet. */
+export function onCaddyWaiting(listener: () => void): () => void {
+  waitingListeners.add(listener);
+  return () => {
+    waitingListeners.delete(listener);
+  };
+}
+
+/** The kit's `request`, which also looks at the daemon's own header. */
+async function browserRequest<T>(
+  path: string,
+  options?: RequestOptions,
+): Promise<T> {
+  const response = await requestRaw(path, options);
+  if (response.headers.get("X-Aegis-Caddy") === "waiting") {
+    for (const listener of waitingListeners) listener();
+  }
+  const text = await response.text();
+  try {
+    return (text ? JSON.parse(text) : undefined) as T;
+  } catch {
+    throw new ApiError(
+      response.status,
+      "The server sent an answer that the panel cannot read.",
+    );
+  }
+}
+
+export const aegisApi = createAegisApi(browserRequest);

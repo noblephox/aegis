@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   groupsLockout,
+  nextStep,
   isPanelProject,
   parseAuthMethod,
   parseGroupList,
@@ -108,12 +109,34 @@ describe("userLockout", () => {
       userLockout(op, "alice", { kind: "revoke", method: "token" }),
     ).toEqual([]);
     expect(
-      userLockout(
-        { ...op, method: "basic" },
-        "alice",
-        { kind: "revoke", method: "sso" },
-      ),
+      userLockout({ ...op, method: "basic" }, "alice", {
+        kind: "revoke",
+        method: "sso",
+      }),
     ).toHaveLength(1);
+  });
+});
+
+describe("replacing a credential", () => {
+  it("warns for the one the operator came with, and only then", () => {
+    const own = { kind: "replace", method: "mtls" } as const;
+    expect(userLockout(op, "alice", own)[0]).toContain("replacing it ends");
+    expect(userLockout(op, "bob", own)).toEqual([]);
+    expect(
+      userLockout(op, "alice", { kind: "replace", method: "sso" }),
+    ).toEqual([]);
+    for (const method of ["sso", "basic"] as const)
+      expect(
+        userLockout({ ...op, method }, "alice", {
+          kind: "replace",
+          method: "sso",
+        }),
+      ).toHaveLength(1);
+  });
+  it("says what to do right after", () => {
+    expect(nextStep("mtls")).toBe(
+      "Install the new certificate before closing this page.",
+    );
   });
 });
 

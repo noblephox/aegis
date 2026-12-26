@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   LayersIcon,
@@ -9,14 +9,25 @@ import {
   RefreshCwIcon,
   SignalIcon,
   Trash2Icon,
+  UsersIcon,
 } from "lucide-react";
 
+import { GroupMembersDialog } from "@/app/(panel)/_components/group-members-dialog";
+import {
+  isConflict,
+  plainError,
+  plainSaveError,
+  plainThrow,
+} from "@/app/(panel)/_components/plain-error";
 import { ActionButton } from "@/components/kit/action-button";
 import { BulkButton, useBulkRunner } from "@/components/kit/bulk-bar";
 import { ConfirmDialog } from "@/components/kit/confirm-dialog";
 import { DataTable, type Columns } from "@/components/kit/data-table";
 import { FilterBar, FilterField } from "@/components/kit/filter-bar";
+import { DialogError } from "@/components/kit/form-errors";
+import { LeaveGuardDialog, useCloseGuard } from "@/components/kit/leave-guard";
 import { PageHeader } from "@/components/kit/page-header";
+import { PhoneRow } from "@/components/kit/phone-row";
 import { RowMenu, rowMenuOpeners } from "@/components/kit/row-menu";
 import { SearchInput } from "@/components/kit/search-input";
 import { SelectField } from "@/components/kit/select-field";
@@ -27,7 +38,6 @@ import {
   Dialog,
   DialogBody,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -36,16 +46,50 @@ import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
 import { useRowSelection } from "@/hooks/use-row-selection";
+import { useSearchState } from "@/hooks/use-search-state";
 import { LockoutNote } from "@/app/(panel)/_components/lockout-note";
-import { aegisApi, type AegisGroup } from "@/lib/aegis-api";
-import { describeError } from "@/lib/api";
-import { num } from "@/lib/format";
+import {
+  aegisApi,
+  type AegisGroup,
+  type AegisGroupDetail,
+} from "@/lib/aegis-api";
+import { num, plural } from "@/lib/format";
+import { nameProblem } from "@/lib/identifier";
 import { groupsLockout, type OperatorContext } from "@/lib/lockout";
 
 const USAGE_OPTIONS = [
   { value: "used", label: "Assigned" },
   { value: "unused", label: "Unused" },
 ];
+
+/** The filters as the address holds them: Back brings them all back. */
+const NO_FILTERS = { q: "", usage: "" };
+
+const inUse = (g: AegisGroup) => g.user_count > 0 || g.project_count > 0;
+
+/** "alice, bob, carol and 59 more" */
+function someOf(names: readonly string[], most = 6) {
+  const rest = names.length - most;
+  return rest > 1
+    ? `${names.slice(0, most).join(", ")} and ${rest} more`
+    : names.join(", ");
+}
+
+/** Who loses what when the group goes, by name once `detail` is there. */
+function usageText(group: AegisGroup, detail: AegisGroupDetail | null) {
+  const parts: string[] = [];
+  const users = detail?.users.length ?? group.user_count;
+  const projects = detail?.projects.length ?? group.project_count;
+  if (users > 0)
+    parts.push(
+      `${plural(users, "user")} will lose it${detail ? `: ${someOf(detail.users)}` : ""}.`,
+    );
+  if (projects > 0)
+    parts.push(
+      `${plural(projects, "project")} will no longer let it in${detail ? `: ${someOf(detail.projects)}` : ""}.`,
+    );
+  return parts.join(" ");
+}
 
 export function GroupsScreen({
   initial,
@@ -62,8 +106,9 @@ export function GroupsScreen({
     setPrevInitial(initial);
     setGroups(initial);
   }
-  const [query, setQuery] = useState("");
-  const [usageFilter, setUsageFilter] = useState<string | null>(null);
+  const [params, setParams, resetFilters] = useSearchState(NO_FILTERS);
+  const query = params.q;
+  const usageFilter = params.usage || null;
 
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState("");
@@ -74,34 +119,55 @@ export function GroupsScreen({
 
   const [editTarget, setEditTarget] = useState<AegisGroup | null>(null);
   const [editDesc, setEditDesc] = useState("");
+  const [editErr, setEditErr] = useState<string | null>(null);
   const [editBusy, setEditBusy] = useState(false);
   const editBusyRef = useRef(false);
 
-  const [deleteTargets, setDeleteTargets] = useState<AegisGroup[]>([]);
+  const createChanges = [
+    ...(newName.trim() ? ["Name"] : []),
+    ...(newDesc.trim() ? ["Description"] : []),
+  ];
+  const createGuard = useCloseGuard({
+    open: createOpen,
+    onOpenChange: setCreateOpen,
+    dirty: createChanges.length > 0,
+  });
+  const editChanged =
+    editTarget !== null && editDesc.trim() !== editTarget.description.trim();
+  const editGuard = useCloseGuard({
+    open: editTarget !== null,
+    onOpenChange: (open) => {
+      if (!open) setEditTarget(null);
+    },
+    dirty: editChanged,
+  });
+
+  const [members, setMembers] = useState<AegisGroup | null>(null);
+  const [deleteNames, setDeleteNames] = useState<string[]>([]);
   const [menuOpenName, setMenuOpenName] = useState<string | null>(null);
   const bulk = useBulkRunner();
 
-  function closeCreate() {
-    if (createBusy) return;
-    setCreateOpen(false);
-    setCreateErr(null);
-  }
+  /** Looks again, after a success or a failure: the list shows what is true. */
+  const reload = () =>
+    aegisApi
+      .groupsList()
+      .then((data) => setGroups(data.groups))
+      .catch(() => {});
 
   async function refresh() {
     try {
       const data = await aegisApi.groupsList();
       setGroups(data.groups);
     } catch (err) {
-      toast.add({ type: "error", title: describeError(err) });
+      toast.add({ type: "error", title: plainError(err) });
     }
   }
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return groups.filter((g) => {
-      const assigned = g.user_count > 0 || g.project_count > 0;
-      if (usageFilter === "used" && !assigned) return false;
-      if (usageFilter === "unused" && assigned) return false;
+      if (usageFilter === "used" && !inUse(g)) return false;
+      if (usageFilter === "unused" && inUse(g)) return false;
       if (!q) return true;
       return (
         g.name.toLowerCase().includes(q) ||
@@ -123,11 +189,6 @@ export function GroupsScreen({
 
   const activeFilters = (query.trim() ? 1 : 0) + (usageFilter ? 1 : 0);
 
-  function resetFilters() {
-    setQuery("");
-    setUsageFilter(null);
-  }
-
   const filterBar = (
     <FilterBar
       active={activeFilters}
@@ -137,7 +198,7 @@ export function GroupsScreen({
           id="groups-search"
           aria-label="Search groups"
           value={query}
-          onChange={setQuery}
+          onChange={(q) => setParams({ q })}
           placeholder="Search groups"
         />
       }
@@ -146,18 +207,51 @@ export function GroupsScreen({
         id="groups-usage"
         label="Usage"
         active={usageFilter !== null}
-        onClear={() => setUsageFilter(null)}
+        onClear={() => setParams({ usage: "" })}
       >
         <SelectField
           id="groups-usage"
           labelledBy="groups-usage-label"
           icon={<SignalIcon aria-hidden />}
           value={usageFilter}
-          onValueChange={setUsageFilter}
+          onValueChange={(next) => setParams({ usage: next ?? "" })}
           options={USAGE_OPTIONS}
         />
       </FilterField>
     </FilterBar>
+  );
+
+  const rowMenu = useCallback(
+    (g: AegisGroup) => (
+      <RowMenu
+        label={`Actions for group ${g.name}`}
+        open={menuOpenName === g.name}
+        onOpenChange={(open) => setMenuOpenName(open ? g.name : null)}
+        items={[
+          {
+            label: "Show members",
+            icon: UsersIcon,
+            onSelect: () => setMembers(g),
+          },
+          {
+            label: "Edit description",
+            icon: PencilIcon,
+            onSelect: () => {
+              setEditErr(null);
+              setEditTarget(g);
+              setEditDesc(g.description);
+            },
+          },
+          {
+            label: "Delete",
+            icon: Trash2Icon,
+            destructive: "dialog",
+            onSelect: () => setDeleteNames([g.name]),
+          },
+        ]}
+      />
+    ),
+    [menuOpenName],
   );
 
   const columns: Columns<AegisGroup> = useMemo(
@@ -204,41 +298,18 @@ export function GroupsScreen({
         id: "actions",
         header: "",
         meta: { cellKind: "menu", align: "end", hideable: false },
-        cell: ({ row }) => {
-          const g = row.original;
-          return (
-            <RowMenu
-              label={`Actions for group ${g.name}`}
-              open={menuOpenName === g.name}
-              onOpenChange={(open) => setMenuOpenName(open ? g.name : null)}
-              items={[
-                {
-                  label: "Edit description",
-                  icon: PencilIcon,
-                  onSelect: () => {
-                    setEditTarget(g);
-                    setEditDesc(g.description);
-                  },
-                },
-                {
-                  label: "Delete",
-                  icon: Trash2Icon,
-                  destructive: "dialog",
-                  onSelect: () => setDeleteTargets([g]),
-                },
-              ]}
-            />
-          );
-        },
+        cell: ({ row }) => rowMenu(row.original),
       },
     ],
-    [menuOpenName],
+    [rowMenu],
   );
 
   async function handleCreate() {
     if (createBusyRef.current) return;
+    const wrong = nameProblem(newName);
+    setCreateErr(wrong);
+    if (wrong) return;
     createBusyRef.current = true;
-    setCreateErr(null);
     setCreateBusy(true);
     try {
       const res = await aegisApi.groupCreate({
@@ -249,16 +320,12 @@ export function GroupsScreen({
         type: "success",
         title: `Created group ${res.group.name}`,
       });
-      await aegisApi
-        .groupsList()
-        .then((d) => setGroups(d.groups))
-        .catch(() => {});
+      await reload();
       setCreateOpen(false);
-      setNewName("");
-      setNewDesc("");
       router.refresh();
     } catch (err) {
-      setCreateErr(describeError(err));
+      setCreateErr(plainSaveError(err));
+      void reload();
     } finally {
       createBusyRef.current = false;
       setCreateBusy(false);
@@ -267,7 +334,12 @@ export function GroupsScreen({
 
   async function handleEdit() {
     if (!editTarget || editBusyRef.current) return;
+    if (!editChanged) {
+      setEditTarget(null);
+      return;
+    }
     editBusyRef.current = true;
+    setEditErr(null);
     setEditBusy(true);
     try {
       await aegisApi.groupUpdate(editTarget.name, {
@@ -277,27 +349,40 @@ export function GroupsScreen({
         type: "success",
         title: `Updated group ${editTarget.name}`,
       });
-      await aegisApi
-        .groupsList()
-        .then((d) => setGroups(d.groups))
-        .catch(() => {});
+      await reload();
       setEditTarget(null);
       router.refresh();
     } catch (err) {
-      toast.add({
-        type: "error",
-        title: describeError(err),
-      });
+      setEditErr(plainSaveError(err));
+      void reload();
     } finally {
       editBusyRef.current = false;
       setEditBusy(false);
     }
   }
 
-  const assignedTargets = deleteTargets.filter(
-    (g) => g.user_count > 0 || g.project_count > 0,
+  // By name, so that the question follows the list when it is loaded again.
+  const deleteTargets = deleteNames.map((name) => groupByName.get(name));
+  const assigned = deleteTargets.filter(
+    (g): g is AegisGroup => g !== undefined && inUse(g),
   );
-  const deleteInUse = assignedTargets.length > 0;
+  const deleteInUse = assigned.length > 0;
+  const single = deleteNames.length === 1 ? deleteNames[0] : null;
+  const [detail, setDetail] = useState<AegisGroupDetail | null>(null);
+  useEffect(() => {
+    if (!single || !deleteInUse) return;
+    let gone = false;
+    // Without the names the question still says how many.
+    aegisApi
+      .groupGet(single)
+      .then((res) => {
+        if (!gone) setDetail(res.group);
+      })
+      .catch(() => {});
+    return () => {
+      gone = true;
+    };
+  }, [single, deleteInUse]);
   const liveOperator = useMemo<OperatorContext | null>(() => {
     if (!operator) return null;
     const liveNames = new Set(groups.map((g) => g.name));
@@ -307,85 +392,49 @@ export function GroupsScreen({
       panelGroups: operator.panelGroups.filter((g) => liveNames.has(g)),
     };
   }, [operator, groups]);
-  const deleteLockout = groupsLockout(
-    liveOperator,
-    deleteTargets.map((g) => g.name),
-  );
-  const singleTarget = deleteTargets.length === 1 ? deleteTargets[0] : null;
-  const totalUsersAffected = assignedTargets.reduce(
-    (acc, g) => acc + g.user_count,
-    0,
-  );
-  const totalProjectsAffected = assignedTargets.reduce(
-    (acc, g) => acc + g.project_count,
-    0,
-  );
+  const deleteLockout = groupsLockout(liveOperator, deleteNames);
 
   async function confirmDelete() {
-    if (deleteTargets.length === 0) return;
-    const targets = [...deleteTargets];
+    if (deleteNames.length === 0) return;
     await bulk.run("delete-groups", async () => {
-      if (targets.length === 1) {
-        const g = targets[0];
-        const force = g.user_count > 0 || g.project_count > 0;
-        await aegisApi.groupDelete(g.name, force);
-        setGroups((prev) => prev.filter((item) => item.name !== g.name));
-        if (selection.isSelected(g.name)) {
-          selection.toggle(g.name, false);
-        }
-        toast.add({
-          type: "success",
-          title: `Deleted group ${g.name}`,
-        });
-        await aegisApi
-          .groupsList()
-          .then((d) => setGroups(d.groups))
-          .catch(() => {});
-        router.refresh();
-        return;
-      }
-
       const failed: string[] = [];
       let firstError: unknown = null;
-      let removed = 0;
-      for (const g of targets) {
-        const force = g.user_count > 0 || g.project_count > 0;
+      for (const [at, name] of deleteNames.entries()) {
+        const group = deleteTargets[at];
         try {
-          await aegisApi.groupDelete(g.name, force);
-          removed++;
+          await aegisApi.groupDelete(name, group ? inUse(group) : false);
         } catch (err) {
-          failed.push(g.name);
-          if (firstError === null) firstError = err;
+          failed.push(name);
+          firstError ??= err;
         }
       }
-      if (removed === 0 && firstError !== null) {
-        throw firstError;
+      await reload();
+      const removed = deleteNames.length - failed.length;
+      if (removed === 0) {
+        throw isConflict(firstError)
+          ? new Error("Somebody uses it by now. Look again before deleting it.")
+          : plainThrow(firstError);
       }
       if (failed.length > 0) {
         selection.set(failed);
         toast.add({
           type: "error",
-          title: `Deleted ${removed} group(s); ${failed.length} failed (${failed.join(", ")}).`,
-          description: firstError ? describeError(firstError) : undefined,
+          title: `Deleted ${plural(removed, "group")}, but not ${failed.join(", ")}`,
+          description: isConflict(firstError)
+            ? "Somebody uses them by now."
+            : plainError(firstError),
         });
       } else {
-        selection.clear();
+        for (const name of deleteNames) {
+          if (selection.isSelected(name)) selection.toggle(name, false);
+        }
         toast.add({
           type: "success",
-          title: `Deleted ${removed} groups`,
+          title: single
+            ? `Deleted group ${single}`
+            : `Deleted ${plural(removed, "group")}`,
         });
       }
-      if (removed > 0) {
-        const failedSet = new Set(failed);
-        const removedNames = new Set(
-          targets.map((g) => g.name).filter((n) => !failedSet.has(n)),
-        );
-        setGroups((prev) => prev.filter((g) => !removedNames.has(g.name)));
-      }
-      await aegisApi
-        .groupsList()
-        .then((d) => setGroups(d.groups))
-        .catch(() => {});
       router.refresh();
     });
   }
@@ -394,7 +443,6 @@ export function GroupsScreen({
     <>
       <PageHeader
         title="Groups"
-        description="Fixed access-control groups assigned to users and protected projects."
         actions={
           <div className="flex items-center gap-2">
             <ActionButton
@@ -404,12 +452,7 @@ export function GroupsScreen({
             >
               Refresh
             </ActionButton>
-            <Button
-              onClick={() => {
-                setCreateErr(null);
-                setCreateOpen(true);
-              }}
-            >
+            <Button onClick={() => setCreateOpen(true)}>
               <PlusIcon aria-hidden />
               New group
             </Button>
@@ -418,11 +461,24 @@ export function GroupsScreen({
       />
 
       <DataTable
+        urlState
         data={filtered}
         columns={columns}
         getRowId={(g) => g.name}
         filterKey={JSON.stringify([query, usageFilter])}
         filters={filterBar}
+        mobileRow={(g) => (
+          <PhoneRow
+            mono
+            name={g.name}
+            facts={[
+              plural(g.user_count, "user"),
+              plural(g.project_count, "project"),
+              ...(g.description ? [g.description] : []),
+            ]}
+            menu={rowMenu(g)}
+          />
+        )}
         rowEvents={(g) =>
           rowMenuOpeners((open) => setMenuOpenName(open ? g.name : null))
         }
@@ -437,10 +493,8 @@ export function GroupsScreen({
             busy={bulk.busy === "delete-groups"}
             icon={<Trash2Icon aria-hidden />}
             onClick={() => {
-              const chosen = ids
-                .map((id) => groupByName.get(id))
-                .filter((g): g is AegisGroup => Boolean(g));
-              if (chosen.length > 0) setDeleteTargets(chosen);
+              const chosen = ids.filter((id) => groupByName.has(id));
+              if (chosen.length > 0) setDeleteNames(chosen);
             }}
           >
             Delete
@@ -462,8 +516,14 @@ export function GroupsScreen({
       <Dialog
         open={createOpen}
         onOpenChange={(open) => {
-          if (!open) closeCreate();
-          else setCreateOpen(true);
+          if (!open && createBusy) return;
+          createGuard.onOpenChange(open);
+        }}
+        onOpenChangeComplete={(open) => {
+          if (open) return;
+          setNewName("");
+          setNewDesc("");
+          setCreateErr(null);
         }}
       >
         <DialogContent>
@@ -476,19 +536,9 @@ export function GroupsScreen({
           >
             <DialogHeader>
               <DialogTitle>New group</DialogTitle>
-              <DialogDescription>
-                Groups are shared across users and protected projects.
-              </DialogDescription>
             </DialogHeader>
             <DialogBody>
-              {createErr ? (
-                <div
-                  role="alert"
-                  className="rounded-md border border-danger-edge bg-danger-bg px-3 py-2 text-sm text-danger-fg"
-                >
-                  {createErr}
-                </div>
-              ) : null}
+              <DialogError message={createErr} />
               <Field>
                 <FieldLabel htmlFor="new-group-name">Name</FieldLabel>
                 <Input
@@ -498,16 +548,17 @@ export function GroupsScreen({
                   placeholder="ops"
                 />
                 <FieldDescription>
-                  Lowercase letters, digits, hyphens, underscores, or dots.
+                  Small letters, digits, dots, hyphens and underscores.
                 </FieldDescription>
               </Field>
               <Field>
-                <FieldLabel htmlFor="new-group-desc">Description</FieldLabel>
+                <FieldLabel htmlFor="new-group-desc" optional>
+                  Description
+                </FieldLabel>
                 <Input
                   id="new-group-desc"
                   value={newDesc}
                   onChange={(e) => setNewDesc(e.target.value)}
-                  placeholder="Optional description"
                 />
               </Field>
             </DialogBody>
@@ -516,7 +567,7 @@ export function GroupsScreen({
                 type="button"
                 variant="outline"
                 disabled={createBusy}
-                onClick={closeCreate}
+                onClick={createGuard.close}
               >
                 Cancel
               </Button>
@@ -525,6 +576,7 @@ export function GroupsScreen({
               </ActionButton>
             </DialogFooter>
           </form>
+          <LeaveGuardDialog guard={createGuard} changes={createChanges} />
         </DialogContent>
       </Dialog>
 
@@ -532,7 +584,7 @@ export function GroupsScreen({
         open={editTarget !== null}
         onOpenChange={(open) => {
           if (!open && editBusy) return;
-          if (!open) setEditTarget(null);
+          editGuard.onOpenChange(open);
         }}
       >
         <DialogContent>
@@ -549,13 +601,15 @@ export function GroupsScreen({
               </DialogTitle>
             </DialogHeader>
             <DialogBody>
+              <DialogError message={editErr} />
               <Field>
-                <FieldLabel htmlFor="edit-group-desc">Description</FieldLabel>
+                <FieldLabel htmlFor="edit-group-desc" optional>
+                  Description
+                </FieldLabel>
                 <Input
                   id="edit-group-desc"
                   value={editDesc}
                   onChange={(e) => setEditDesc(e.target.value)}
-                  placeholder="Optional description"
                 />
               </Field>
             </DialogBody>
@@ -564,7 +618,7 @@ export function GroupsScreen({
                 type="button"
                 variant="outline"
                 disabled={editBusy}
-                onClick={() => setEditTarget(null)}
+                onClick={editGuard.close}
               >
                 Cancel
               </Button>
@@ -573,46 +627,50 @@ export function GroupsScreen({
               </ActionButton>
             </DialogFooter>
           </form>
+          <LeaveGuardDialog guard={editGuard} changes={["Description"]} />
         </DialogContent>
       </Dialog>
 
+      <GroupMembersDialog group={members} onClose={() => setMembers(null)} />
+
       <ConfirmDialog
-        open={deleteTargets.length > 0}
+        open={deleteNames.length > 0}
         onOpenChange={(open) => {
-          if (!open) setDeleteTargets([]);
+          if (!open) setDeleteNames([]);
         }}
-        destructive
         typeToConfirm={
           deleteInUse || deleteLockout.length > 0
-            ? singleTarget
-              ? singleTarget.name
-              : "delete"
+            ? (single ?? "delete")
             : undefined
         }
         title={
-          singleTarget
-            ? `Delete group ${singleTarget.name}?`
-            : `Delete ${deleteTargets.length} groups?`
+          single
+            ? `Delete group ${single}?`
+            : `Delete ${plural(deleteNames.length, "group")}?`
         }
         description={
           <LockoutNote reasons={deleteLockout}>
-            {singleTarget
+            {single
               ? deleteInUse
-                ? `Group ${singleTarget.name} is assigned to ${singleTarget.user_count} user(s) and ${singleTarget.project_count} project(s). Confirming will force-remove it from all of them immediately.`
-                : `Removes unused group ${singleTarget.name}.`
+                ? usageText(
+                    assigned[0],
+                    detail?.name === single ? detail : null,
+                  )
+                : "Nobody uses it."
               : deleteInUse
-                ? `${assignedTargets.length} of the ${deleteTargets.length} selected groups are still assigned (${totalUsersAffected} user assignment(s) and ${totalProjectsAffected} project assignment(s)). Confirming will force-remove them from all users and projects immediately.`
-                : `Removes ${deleteTargets.length} unused groups (${deleteTargets.map((g) => g.name).join(", ")}).`}
+                ? `In use: ${assigned
+                    .map(
+                      (g) =>
+                        `${g.name} (${plural(g.user_count, "user")}, ${plural(g.project_count, "project")})`,
+                    )
+                    .join(", ")}. They will lose it at once.`
+                : `Nobody uses them: ${deleteNames.join(", ")}.`}
           </LockoutNote>
         }
         action={
-          deleteInUse
-            ? singleTarget
-              ? "Force delete group"
-              : `Force delete ${deleteTargets.length} groups`
-            : singleTarget
-              ? "Delete group"
-              : `Delete ${deleteTargets.length} groups`
+          single
+            ? "Delete group"
+            : `Delete ${plural(deleteNames.length, "group")}`
         }
         onConfirm={confirmDelete}
       />

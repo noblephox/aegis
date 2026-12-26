@@ -35,7 +35,9 @@ describe("plainReason", () => {
   });
   it("says why Caddy is behind without sockets and JSON", () => {
     expect(
-      caddyWaitReason("Caddy cannot be reached: dial unix /run/x: no such file"),
+      caddyWaitReason(
+        "Caddy cannot be reached: dial unix /run/x: no such file",
+      ),
     ).toBe("Caddy cannot be reached");
     expect(caddyWaitReason('Caddy refuses its config: {"error":"bad"}')).toBe(
       "Caddy refuses its config: bad",

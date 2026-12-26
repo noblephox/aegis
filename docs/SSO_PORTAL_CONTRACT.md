@@ -99,9 +99,11 @@ Aegis's `/internal/verify` redirects page loads here when the visitor's SSO port
 3. Offer a sign-out (`POST /_auth/logout`), so the visitor can sign in as someone else.
 4. **Never go to `next` by itself:** Aegis would send the browser straight back.
 
-#### `GET /healthz` *(recommended)*
+#### `GET /healthz`
 
-Returns `200 OK` for container health checks.
+Returns `200 OK` for container health checks, with the header `X-Aegis-Portal`: the SHA-256, in lowercase hex, of `aegis-portal:` followed by `PROXY_SECRET`.
+
+A newly set up portal is **waiting**: projects keep the password prompt until the daemon, which asks `http://127.0.0.1:<port>/healthz` every few seconds, gets this answer. Then the portal takes over by itself. It never falls back by itself. A portal that cannot send the header is turned on by hand: `PUT /api/v1/sso` with `"activate": true`.
 
 ### 2.4 Daemon Auth Endpoints (`/_auth/*`)
 

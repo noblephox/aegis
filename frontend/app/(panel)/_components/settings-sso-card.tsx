@@ -369,8 +369,8 @@ export function SettingsSSOCard({
             }
           >
             Only for a portal of your own that does not answer Aegis. SSO
-            projects send people to {sso.host} right away, and nobody can sign in
-            with SSO if it does not run.
+            projects send people to {sso.host} right away, and nobody can sign
+            in with SSO if it does not run.
           </LockoutNote>
         }
         action="Switch now"
