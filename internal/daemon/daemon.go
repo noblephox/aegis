@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,13 +12,13 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/noblephox/aegis/internal/api"
 	"github.com/noblephox/aegis/internal/auth"
+	"github.com/noblephox/aegis/internal/backup"
 	"github.com/noblephox/aegis/internal/ca"
 	"github.com/noblephox/aegis/internal/caddy"
 	"github.com/noblephox/aegis/internal/logging"
@@ -58,6 +59,9 @@ func Bootstrap(ctx context.Context, opts Options) (*store.Store, string, string,
 	if err := os.MkdirAll(opts.DataDir, 0o710); err != nil {
 		return nil, "", "", fmt.Errorf("create data dir: %w", err)
 	}
+	if err := backup.Recover(opts.DataDir); err != nil {
+		return nil, "", "", fmt.Errorf("undo an unfinished restore: %w", err)
+	}
 	st, err := store.Open(filepath.Join(opts.DataDir, "aegis.db"))
 	if err != nil {
 		return nil, "", "", err
@@ -70,9 +74,11 @@ func Bootstrap(ctx context.Context, opts Options) (*store.Store, string, string,
 			_ = st.Close()
 			return nil, "", "", err
 		}
-		if err := st.SetSetting(ctx, store.SettingDomain, cleanDomain); err != nil {
-			_ = st.Close()
-			return nil, "", "", err
+		if have, _ := st.GetDomain(ctx); have != cleanDomain {
+			if err := st.SetSetting(ctx, store.SettingDomain, cleanDomain); err != nil {
+				_ = st.Close()
+				return nil, "", "", err
+			}
 		}
 	}
 
@@ -143,17 +149,32 @@ func Bootstrap(ctx context.Context, opts Options) (*store.Store, string, string,
 		_ = st.Close()
 		return nil, "", "", err
 	}
-	var b strings.Builder
-	for _, k := range keys {
-		b.WriteString(strings.TrimSpace(k.CertPEM))
-		b.WriteByte('\n')
+	caPem := filepath.Join(opts.DataDir, "ca.pem")
+	bundle := store.CABundle(keys)
+	if have, err := os.ReadFile(caPem); err != nil || !bytes.Equal(have, bundle) {
+		if err := ca.WriteFileAtomic(caPem, bundle, 0o644); err != nil {
+			_ = st.Close()
+			return nil, "", "", fmt.Errorf("write ca.pem: %w", err)
+		}
 	}
-	if err := ca.WriteFileAtomic(filepath.Join(opts.DataDir, "ca.pem"), []byte(b.String()), 0o644); err != nil {
-		_ = st.Close()
-		return nil, "", "", fmt.Errorf("write ca.pem: %w", err)
-	}
+	removeOrphanKeys(opts.DataDir, keys)
 
 	return st, internalSecret, backendToken, nil
+}
+
+// removeOrphanKeys deletes the keys of CAs that are gone, left by a daemon
+// that died during a rotation.
+func removeOrphanKeys(dataDir string, keys []store.CAKey) {
+	used := map[string]bool{}
+	for _, k := range keys {
+		used[filepath.Base(k.KeyPath)] = true
+	}
+	files, _ := filepath.Glob(filepath.Join(dataDir, "ca-*.key"))
+	for _, f := range files {
+		if !used[filepath.Base(f)] {
+			_ = os.Remove(f)
+		}
+	}
 }
 
 // ErrNotInitialized means no server domain has been set yet.
@@ -183,6 +204,17 @@ func Run(ctx context.Context, opts Options) error {
 	if opts.CaddyAdminSock == "" {
 		opts.CaddyAdminSock = DefaultCaddyAdminSock
 	}
+
+	// Before anything is touched: a second daemon must not disturb the first.
+	if c, err := net.DialTimeout("unix", opts.SocketPath, 2*time.Second); err == nil {
+		_ = c.Close()
+		return fmt.Errorf("aegis is already running: it answers on %s", opts.SocketPath)
+	}
+	tcpLn, err := net.Listen("tcp", opts.ListenAddr)
+	if err != nil {
+		return fmt.Errorf("listen tcp %s: %w", opts.ListenAddr, err)
+	}
+	defer tcpLn.Close()
 
 	st, internalSecret, backendToken, err := Bootstrap(ctx, opts)
 	if err != nil {
@@ -227,22 +259,6 @@ func Run(ctx context.Context, opts Options) error {
 		})
 	}
 
-	// Render managed Caddy snippets on startup (best-effort reload if Caddy isn't up yet).
-	if projects, err := st.ListProjects(ctx); err == nil {
-		ssoCfg, _ := st.GetSSOConfig(ctx)
-		params := caddy.RenderParams{
-			ListenAddr:     opts.ListenAddr,
-			CAPemPath:      filepath.Join(opts.DataDir, "ca.pem"),
-			InternalSecret: internalSecret,
-			SSO:            ssoCfg,
-			LogDir:         opts.LogDir,
-			LogPolicy:      logPolicy,
-		}
-		if err := syncer.Apply(ctx, projects, params); err != nil {
-			log.Printf("aegis: initial caddy sync deferred (%v)", err)
-		}
-	}
-
 	verifier := auth.NewVerifier(st, internalSecret)
 	verifier.SetLogger(evtLogger)
 	ssoH := sso.NewHandler(st, internalSecret)
@@ -275,12 +291,6 @@ func Run(ctx context.Context, opts Options) error {
 		_ = unixLn.Close()
 		_ = os.Remove(opts.SocketPath)
 	}()
-
-	tcpLn, err := net.Listen("tcp", opts.ListenAddr)
-	if err != nil {
-		return fmt.Errorf("listen tcp %s: %w", opts.ListenAddr, err)
-	}
-	defer tcpLn.Close()
 
 	unixHTTP := &http.Server{
 		Handler:           apiSrv.UnixHandler(),
@@ -319,22 +329,22 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	runMaintenance(ctx)
 
-	pruneCtx, cancelPrune := context.WithCancel(ctx)
-	var pruneWG sync.WaitGroup
-	pruneWG.Add(1)
-	go func() {
-		defer pruneWG.Done()
+	workCtx, stopWork := context.WithCancel(ctx)
+	var work sync.WaitGroup
+	work.Go(func() { apiSrv.RunSync(workCtx) })
+	work.Go(func() { apiSrv.RunPortalWatch(workCtx) })
+	work.Go(func() {
 		ticker := time.NewTicker(15 * time.Minute)
 		defer ticker.Stop()
 		for {
 			select {
-			case <-pruneCtx.Done():
+			case <-workCtx.Done():
 				return
 			case <-ticker.C:
-				runMaintenance(pruneCtx)
+				runMaintenance(workCtx)
 			}
 		}
-	}()
+	})
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
@@ -349,8 +359,8 @@ func Run(ctx context.Context, opts Options) error {
 		runErr = err
 	}
 
-	cancelPrune()
-	pruneWG.Wait()
+	stopWork()
+	work.Wait()
 
 	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

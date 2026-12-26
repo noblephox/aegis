@@ -301,7 +301,11 @@ func ParsePrivateKeyPEM(keyPEM []byte) (*ecdsa.PrivateKey, error) {
 }
 
 // WriteFileAtomic atomically writes data to path via a randomly named sibling file created with O_EXCL.
+// It replaces only regular files: root writing to /dev/null would otherwise swap the device for a file.
 func WriteFileAtomic(path string, data []byte, mode os.FileMode) error {
+	if fi, err := os.Stat(path); err == nil && !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s exists and is not a regular file", path)
+	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err

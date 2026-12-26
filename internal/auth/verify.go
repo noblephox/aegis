@@ -2,15 +2,9 @@ package auth
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -18,15 +12,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/noblephox/aegis/internal/logging"
 	"github.com/noblephox/aegis/internal/store"
 )
 
-const (
-	SessionCookieName = "aegis_session"
-	basicCacheTTL     = 5 * time.Minute
-)
+const SessionCookieName = "aegis_session"
 
 // Verifier handles Caddy `forward_auth` `/internal/verify` requests across
 // mTLS, SSO cookie sessions (with HTTP Basic Auth fallback when no SSO portal
@@ -36,21 +28,16 @@ type Verifier struct {
 	internalSecret string
 	logger         *logging.Logger
 	nowFunc        func() time.Time
-	basicCacheKey  [32]byte
-	ipLimiter      *FailureLimiter
-	userLimiter    *FailureLimiter
-	verifySem      chan struct{}
+	passwords      *PasswordChecker
 
-	mu            sync.RWMutex
-	cacheGen      uint64
-	projByHost    map[string]*store.Project
-	ssoCfg        *store.SSOConfig
-	mtlsCache     map[string]*store.User
-	tokenCache    map[string]*store.User
-	sessCache     map[string]*cachedSession
-	basicCache    map[string]*cachedBasic
-	basicInflight map[string]*inflightBasic
-	lastTouched   map[string]time.Time
+	mu          sync.RWMutex
+	cacheGen    uint64
+	projByHost  map[string]*store.Project
+	ssoCfg      *store.SSOConfig
+	mtlsCache   map[string]*store.User
+	tokenCache  map[string]*store.User
+	sessCache   map[string]*cachedSession
+	lastTouched map[string]time.Time
 }
 
 type cachedSession struct {
@@ -59,46 +46,18 @@ type cachedSession struct {
 	expiresAt time.Time
 }
 
-type cachedBasic struct {
-	user         *store.User
-	passwordHash string
-	verifiedAt   time.Time
-}
-
-type basicAuthStatus int
-
-const (
-	basicAuthNone basicAuthStatus = iota
-	basicAuthOK
-	basicAuthInvalid
-	basicAuthRateLimited
-	basicAuthBusy
-)
-
-type inflightBasic struct {
-	done chan struct{}
-	user *store.User
-	res  basicAuthStatus
-	wait time.Duration
-}
-
 func NewVerifier(st *store.Store, internalSecret string) *Verifier {
 	v := &Verifier{
 		store:          st,
 		internalSecret: internalSecret,
 		nowFunc:        func() time.Time { return time.Now().UTC() },
-		ipLimiter:      NewFailureLimiter(15, 5*time.Minute),
-		userLimiter:    NewFailureLimiter(8, 5*time.Minute),
-		verifySem:      make(chan struct{}, 4),
+		passwords:      NewPasswordChecker(st),
 		projByHost:     make(map[string]*store.Project),
 		mtlsCache:      make(map[string]*store.User),
 		tokenCache:     make(map[string]*store.User),
 		sessCache:      make(map[string]*cachedSession),
-		basicCache:     make(map[string]*cachedBasic),
-		basicInflight:  make(map[string]*inflightBasic),
 		lastTouched:    make(map[string]time.Time),
 	}
-	_, _ = rand.Read(v.basicCacheKey[:])
 	st.SetOnMutate(v.InvalidateCache)
 	return v
 }
@@ -119,7 +78,8 @@ func (v *Verifier) logEvent(ev logging.Event) {
 	}
 }
 
-// InvalidateCache immediately flushes all in-memory verification caches on any DB mutation.
+// InvalidateCache immediately flushes all in-memory verification caches on any
+// DB mutation. Proven passwords stay: PasswordChecker holds no user data.
 func (v *Verifier) InvalidateCache() {
 	v.mu.Lock()
 	v.cacheGen++
@@ -128,7 +88,6 @@ func (v *Verifier) InvalidateCache() {
 	v.mtlsCache = make(map[string]*store.User)
 	v.tokenCache = make(map[string]*store.User)
 	v.sessCache = make(map[string]*cachedSession)
-	v.basicCache = make(map[string]*cachedBasic)
 	v.mu.Unlock()
 }
 
@@ -160,14 +119,15 @@ func (v *Verifier) HandleVerify(w http.ResponseWriter, r *http.Request) {
 	proj, err := v.getProject(ctx, host)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			writeJSONError(w, http.StatusForbidden, "Unknown host.")
+			refuse(w, r, http.StatusForbidden, "Unknown host.", "There is no site here", "Check the address.")
 			return
 		}
-		writeJSONError(w, http.StatusInternalServerError, "Verification backend error.")
+		refuse(w, r, http.StatusInternalServerError, "Verification backend error.", "Sign-in does not work right now",
+			"Try again in a minute. If that does not help, tell "+personInCharge+".")
 		return
 	}
 	if !proj.Enabled {
-		writeJSONError(w, http.StatusForbidden, "Project is disabled.")
+		refuse(w, r, http.StatusForbidden, "Project is disabled.", "This site is switched off", "Ask "+personInCharge+" about it.")
 		return
 	}
 	if proj.AuthMode == store.AuthModePublic {
@@ -184,15 +144,33 @@ func (v *Verifier) HandleVerify(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var authedUser *store.User
-	var authMethod string
+	// One way in is enough: a credential whose user has no access here does not
+	// stop the next one. Each user is judged by their own groups alone.
+	var authedUser, refusedUser *store.User
+	var authMethod, refusedMethod string
+	found := func(u *store.User, method string) {
+		switch {
+		case u == nil:
+		case IsAuthorized(u, proj):
+			authedUser, authMethod = u, method
+		case refusedUser == nil:
+			refusedUser, refusedMethod = u, method
+		}
+	}
+
+	// Browsers send a certificate and a remembered password along with whatever
+	// another site makes them send; neither has a SameSite to stop it. So those
+	// two do not count for such a change.
+	crossSite := isCrossSiteChange(r, host, ssoCfg.CookieDomain)
+	ignored := ""
 
 	// 1. mTLS client certificate (verified by stock Caddy TLS handshake, passed via SHA-256 fingerprint).
 	if proj.MTLSEnabled {
 		if fp := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Aegis-Client-Fingerprint"))); fp != "" {
-			if u := v.verifyMTLS(ctx, fp, now); u != nil {
-				authedUser = u
-				authMethod = "mtls"
+			if crossSite {
+				ignored = "mtls"
+			} else {
+				found(v.verifyMTLS(ctx, fp, now), "mtls")
 			}
 		}
 	}
@@ -200,21 +178,24 @@ func (v *Verifier) HandleVerify(w http.ResponseWriter, r *http.Request) {
 	// 2. SSO session cookie (active when the optional SSO portal is configured).
 	if authedUser == nil && proj.SSOEnabled && ssoPortalActive {
 		if c, err := r.Cookie(SessionCookieName); err == nil && strings.TrimSpace(c.Value) != "" {
-			if u := v.verifySession(ctx, c.Value, now); u != nil {
-				authedUser = u
-				authMethod = "sso"
-			}
+			found(v.verifySession(ctx, c.Value, now), "sso")
 		}
 	}
+
+	basicFallback := proj.SSOEnabled && !ssoPortalActive
+	basicUser, basicPass, hasBasic := extractBasicAuth(r)
 
 	// 3. Token (Aegis-Token, Authorization: Bearer, or Basic Auth carrying a token).
 	// Checked before HTTP Basic Auth SSO fallback so Basic-with-token requests on
 	// sso+token projects authenticate via SHA-256 without invoking Argon2id.
 	if authedUser == nil && proj.TokenEnabled {
-		for _, candidate := range extractTokenCandidates(r) {
-			if u := v.verifyToken(ctx, candidate, now); u != nil {
-				authedUser = u
-				authMethod = "token"
+		for _, candidate := range extractTokenCandidates(r, !crossSite) {
+			u := v.verifyToken(ctx, candidate, now)
+			found(u, "token")
+			if u != nil && (candidate == strings.TrimSpace(basicUser) || candidate == strings.TrimSpace(basicPass)) {
+				hasBasic = false // it holds a token, so it is no wrong password
+			}
+			if authedUser != nil {
 				break
 			}
 		}
@@ -222,71 +203,89 @@ func (v *Verifier) HandleVerify(w http.ResponseWriter, r *http.Request) {
 
 	// 4. SSO HTTP Basic Auth fallback (active when SSO is enabled on the project
 	// and no optional SSO portal is configured).
-	if authedUser == nil && proj.SSOEnabled && !ssoPortalActive {
-		if user, pass, ok := extractBasicAuth(r); ok {
-			u, status, wait := v.verifyBasicSSO(ctx, user, pass, host, clientIPFrom(r), now)
-			switch status {
-			case basicAuthOK:
-				authedUser = u
-				authMethod = "basic"
-			case basicAuthRateLimited:
-				writeRateLimited(w, wait)
-				return
-			case basicAuthBusy:
-				w.Header().Set("Retry-After", "2")
-				writeJSONError(w, http.StatusServiceUnavailable, "Authentication service is busy. Please try again.")
-				return
-			}
+	if authedUser == nil && hasBasic && crossSite {
+		ignored = "basic"
+	} else if authedUser == nil && basicFallback && hasBasic {
+		res := v.verifyBasicSSO(ctx, basicUser, basicPass, host, ClientIP(r), now)
+		switch res.Status {
+		case PasswordOK:
+			found(res.User, "basic")
+		case PasswordLimited:
+			w.Header().Set("Retry-After", strconv.Itoa(waitSeconds(res.Wait)))
+			refuse(w, r, http.StatusTooManyRequests, WaitText(res.Wait), "Too many wrong passwords", WaitText(res.Wait))
+			return
+		case PasswordBusy:
+			w.Header().Set("Retry-After", "2")
+			refuse(w, r, http.StatusServiceUnavailable, "Authentication service is busy. Please try again.",
+				"Sign-in is busy", "Wait a few seconds, then reload the page.")
+			return
 		}
+	}
+
+	if authedUser == nil && ignored != "" {
+		v.logEvent(logging.Event{
+			Level:     "warn",
+			Component: "auth",
+			Event:     "verify.deny",
+			Host:      host,
+			Method:    ignored,
+			IP:        ClientIP(r),
+			Detail:    "change sent by another site",
+		})
+		refuse(w, r, http.StatusForbidden, "Another site may not send this request.",
+			"Another website tried to change something here", "Nothing was changed. If you wanted this, open the site yourself and do it there.")
+		return
 	}
 
 	// Unauthenticated: 302 to SSO portal for browser navigations when portal is
 	// enabled, HTTP Basic Auth challenge when SSO portal is absent, else 401 JSON.
-	if authedUser == nil {
+	if authedUser == nil && refusedUser == nil {
 		v.logEvent(logging.Event{
 			Level:     "info",
 			Component: "auth",
 			Event:     "verify.unauthenticated",
 			Host:      host,
-			IP:        clientIPFrom(r),
+			IP:        ClientIP(r),
 		})
 		if proj.SSOEnabled && ssoPortalActive && isBrowserNavigation(r) {
-			origURI := r.Header.Get("X-Forwarded-Uri")
-			if origURI == "" || !strings.HasPrefix(origURI, "/") {
-				origURI = "/"
-			}
-			proto := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")))
-			if proto != "http" && proto != "https" {
-				proto = "https"
-			}
-			returnTo := fmt.Sprintf("%s://%s%s", proto, host, origURI)
-			loginURL := fmt.Sprintf("https://%s/login?next=%s", ssoCfg.Host, url.QueryEscape(returnTo))
+			loginURL := fmt.Sprintf("https://%s/login?next=%s", ssoCfg.Host, url.QueryEscape(originalURL(r, host)))
 			http.Redirect(w, r, loginURL, http.StatusFound)
 			return
 		}
-		if proj.SSOEnabled && !ssoPortalActive {
+		if basicFallback {
 			w.Header().Add("WWW-Authenticate", `Basic realm="Aegis", charset="UTF-8"`)
 		}
 		if proj.TokenEnabled {
 			w.Header().Add("WWW-Authenticate", `Bearer realm="Aegis"`)
 		}
-		writeJSONError(w, http.StatusUnauthorized, "Authentication required.")
+		refuse(w, r, http.StatusUnauthorized, "Authentication required.", "You are not signed in", signInHelp(r, proj))
 		return
 	}
 
 	// Authorization: strict groups-only policy (no groups => no access).
-	if !IsAuthorized(authedUser, proj) {
+	if authedUser == nil {
 		v.logEvent(logging.Event{
 			Level:     "warn",
 			Component: "auth",
 			Event:     "verify.deny",
-			Actor:     authedUser.Username,
+			Actor:     refusedUser.Username,
 			Host:      host,
-			Method:    authMethod,
-			IP:        clientIPFrom(r),
+			Method:    refusedMethod,
+			IP:        ClientIP(r),
 			Detail:    "insufficient group permissions",
 		})
-		writeJSONError(w, http.StatusForbidden, "Insufficient permissions.")
+		if refusedMethod == "sso" && isPageLoad(r) {
+			http.Redirect(w, r, fmt.Sprintf("https://%s/denied?next=%s", ssoCfg.Host, url.QueryEscape(originalURL(r, host))), http.StatusFound)
+			return
+		}
+		text := []string{"You are signed in as " + refusedUser.Username + ". Ask " + personInCharge + " to let you in."}
+		switch {
+		case refusedMethod == "basic":
+			text = append(text, "To sign in with another name, close all windows of this browser first.")
+		case ssoPortalActive:
+			text = append(text, "To use another name, sign in at https://"+ssoCfg.Host+" first, then open this site again.")
+		}
+		refuse(w, r, http.StatusForbidden, "Insufficient permissions.", "You have no access to this site", text...)
 		return
 	}
 
@@ -467,162 +466,27 @@ func (v *Verifier) verifySession(ctx context.Context, rawCookie string, now time
 	return u
 }
 
-func (v *Verifier) basicDigest(username, password string) string {
-	mac := hmac.New(sha256.New, v.basicCacheKey[:])
-	mac.Write([]byte(username))
-	mac.Write([]byte{0})
-	mac.Write([]byte(password))
-	return hex.EncodeToString(mac.Sum(nil))
-}
-
-func (v *Verifier) lookupBasicCache(digest string, now time.Time) (*store.User, bool) {
-	v.mu.RLock()
-	cached, ok := v.basicCache[digest]
-	v.mu.RUnlock()
-	if !ok || cached == nil || cached.user == nil || !cached.user.Enabled || cached.user.SSO == nil {
-		return nil, false
-	}
-	if cached.passwordHash == "" || cached.user.SSO.PasswordHash != cached.passwordHash {
-		return nil, false
-	}
-	if now.Sub(cached.verifiedAt) >= basicCacheTTL {
-		return nil, false
-	}
-	return cached.user, true
-}
-
-// verifyBasicSSO verifies HTTP Basic Auth credentials against a user's SSO Argon2id
-// password hash when no optional SSO portal is configured. Uses a short-lived
-// HMAC-keyed cache (flushed immediately on any DB mutation), concurrent credential
-// deduplication (so parallel browser asset loads run Argon2id once), concurrency
-// capping, and IP/username failure rate limiting.
-func (v *Verifier) verifyBasicSSO(ctx context.Context, rawUser, password, host, clientIP string, now time.Time) (*store.User, basicAuthStatus, time.Duration) {
-	username := strings.ToLower(strings.TrimSpace(rawUser))
-	if username == "" || password == "" || len(username) > 128 || len(password) > MaxPasswordLen {
-		return nil, basicAuthNone, 0
-	}
-
-	if limited, wait := v.ipLimiter.RetryAfter(clientIP, now); limited {
-		v.logEvent(logging.Event{Level: "warn", Component: "auth", Event: "verify.basic.ratelimited", Actor: username, Host: host, Method: "basic", IP: clientIP, Detail: "ip rate limit"})
-		return nil, basicAuthRateLimited, wait
-	}
-
-	digest := v.basicDigest(username, password)
-	if u, ok := v.lookupBasicCache(digest, now); ok {
-		v.touchThrottled(fmt.Sprintf("sso-basic:%d", u.ID), now, func() {
-			v.store.TouchUserSSO(ctx, u.ID, now)
-		})
-		return u, basicAuthOK, 0
-	}
-
-	if limited, wait := v.userLimiter.RetryAfter(username, now); limited {
-		v.logEvent(logging.Event{Level: "warn", Component: "auth", Event: "verify.basic.ratelimited", Actor: username, Host: host, Method: "basic", IP: clientIP, Detail: "user rate limit"})
-		return nil, basicAuthRateLimited, wait
-	}
-
-	// Deduplicate concurrent Basic Auth verifications for the same credential
-	// (e.g. a browser loading HTML + assets in parallel right after sign-in).
-	v.mu.Lock()
-	if cached, ok := v.basicCache[digest]; ok && cached != nil && cached.user != nil &&
-		cached.user.Enabled && cached.user.SSO != nil &&
-		cached.user.SSO.PasswordHash == cached.passwordHash &&
-		now.Sub(cached.verifiedAt) < basicCacheTTL {
-		u := cached.user
-		v.mu.Unlock()
-		v.touchThrottled(fmt.Sprintf("sso-basic:%d", u.ID), now, func() {
-			v.store.TouchUserSSO(ctx, u.ID, now)
-		})
-		return u, basicAuthOK, 0
-	}
-	if existing, ok := v.basicInflight[digest]; ok {
-		v.mu.Unlock()
-		select {
-		case <-existing.done:
-			return existing.user, existing.res, existing.wait
-		case <-ctx.Done():
-			return nil, basicAuthNone, 0
+// verifyBasicSSO checks a password from the browser's prompt, the way to sign
+// in when no SSO portal is configured.
+func (v *Verifier) verifyBasicSSO(ctx context.Context, name, password, host, clientIP string, now time.Time) PasswordResult {
+	res := v.passwords.Check(ctx, name, password, clientIP, func(res PasswordResult) {
+		ev := logging.Event{Level: "warn", Component: "auth", Actor: res.Actor, Host: host, Method: "basic", IP: clientIP, Detail: res.Detail}
+		switch res.Status {
+		case PasswordOK:
+			ev.Level, ev.Event = "info", "verify.basic.ok"
+		case PasswordLimited:
+			ev.Event = "verify.basic.ratelimited"
+		default:
+			ev.Event = "verify.basic.fail"
 		}
-	}
-	gen := v.cacheGen
-	call := &inflightBasic{done: make(chan struct{})}
-	v.basicInflight[digest] = call
-	v.mu.Unlock()
-
-	defer func() {
-		v.mu.Lock()
-		delete(v.basicInflight, digest)
-		v.mu.Unlock()
-		close(call.done)
-	}()
-
-	// Cap concurrent Argon2id verifications (64 MiB each) to prevent OOM floods.
-	if v.verifySem != nil {
-		waitTimer := time.NewTimer(2 * time.Second)
-		select {
-		case v.verifySem <- struct{}{}:
-			waitTimer.Stop()
-			defer func() { <-v.verifySem }()
-		case <-ctx.Done():
-			waitTimer.Stop()
-			call.res = basicAuthNone
-			return nil, basicAuthNone, 0
-		case <-waitTimer.C:
-			call.res = basicAuthBusy
-			return nil, basicAuthBusy, 0
-		}
-
-		now = v.now()
-		if limited, wait := v.ipLimiter.RetryAfter(clientIP, now); limited {
-			v.logEvent(logging.Event{Level: "warn", Component: "auth", Event: "verify.basic.ratelimited", Actor: username, Host: host, Method: "basic", IP: clientIP, Detail: "ip rate limit"})
-			call.res, call.wait = basicAuthRateLimited, wait
-			return nil, basicAuthRateLimited, wait
-		}
-		if limited, wait := v.userLimiter.RetryAfter(username, now); limited {
-			v.logEvent(logging.Event{Level: "warn", Component: "auth", Event: "verify.basic.ratelimited", Actor: username, Host: host, Method: "basic", IP: clientIP, Detail: "user rate limit"})
-			call.res, call.wait = basicAuthRateLimited, wait
-			return nil, basicAuthRateLimited, wait
-		}
-	}
-
-	lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	user, err := v.store.GetUserByUsername(lookupCtx, username)
-	hashToCheck := DummyHash
-	canLogin := false
-	if err == nil && user != nil && user.Enabled && user.SSO != nil && user.SSO.PasswordHash != "" {
-		hashToCheck = user.SSO.PasswordHash
-		canLogin = true
-	}
-
-	ok := VerifyPassword(password, hashToCheck)
-	if !canLogin || !ok {
-		v.ipLimiter.RecordFailure(clientIP, now)
-		v.userLimiter.RecordFailure(username, now)
-		v.logEvent(logging.Event{Level: "warn", Component: "auth", Event: "verify.basic.fail", Actor: username, Host: host, Method: "basic", IP: clientIP, Detail: "invalid credentials"})
-		call.res = basicAuthInvalid
-		return nil, basicAuthInvalid, 0
-	}
-
-	v.userLimiter.Reset(username)
-	v.mu.Lock()
-	if v.cacheGen == gen {
-		if len(v.basicCache) >= 4096 {
-			v.basicCache = make(map[string]*cachedBasic)
-		}
-		v.basicCache[digest] = &cachedBasic{
-			user:         user,
-			passwordHash: user.SSO.PasswordHash,
-			verifiedAt:   now,
-		}
-	}
-	v.mu.Unlock()
-
-	v.touchThrottled(fmt.Sprintf("sso-basic:%d", user.ID), now, func() {
-		v.store.TouchUserSSO(lookupCtx, user.ID, now)
+		v.logEvent(ev)
 	})
-	v.logEvent(logging.Event{Level: "info", Component: "auth", Event: "verify.basic.ok", Actor: user.Username, Host: host, Method: "basic", IP: clientIP})
-	call.user, call.res = user, basicAuthOK
-	return user, basicAuthOK, 0
+	if res.Status == PasswordOK {
+		v.touchThrottled(fmt.Sprintf("sso-basic:%d", res.User.ID), now, func() {
+			v.store.TouchUserSSO(ctx, res.User.ID, now)
+		})
+	}
+	return res
 }
 
 func (v *Verifier) touchThrottled(key string, now time.Time, fn func()) {
@@ -666,7 +530,8 @@ func IsAuthorized(u *store.User, p *store.Project) bool {
 	return false
 }
 
-func clientIPFrom(r *http.Request) string {
+// ClientIP is the visitor's address as Caddy passes it on.
+func ClientIP(r *http.Request) string {
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 		if ip := strings.TrimSpace(strings.Split(xff, ",")[0]); ip != "" {
 			return ip
@@ -692,7 +557,16 @@ func extractBasicAuth(r *http.Request) (username, password string, ok bool) {
 	if err != nil {
 		return "", "", false
 	}
-	user, pass, found := strings.Cut(string(decoded), ":")
+	text := string(decoded)
+	if !utf8.ValidString(text) {
+		// WebKit sends Latin-1, whatever charset the challenge asks for.
+		runes := make([]rune, len(decoded))
+		for i, b := range decoded {
+			runes[i] = rune(b)
+		}
+		text = string(runes)
+	}
+	user, pass, found := strings.Cut(text, ":")
 	if !found {
 		return "", "", false
 	}
@@ -701,7 +575,8 @@ func extractBasicAuth(r *http.Request) (username, password string, ok bool) {
 
 // extractTokenCandidates pulls token candidates from Aegis-Token, Authorization: Bearer,
 // or HTTP Basic Auth carrying a token (never checking human SSO passwords).
-func extractTokenCandidates(r *http.Request) []string {
+// Basic is left out when withBasic is false: a browser may have remembered it.
+func extractTokenCandidates(r *http.Request, withBasic bool) []string {
 	var out []string
 	if tok := strings.TrimSpace(r.Header.Get("Aegis-Token")); tok != "" {
 		out = append(out, tok)
@@ -722,6 +597,9 @@ func extractTokenCandidates(r *http.Request) []string {
 			out = append(out, val)
 		}
 	case "basic":
+		if !withBasic {
+			break
+		}
 		if decoded, err := base64.StdEncoding.DecodeString(val); err == nil {
 			user, pass, ok := strings.Cut(string(decoded), ":")
 			if ok {
@@ -735,6 +613,62 @@ func extractTokenCandidates(r *http.Request) []string {
 		}
 	}
 	return out
+}
+
+// isCrossSiteChange reports whether another site made a browser send this
+// request, and it can change something: any method but GET and HEAD, or a
+// WebSocket. Links from other sites stay fine, and so do command line tools,
+// which send neither header.
+func isCrossSiteChange(r *http.Request, host, cookieDomain string) bool {
+	method := r.Header.Get("X-Forwarded-Method")
+	webSocket := r.Header.Get("Upgrade") != "" || r.Header.Get("Sec-WebSocket-Version") != ""
+	if (method == http.MethodGet || method == http.MethodHead) && !webSocket {
+		return false
+	}
+	if site := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")); site != "" {
+		return strings.EqualFold(site, "cross-site")
+	}
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme != "https" {
+		return true
+	}
+	domain := strings.ToLower(strings.TrimPrefix(cookieDomain, "."))
+	inDomain := func(h string) bool {
+		return domain != "" && (h == domain || strings.HasSuffix(h, "."+domain))
+	}
+	from := normalizeHost(u.Host)
+	return from != host && !(inDomain(from) && inDomain(host))
+}
+
+// originalURL is the address the visitor asked for.
+func originalURL(r *http.Request, host string) string {
+	uri := r.Header.Get("X-Forwarded-Uri")
+	if !strings.HasPrefix(uri, "/") {
+		uri = "/"
+	}
+	proto := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")))
+	if proto != "http" && proto != "https" {
+		proto = "https"
+	}
+	return fmt.Sprintf("%s://%s%s", proto, host, uri)
+}
+
+// signInHelp says what a visitor who is not signed in can do.
+func signInHelp(r *http.Request, p *store.Project) string {
+	switch {
+	case p.SSOEnabled:
+		return "Reload the page, then enter your name and password."
+	case p.MTLSEnabled && r.Header.Get("X-Aegis-Client-Fingerprint") != "":
+		return "The certificate your browser sent is not accepted. It may have expired or been withdrawn. Ask " + personInCharge + " for a new one."
+	case p.MTLSEnabled:
+		return "This site needs a certificate in your browser. Ask " + personInCharge + " for one. If you have one, close all windows of this browser, open the site again and pick it."
+	default:
+		return "This site is for programs that send an access token. Ask " + personInCharge + " if you need one."
+	}
 }
 
 func isBrowserNavigation(r *http.Request) bool {
@@ -761,19 +695,4 @@ func normalizeHost(raw string) string {
 		h = host
 	}
 	return strings.TrimSuffix(strings.ToLower(h), ".")
-}
-
-func writeRateLimited(w http.ResponseWriter, wait time.Duration) {
-	secs := int(math.Ceil(wait.Seconds()))
-	if secs < 1 {
-		secs = 1
-	}
-	w.Header().Set("Retry-After", strconv.Itoa(secs))
-	writeJSONError(w, http.StatusTooManyRequests, fmt.Sprintf("Wait %d seconds before trying again.", secs))
-}
-
-func writeJSONError(w http.ResponseWriter, status int, detail string) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"detail": detail})
 }

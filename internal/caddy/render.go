@@ -32,7 +32,48 @@ func writeStrip(b *strings.Builder, indent string) {
 	for _, h := range strippedHeaders {
 		fmt.Fprintf(b, "%srequest_header -%s\n", indent, h)
 	}
+	// Proxies drop every header named in Connection. Without this a visitor
+	// could make Caddy drop the identity headers Aegis adds later.
+	fmt.Fprintf(b, "%srequest_header Connection `(?i)%s` \"\"\n", indent, strings.Join(store.IdentityHeaders, "|"))
 }
+
+// writeHSTS makes browsers skip plain http for a year, where a hostile network
+// could answer with its own password prompt. "?" lets an app's own value win.
+func writeHSTS(b *strings.Builder, indent string) {
+	fmt.Fprintf(b, "%sheader ?Strict-Transport-Security max-age=31536000\n", indent)
+}
+
+// writeErrorsSnippet defines what people see when the app or the daemon is
+// down, once per file; sites import it. It only handles errors of Caddy
+// itself: an app's own error answers pass through.
+func writeErrorsSnippet(b *strings.Builder, name string) {
+	fmt.Fprintf(b, "\n(%s) {\n", name)
+	b.WriteString("    handle_errors {\n")
+	writeHSTS(b, "        ")
+	b.WriteString("        @page {\n")
+	b.WriteString("            header Accept *text/html*\n")
+	b.WriteString("            not path /api /api/*\n")
+	b.WriteString("            expression `{http.request.header.Sec-Fetch-Mode} in [\"\", \"navigate\"]`\n")
+	b.WriteString("        }\n")
+	b.WriteString("        header @page {\n")
+	b.WriteString("            Content-Type \"text/html; charset=utf-8\"\n")
+	fmt.Fprintf(b, "            Content-Security-Policy \"%s\"\n", auth.RefusalPolicy)
+	b.WriteString("            X-Content-Type-Options nosniff\n")
+	b.WriteString("            Cache-Control no-store\n")
+	b.WriteString("        }\n")
+	fmt.Fprintf(b, "        respond @page `%s` {err.status_code}\n", downPage)
+	b.WriteString("    }\n}\n")
+}
+
+var downPage = auth.RefusalPage("This site is not answering",
+	"Try again in a minute. If that does not help, tell the person who runs this server.")
+
+// unclearPath matches a raw request path that an app may read differently from
+// Caddy, which matches the decoded and cleaned one but passes on the raw one.
+// Such a path never counts as public. In order: dot segments; doubled slashes;
+// backslashes; path parameters (/a/..;/b); an encoded # % . / ; ? or \, or a
+// control character; overlong UTF-8, another way to spell ASCII.
+const unclearPath = `(?i)^[^?]*(/\.\.?(/|%20|\?|$)|//|\\|;|%2[35ef]|%3[bf]|%5c|%[01]|%7f|%c[01]|%e0%[89]|%f0%8)`
 
 // writeDaemonProxy proxies to the aegis daemon with the internal secret.
 func writeDaemonProxy(b *strings.Builder, indent, listenAddr, internalSecret string) {
@@ -104,9 +145,12 @@ func RenderSSOCaddy(params RenderParams) string {
 	if port <= 0 {
 		port = store.DefaultSSOPortalPort
 	}
+	writeErrorsSnippet(&b, "aegis_portal_errors")
 	b.WriteString("\n")
 	fmt.Fprintf(&b, "%s {\n", params.SSO.Host)
 	writeAccessLog(&b, "    ", params)
+	b.WriteString("    import aegis_portal_errors\n")
+	writeHSTS(&b, "    ")
 	writeStrip(&b, "    ")
 	b.WriteString("\n    @auth_api path /_auth/login /_auth/logout\n")
 	b.WriteString("    handle @auth_api {\n")
@@ -133,6 +177,7 @@ func RenderSSOCaddy(params RenderParams) string {
 func RenderProjectsCaddy(projects []store.Project, params RenderParams) string {
 	var b strings.Builder
 	b.WriteString("# Managed by Aegis v2 — do not edit manually.\n")
+	writeErrorsSnippet(&b, "aegis_errors")
 	for _, p := range projects {
 		if !p.Enabled {
 			continue
@@ -157,10 +202,12 @@ func RenderProjectPreview(p store.Project, params RenderParams) string {
 //     requests (protected projects, outside public paths).
 //   - On SSO projects with the SSO portal enabled, POST /_auth/logout on the
 //     app's own origin signs the user out; afterwards any page load is sent to
-//     the login portal. Without the portal, SSO falls back to HTTP Basic Auth
-//     and Authorization is stripped before proxying so passwords never leak.
-//   - On token projects the credential is consumed here: Aegis-Token and
-//     Authorization never reach the app.
+//     the SSO portal. Without it, SSO falls back to HTTP Basic Auth.
+//   - On SSO projects a Basic Authorization header never reaches the app, on
+//     public paths and with the SSO portal included: it can hold an SSO password.
+//   - Authorization of any kind is removed after sign-in when Aegis reads it
+//     itself: on token projects, and on SSO projects without the portal.
+//   - Aegis-Token never reaches any app.
 //   - The aegis_session cookie never reaches the app; its other cookies do.
 func RenderProjectBlock(p store.Project, params RenderParams, redactSecrets bool) string {
 	internalSecret := params.InternalSecret
@@ -174,13 +221,13 @@ func RenderProjectBlock(p store.Project, params RenderParams, redactSecrets bool
 	fmt.Fprintf(&b, "# Project: %s\n", p.Name)
 	fmt.Fprintf(&b, "%s {\n", p.Domain)
 	writeAccessLog(&b, "    ", params)
+	b.WriteString("    import aegis_errors\n")
+	writeHSTS(&b, "    ")
 
-	writeUpstream := func(indent string, stripToken, stripAuthz bool) {
+	writeUpstream := func(indent string, stripAuthz bool) {
 		fmt.Fprintf(&b, "%sreverse_proxy %s {\n", indent, p.Upstream)
 		writeStripSessionCookie(&b, indent+"    ")
-		if stripToken {
-			fmt.Fprintf(&b, "%s    header_up -Aegis-Token\n", indent)
-		}
+		fmt.Fprintf(&b, "%s    header_up -Aegis-Token\n", indent)
 		if stripAuthz {
 			fmt.Fprintf(&b, "%s    header_up -Authorization\n", indent)
 		}
@@ -193,7 +240,7 @@ func RenderProjectBlock(p store.Project, params RenderParams, redactSecrets bool
 	if p.AuthMode == store.AuthModePublic {
 		writeStrip(&b, "    ")
 		b.WriteString("\n")
-		writeUpstream("    ", false, false)
+		writeUpstream("    ", false)
 		b.WriteString("}\n")
 		return b.String()
 	}
@@ -225,16 +272,38 @@ func RenderProjectBlock(p store.Project, params RenderParams, redactSecrets bool
 		b.WriteString("    }\n\n")
 	}
 
+	// A browser that once signed in by password prompt sends that password with
+	// every request to the site, on public paths and after a portal is set up.
+	if p.SSOEnabled {
+		b.WriteString("    @basic_auth header_regexp Authorization `(?i)^\\s*basic`\n")
+	}
+	stripBasic := func() {
+		if p.SSOEnabled {
+			b.WriteString("        request_header @basic_auth -Authorization\n")
+		}
+	}
+
 	if len(p.PublicPaths) > 0 {
 		paths := append([]string{}, p.PublicPaths...)
 		sort.Strings(paths)
-		fmt.Fprintf(&b, "    @public_paths path %s\n", strings.Join(paths, " "))
+		b.WriteString("    @public_paths {\n")
+		fmt.Fprintf(&b, "        path %s\n", strings.Join(paths, " "))
+		fmt.Fprintf(&b, "        not vars_regexp {http.request.uri} `%s`\n", unclearPath)
+		b.WriteString("    }\n")
 		b.WriteString("    handle @public_paths {\n")
-		writeUpstream("        ", false, false)
+		stripBasic()
+		// Some frameworks take the path from these instead.
+		b.WriteString("        request_header -X-Original-URL\n")
+		b.WriteString("        request_header -X-Rewrite-URL\n")
+		writeUpstream("        ", false)
 		b.WriteString("    }\n\n")
 	}
 
+	stripAuthz := p.TokenEnabled || (p.SSOEnabled && !ssoPortalActive)
 	b.WriteString("    handle {\n")
+	if !stripAuthz {
+		stripBasic() // before forward_auth: the daemon takes no Basic Auth here
+	}
 	fmt.Fprintf(&b, "        forward_auth %s {\n", params.ListenAddr)
 	b.WriteString("            uri /internal/verify\n")
 	fmt.Fprintf(&b, "            header_up X-Aegis-Internal-Secret %s\n", internalSecret)
@@ -243,8 +312,7 @@ func RenderProjectBlock(p store.Project, params RenderParams, redactSecrets bool
 	}
 	fmt.Fprintf(&b, "            copy_headers %s\n", strings.Join(store.IdentityHeaders, " "))
 	b.WriteString("        }\n")
-	stripAuthz := p.TokenEnabled || (p.SSOEnabled && !ssoPortalActive)
-	writeUpstream("        ", p.TokenEnabled, stripAuthz)
+	writeUpstream("        ", stripAuthz)
 	b.WriteString("    }\n")
 	b.WriteString("}\n")
 	return b.String()
