@@ -412,7 +412,7 @@ export function GroupsScreen({
       const removed = deleteNames.length - failed.length;
       if (removed === 0) {
         throw isConflict(firstError)
-          ? new Error("Somebody uses it by now. Look again before deleting it.")
+          ? new Error("It is in use now. Look again before deleting it.")
           : plainThrow(firstError);
       }
       if (failed.length > 0) {
@@ -421,7 +421,7 @@ export function GroupsScreen({
           type: "error",
           title: `Deleted ${plural(removed, "group")}, but not ${failed.join(", ")}`,
           description: isConflict(firstError)
-            ? "Somebody uses them by now."
+            ? "They are in use now."
             : plainError(firstError),
         });
       } else {

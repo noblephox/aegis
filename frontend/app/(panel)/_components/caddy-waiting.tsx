@@ -10,11 +10,16 @@ export function CaddyWaiting() {
   useEffect(
     () =>
       onCaddyWaiting(() => {
-        toast.add({
-          title: "Saved, but not in effect yet",
-          description:
-            "Caddy cannot be reached. It gets the change as soon as it is back.",
-        });
+        // After the screen's own "Saved ...", which would lie on top of it.
+        setTimeout(
+          () =>
+            toast.add({
+              title: "Saved, but not in effect yet",
+              description:
+                "Caddy cannot be reached. It gets the change as soon as it is back.",
+            }),
+          500,
+        );
       }),
     [],
   );
