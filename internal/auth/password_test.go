@@ -453,4 +453,24 @@ func TestVerifyTriesEveryMethod(t *testing.T) {
 			t.Fatalf("refused token as Basic: %d", w.Code)
 		}
 	}
+
+	// Another site can make a browser send a certificate, and a token or
+	// password it remembered from its prompt. Those open nothing for a change;
+	// a session (its cookie is not sent then) and a token a program sets do.
+	change := [][2]string{{"X-Forwarded-Method", "POST"}, {"Sec-Fetch-Site", "cross-site"}}
+	remembered := [2]string{"Authorization", "Basic " + base64.StdEncoding.EncodeToString([]byte("alice:"+credentials["token"]["alice"][1]))}
+	for name, tc := range map[string]struct {
+		credential [2]string
+		want       int
+	}{
+		"mtls": {credentials["mtls"]["alice"], 403}, "basic": {credentials["basic"]["alice"], 403},
+		"token as Basic": {remembered, 403}, "token": {credentials["token"]["alice"], 200},
+	} {
+		if w := do("any.example.com", false, append(change, tc.credential)...); w.Code != tc.want {
+			t.Errorf("%s, change from another site: got %d, want %d", name, w.Code, tc.want)
+		}
+		if w := do("any.example.com", false, change[0], tc.credential); w.Code != 200 {
+			t.Errorf("%s, own change: %d", name, w.Code)
+		}
+	}
 }

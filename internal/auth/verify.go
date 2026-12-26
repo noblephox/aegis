@@ -158,10 +158,20 @@ func (v *Verifier) HandleVerify(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Browsers send a certificate and a remembered password along with whatever
+	// another site makes them send; neither has a SameSite to stop it. So those
+	// two do not count for such a change.
+	crossSite := isCrossSiteChange(r, host, ssoCfg.CookieDomain)
+	ignored := ""
+
 	// 1. mTLS client certificate (verified by stock Caddy TLS handshake, passed via SHA-256 fingerprint).
 	if proj.MTLSEnabled {
 		if fp := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Aegis-Client-Fingerprint"))); fp != "" {
-			found(v.verifyMTLS(ctx, fp, now), "mtls")
+			if crossSite {
+				ignored = "mtls"
+			} else {
+				found(v.verifyMTLS(ctx, fp, now), "mtls")
+			}
 		}
 	}
 
@@ -172,32 +182,14 @@ func (v *Verifier) HandleVerify(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Browsers send a remembered password along with whatever another site
-	// makes them send, and Basic Auth has no SameSite to stop it.
 	basicFallback := proj.SSOEnabled && !ssoPortalActive
 	basicUser, basicPass, hasBasic := extractBasicAuth(r)
-	if authedUser == nil && basicFallback && isCrossSiteChange(r, host, ssoCfg.CookieDomain) {
-		if hasBasic {
-			v.logEvent(logging.Event{
-				Level:     "warn",
-				Component: "auth",
-				Event:     "verify.deny",
-				Host:      host,
-				Method:    "basic",
-				IP:        ClientIP(r),
-				Detail:    "change sent by another site",
-			})
-			refuse(w, r, http.StatusForbidden, "Another site may not send this request.",
-				"Another website tried to change something here", "Nothing was changed. If you wanted this, open the site yourself and do it there.")
-			return
-		}
-	}
 
 	// 3. Token (Aegis-Token, Authorization: Bearer, or Basic Auth carrying a token).
 	// Checked before HTTP Basic Auth SSO fallback so Basic-with-token requests on
 	// sso+token projects authenticate via SHA-256 without invoking Argon2id.
 	if authedUser == nil && proj.TokenEnabled {
-		for _, candidate := range extractTokenCandidates(r) {
+		for _, candidate := range extractTokenCandidates(r, !crossSite) {
 			u := v.verifyToken(ctx, candidate, now)
 			found(u, "token")
 			if u != nil && (candidate == strings.TrimSpace(basicUser) || candidate == strings.TrimSpace(basicPass)) {
@@ -211,7 +203,9 @@ func (v *Verifier) HandleVerify(w http.ResponseWriter, r *http.Request) {
 
 	// 4. SSO HTTP Basic Auth fallback (active when SSO is enabled on the project
 	// and no optional SSO portal is configured).
-	if authedUser == nil && basicFallback && hasBasic {
+	if authedUser == nil && hasBasic && crossSite {
+		ignored = "basic"
+	} else if authedUser == nil && basicFallback && hasBasic {
 		res := v.verifyBasicSSO(ctx, basicUser, basicPass, host, ClientIP(r), now)
 		switch res.Status {
 		case PasswordOK:
@@ -226,6 +220,21 @@ func (v *Verifier) HandleVerify(w http.ResponseWriter, r *http.Request) {
 				"Sign-in is busy", "Wait a few seconds, then reload the page.")
 			return
 		}
+	}
+
+	if authedUser == nil && ignored != "" {
+		v.logEvent(logging.Event{
+			Level:     "warn",
+			Component: "auth",
+			Event:     "verify.deny",
+			Host:      host,
+			Method:    ignored,
+			IP:        ClientIP(r),
+			Detail:    "change sent by another site",
+		})
+		refuse(w, r, http.StatusForbidden, "Another site may not send this request.",
+			"Another website tried to change something here", "Nothing was changed. If you wanted this, open the site yourself and do it there.")
+		return
 	}
 
 	// Unauthenticated: 302 to SSO portal for browser navigations when portal is
@@ -566,7 +575,8 @@ func extractBasicAuth(r *http.Request) (username, password string, ok bool) {
 
 // extractTokenCandidates pulls token candidates from Aegis-Token, Authorization: Bearer,
 // or HTTP Basic Auth carrying a token (never checking human SSO passwords).
-func extractTokenCandidates(r *http.Request) []string {
+// Basic is left out when withBasic is false: a browser may have remembered it.
+func extractTokenCandidates(r *http.Request, withBasic bool) []string {
 	var out []string
 	if tok := strings.TrimSpace(r.Header.Get("Aegis-Token")); tok != "" {
 		out = append(out, tok)
@@ -587,6 +597,9 @@ func extractTokenCandidates(r *http.Request) []string {
 			out = append(out, val)
 		}
 	case "basic":
+		if !withBasic {
+			break
+		}
 		if decoded, err := base64.StdEncoding.DecodeString(val); err == nil {
 			user, pass, ok := strings.Cut(string(decoded), ":")
 			if ok {
