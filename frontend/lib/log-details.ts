@@ -23,6 +23,15 @@ function fieldValue(value: unknown): { value: string; multiline: boolean } {
     value.every((v) => v === null || typeof v !== "object")
   )
     return { value: value.map((v) => String(v)).join(", "), multiline: false };
+  // A changed field: {"from": "a", "to": "b"}.
+  if (typeof value === "object" && "from" in value && "to" in value) {
+    const [from, to] = [fieldValue(value.from), fieldValue(value.to)];
+    if (!from.multiline && !to.multiline)
+      return {
+        value: `${from.value || "(empty)"} → ${to.value || "(empty)"}`,
+        multiline: false,
+      };
+  }
   let text: string;
   try {
     text = JSON.stringify(value, null, 2);

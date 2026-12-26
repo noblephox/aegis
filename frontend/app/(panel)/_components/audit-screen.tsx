@@ -37,6 +37,7 @@ import { Separator } from "@/components/ui/separator";
 import { toast } from "@/components/ui/toast";
 import { aegisApi, type AuditEntry, type LogEvent } from "@/lib/aegis-api";
 import { describeError } from "@/lib/api";
+import { num } from "@/lib/format";
 import {
   parseJsonDetails,
   parseKeyValueDetails,
@@ -72,26 +73,27 @@ function levelLook(level: string) {
 }
 
 /** The Details cell: parsed fields as "key: value", else the raw text. */
-function DetailsSummary({
-  fields,
-  raw,
-  prefix,
-}: {
-  fields: DetailField[];
-  raw?: string;
-  prefix?: (string | undefined)[];
-}) {
+function detailsText(
+  fields: DetailField[],
+  raw?: string,
+  prefix?: (string | undefined)[],
+) {
   const body = fields.length > 0 ? summarizeFields(fields) : (raw ?? "").trim();
-  const text = [...(prefix ?? []), body].filter(Boolean).join(" · ");
-  return (
-    <span
-      className="block max-w-md truncate text-xs text-muted-foreground"
-      title={text || undefined}
-    >
-      {text || "—"}
-    </span>
-  );
+  return [...(prefix ?? []), body].filter(Boolean).join(" · ");
 }
+
+/** An inline span, so a phone row keeps it on the line of the other facts. */
+function detailsCell(text: string) {
+  return text ? (
+    <span className="text-xs text-muted-foreground" title={text}>
+      {text}
+    </span>
+  ) : null;
+}
+
+/** How many entries one request brings; the API gives at most 500. */
+const PAGE = 200;
+const MAX_EVENTS = 500;
 
 export function AuditScreen({
   initialAudit,
@@ -103,6 +105,9 @@ export function AuditScreen({
   const [view, setView] = useState<LogView>("audit");
   const [entries, setEntries] = useState(initialAudit);
   const [events, setEvents] = useState(initialEvents);
+  // Whether the server has older ones than those on the page.
+  const [olderAudit, setOlderAudit] = useState(initialAudit.length >= PAGE);
+  const [olderEvents, setOlderEvents] = useState(initialEvents.length >= PAGE);
   const [prevInitial, setPrevInitial] = useState({
     audit: initialAudit,
     events: initialEvents,
@@ -114,6 +119,8 @@ export function AuditScreen({
     setPrevInitial({ audit: initialAudit, events: initialEvents });
     setEntries(initialAudit);
     setEvents(initialEvents);
+    setOlderAudit(initialAudit.length >= PAGE);
+    setOlderEvents(initialEvents.length >= PAGE);
   }
 
   const [query, setQuery] = useState("");
@@ -144,11 +151,32 @@ export function AuditScreen({
   async function refresh() {
     try {
       const [aRes, eRes] = await Promise.all([
-        aegisApi.auditList({ limit: 200 }),
-        aegisApi.logsEvents({ limit: 200 }),
+        aegisApi.auditList({ limit: PAGE }),
+        aegisApi.logsEvents({ limit: PAGE }),
       ]);
       setEntries(aRes.entries);
       setEvents(eRes.events);
+      setOlderAudit(aRes.entries.length >= PAGE);
+      setOlderEvents(eRes.events.length >= PAGE);
+    } catch (err) {
+      toast.add({ type: "error", title: describeError(err) });
+    }
+  }
+
+  async function loadOlder() {
+    try {
+      if (view === "audit") {
+        const { entries: older } = await aegisApi.auditList({
+          limit: PAGE,
+          before: entries.at(-1)?.id,
+        });
+        setEntries((now) => [...now, ...older]);
+        setOlderAudit(older.length >= PAGE);
+      } else {
+        const res = await aegisApi.logsEvents({ limit: MAX_EVENTS });
+        setEvents(res.events);
+        setOlderEvents(res.events.length >= MAX_EVENTS);
+      }
     } catch (err) {
       toast.add({ type: "error", title: describeError(err) });
     }
@@ -389,11 +417,13 @@ export function AuditScreen({
       {
         accessorKey: "timestamp",
         header: "Time",
+        meta: { width: "fit" },
         cell: ({ row }) => <Time iso={row.original.timestamp} mode="slot" />,
       },
       {
         accessorKey: "actor",
         header: "Actor",
+        meta: { width: "fit" },
         cell: ({ row }) =>
           row.original.actor === "root" ? (
             <StatusBadge look={ACTOR.root} />
@@ -404,11 +434,13 @@ export function AuditScreen({
       {
         accessorKey: "action",
         header: "Action",
+        meta: { width: "fit" },
         cell: ({ row }) => <Tag mono>{row.original.action}</Tag>,
       },
       {
         id: "target",
         header: "Target",
+        meta: { minWidth: 140 },
         cell: ({ row }) => (
           <span className="font-mono text-xs">
             {row.original.target_type}:{row.original.target_id}
@@ -418,12 +450,15 @@ export function AuditScreen({
       {
         accessorKey: "details_json",
         header: "Details",
-        cell: ({ row }) => (
-          <DetailsSummary
-            fields={parseJsonDetails(row.original.details_json)}
-            raw={row.original.details_json}
-          />
-        ),
+        enableSorting: false,
+        meta: { wrap: "truncate", priority: 2, minWidth: 140, grow: 2 },
+        cell: ({ row }) =>
+          detailsCell(
+            detailsText(
+              parseJsonDetails(row.original.details_json),
+              row.original.details_json,
+            ),
+          ),
       },
     ],
     [],
@@ -434,21 +469,25 @@ export function AuditScreen({
       {
         accessorKey: "ts",
         header: "Time",
+        meta: { width: "fit" },
         cell: ({ row }) => <Time iso={row.original.ts} mode="slot" />,
       },
       {
         accessorKey: "level",
         header: "Level",
+        meta: { width: "fit" },
         cell: ({ row }) => <StatusBadge look={levelLook(row.original.level)} />,
       },
       {
         accessorKey: "event",
         header: "Event",
+        meta: { width: "fit" },
         cell: ({ row }) => <Tag mono>{row.original.event}</Tag>,
       },
       {
         accessorKey: "actor",
         header: "User",
+        meta: { width: "fit" },
         cell: ({ row }) =>
           row.original.actor ? (
             <Tag mono>{row.original.actor}</Tag>
@@ -459,6 +498,7 @@ export function AuditScreen({
       {
         accessorKey: "host",
         header: "Host",
+        meta: { minWidth: 140 },
         cell: ({ row }) => (
           <span className="font-mono text-xs">{row.original.host || "—"}</span>
         ),
@@ -466,13 +506,16 @@ export function AuditScreen({
       {
         accessorKey: "detail",
         header: "Details",
-        cell: ({ row }) => (
-          <DetailsSummary
-            fields={parseKeyValueDetails(row.original.detail)}
-            raw={row.original.detail}
-            prefix={[row.original.method, row.original.ip]}
-          />
-        ),
+        enableSorting: false,
+        meta: { wrap: "truncate", priority: 2, minWidth: 140, grow: 2 },
+        cell: ({ row }) =>
+          detailsCell(
+            detailsText(
+              parseKeyValueDetails(row.original.detail),
+              row.original.detail,
+              [row.original.method, row.original.ip],
+            ),
+          ),
       },
     ],
     [],
@@ -482,9 +525,8 @@ export function AuditScreen({
     <>
       <PageHeader
         title="Logs"
-        description="Admin audit trail and rotating daemon/auth events. Retention policy is configured in Settings."
         actions={
-          <div className="flex flex-wrap items-center gap-2">
+          <>
             <Segmented<LogView>
               label="Log view"
               value={view}
@@ -501,7 +543,7 @@ export function AuditScreen({
             >
               Refresh
             </ActionButton>
-          </div>
+          </>
         }
       />
 
@@ -524,7 +566,9 @@ export function AuditScreen({
           filters={auditFilterBar}
           empty={
             activeAuditFilters > 0 ? (
-              <NoMatches what="audit entries" />
+              <NoMatches
+                what={olderAudit ? "loaded audit entries" : "audit entries"}
+              />
             ) : (
               <EmptyState
                 icon={ActivityIcon}
@@ -547,7 +591,7 @@ export function AuditScreen({
           filters={eventFilterBar}
           empty={
             activeEventFilters > 0 ? (
-              <NoMatches what="events" />
+              <NoMatches what={olderEvents ? "loaded events" : "events"} />
             ) : (
               <EmptyState
                 icon={ActivityIcon}
@@ -558,6 +602,21 @@ export function AuditScreen({
           }
         />
       )}
+
+      {(view === "audit" ? olderAudit : olderEvents) ? (
+        <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-2 text-sm text-muted-foreground">
+          <span>
+            {view === "audit"
+              ? `Only the newest ${num(entries.length)} entries are loaded and searched.`
+              : `Only the newest ${num(events.length)} events are loaded and searched.`}
+          </span>
+          {view === "audit" || events.length < MAX_EVENTS ? (
+            <ActionButton variant="outline" onAction={loadOlder}>
+              Load older
+            </ActionButton>
+          ) : null}
+        </div>
+      ) : null}
 
       <Dialog open={detailsOpen} onOpenChange={setDetailsOpen}>
         <DialogContent size="lg">
