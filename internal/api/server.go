@@ -10,9 +10,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/noblephox/aegis/internal/auth"
@@ -52,7 +54,10 @@ type Server struct {
 	verifier *auth.Verifier
 	sso      ssoHandler
 	logger   *logging.Logger
-	syncMu   sync.Mutex
+	syncMu   sync.Mutex // one change of Caddy's files at a time
+
+	syncAsked    chan struct{}
+	portalReason atomic.Pointer[string]
 }
 
 // SetLogger attaches the daemon's rotating structured event logger.
@@ -77,6 +82,8 @@ func NewServer(cfg Config, st *store.Store, caddyClient *caddy.Client, syncer *c
 		syncer:   syncer,
 		verifier: verifier,
 		sso:      ssoH,
+
+		syncAsked: make(chan struct{}, 1),
 	}
 }
 
@@ -273,12 +280,12 @@ func actorFrom(r *http.Request) string {
 	return "unknown"
 }
 
-func (s *Server) renderParams(ctx context.Context) (caddy.RenderParams, error) {
-	ssoCfg, err := s.store.GetSSOConfig(ctx)
+func (s *Server) renderParams(ctx context.Context, t *store.Store) (caddy.RenderParams, error) {
+	ssoCfg, err := t.GetSSOConfig(ctx)
 	if err != nil {
 		return caddy.RenderParams{}, err
 	}
-	logPolicy, err := s.store.GetLogPolicy(ctx)
+	logPolicy, err := t.GetLogPolicy(ctx)
 	if err != nil {
 		logPolicy = store.DefaultLogPolicy()
 	}
@@ -296,33 +303,12 @@ func (s *Server) renderParams(ctx context.Context) (caddy.RenderParams, error) {
 	}, nil
 }
 
-func (s *Server) syncCaddy(ctx context.Context) error {
-	projects, err := s.store.ListProjects(ctx)
-	if err != nil {
-		return err
-	}
-	params, err := s.renderParams(ctx)
-	if err != nil {
-		return err
-	}
-	return s.syncer.Apply(ctx, projects, params)
-}
-
-func (s *Server) writeCAPemCerts(certs []string) error {
-	var b strings.Builder
-	for _, c := range certs {
-		b.WriteString(strings.TrimSpace(c))
-		b.WriteByte('\n')
-	}
-	return ca.WriteFileAtomic(filepath.Join(s.cfg.DataDir, "ca.pem"), []byte(b.String()), 0o644)
-}
-
 // ---------- Status, CA, SSO, Audit, Backup ----------
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	domain, _ := s.store.GetDomain(ctx)
-	ssoCfg, _ := s.store.GetSSOConfig(ctx)
+	ssoCfg, _ := s.ssoConfig(ctx)
 	caKeys, _ := s.store.ListCAKeys(ctx)
 	users, _ := s.store.ListUsers(ctx)
 	groups, _ := s.store.ListGroups(ctx)
@@ -390,7 +376,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 				if _, ok := managedSet[d.Domain]; ok {
 					continue
 				}
-				if ssoCfg.Enabled && d.Domain == ssoCfg.Host {
+				if ssoCfg.State != store.SSOOff && d.Domain == ssoCfg.Host {
 					continue
 				}
 				externalCount++
@@ -403,6 +389,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"domain":          domain,
 		"actor":           actorFrom(r),
 		"caddy_reachable": caddyOK,
+		"caddy_sync":      s.syncer.State(),
 		"panel_domain":    panelDomain,
 		"panel_enabled":   panelEnabled,
 		"panel_auth_mode": panelAuthMode,
@@ -432,7 +419,12 @@ func (s *Server) handleCAList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ca_keys": keys})
+	retiring, err := s.store.UsersWithCertsOf(r.Context(), store.CARoleRetiring)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ca_keys": keys, "retiring_users": retiring})
 }
 
 func (s *Server) handleCACert(w http.ResponseWriter, r *http.Request) {
@@ -451,6 +443,7 @@ func (s *Server) handleCARotate(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Mode   string `json:"mode"` // "grace" (default) | "finish" | "immediate"
 		CADays int    `json:"ca_days"`
+		Force  bool   `json:"force"` // grace: drop a CA that is still retiring
 	}
 	if err := decodeJSON(r, &body, 8*1024); err != nil && !errors.Is(err, io.EOF) {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -464,134 +457,114 @@ func (s *Server) handleCARotate(w http.ResponseWriter, r *http.Request) {
 	if mode == "" {
 		mode = "grace"
 	}
+	if mode != "grace" && mode != "finish" && mode != "immediate" {
+		writeErr(w, http.StatusBadRequest, "rotation mode must be grace, finish, or immediate")
+		return
+	}
 	ctx := r.Context()
 	domain, _ := s.store.GetDomain(ctx)
 
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
 
-	caPemPath := filepath.Join(s.cfg.DataDir, "ca.pem")
-	oldCAPem, oldCAErr := os.ReadFile(caPemPath)
-	restoreCAPem := func() {
-		if oldCAErr == nil {
-			_ = ca.WriteFileAtomic(caPemPath, oldCAPem, 0o644)
-		}
-	}
-
-	switch mode {
-	case "finish":
-		curKeys, err := s.store.ListCAKeys(ctx)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		var activeCerts []string
-		hasRetiring := false
-		for _, k := range curKeys {
-			if k.Role == store.CARoleRetiring {
-				hasRetiring = true
-			} else {
-				activeCerts = append(activeCerts, k.CertPEM)
-			}
-		}
-		if !hasRetiring {
-			writeErr(w, http.StatusBadRequest, "No retiring CA to finalize.")
-			return
-		}
-		if err := s.writeCAPemCerts(activeCerts); err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if err := s.syncer.Reload(ctx); err != nil {
-			restoreCAPem()
-			writeErr(w, http.StatusBadGateway, err.Error())
-			return
-		}
-		removed, err := s.store.RotateCAFinish(ctx)
-		if err != nil {
-			restoreCAPem()
-			_ = s.syncer.Reload(ctx)
-			writeErr(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		for _, k := range removed {
-			if k.KeyPath != "" {
-				_ = os.Remove(k.KeyPath)
-			}
-		}
-		_ = s.store.RecordAudit(ctx, actorFrom(r), "ca.rotate.finish", "ca", strconv.Itoa(len(removed)), nil)
-		keys, _ := s.store.ListCAKeys(ctx)
-		writeJSON(w, http.StatusOK, map[string]any{"mode": "finish", "removed_count": len(removed), "ca_keys": keys})
-
-	case "grace", "immediate":
-		curKeys, err := s.store.ListCAKeys(ctx)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		gen, err := ca.GenerateCA(domain, body.CADays, time.Now().UTC())
-		if err != nil {
+	var gen *ca.GeneratedCA
+	var keyFile string
+	if mode != "finish" {
+		var err error
+		if gen, err = ca.GenerateCA(domain, body.CADays, time.Now().UTC()); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		keyFile := filepath.Join(s.cfg.DataDir, fmt.Sprintf("ca-%s.key", gen.Serial[:12]))
+		keyFile = filepath.Join(s.cfg.DataDir, fmt.Sprintf("ca-%s.key", gen.Serial[:12]))
 		if err := ca.WriteFileAtomic(keyFile, gen.KeyPEM, 0o600); err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
+			s.writeFailure(w, err)
 			return
 		}
-		targetCerts := []string{string(gen.CertPEM)}
-		if mode == "grace" {
-			for _, k := range curKeys {
-				if k.Role == store.CARoleActive {
-					targetCerts = append(targetCerts, k.CertPEM)
-				}
+	}
+
+	var (
+		active  *store.CAKey
+		removed []store.CAKey
+		stopped []string // whose certificates stop working now
+	)
+	ok := s.change(w, r, func(t *store.Store) error {
+		var err error
+		if stopped, err = t.UsersWithCertsOf(ctx, store.CARoleRetiring); err != nil {
+			return err
+		}
+		keys, err := t.ListCAKeys(ctx)
+		if err != nil {
+			return err
+		}
+		open := false
+		for _, k := range keys {
+			open = open || k.Role == store.CARoleRetiring
+		}
+		switch mode {
+		case "finish":
+			if !open {
+				return &apiError{status: http.StatusBadRequest, detail: "No retiring CA to finalize."}
 			}
-		}
-		if err := s.writeCAPemCerts(targetCerts); err != nil {
-			_ = os.Remove(keyFile)
-			writeErr(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if err := s.syncer.Reload(ctx); err != nil {
-			restoreCAPem()
-			_ = os.Remove(keyFile)
-			writeErr(w, http.StatusBadGateway, err.Error())
-			return
-		}
-		var (
-			newKey  *store.CAKey
-			removed []store.CAKey
-		)
-		if mode == "immediate" {
-			newKey, removed, err = s.store.RotateCAImmediate(ctx, string(gen.CertPEM), keyFile, gen.Fingerprint, gen.Serial, gen.NotBefore, gen.NotAfter)
-		} else {
-			newKey, removed, err = s.store.RotateCAStart(ctx, string(gen.CertPEM), keyFile, gen.Fingerprint, gen.Serial, gen.NotBefore, gen.NotAfter)
+			if removed, err = t.RotateCAFinish(ctx); err != nil {
+				return err
+			}
+			return t.RecordAudit(ctx, actorFrom(r), "ca.rotate.finish", "ca", strconv.Itoa(len(removed)), map[string]any{"stopped_users": stopped})
+		case "grace":
+			if open && !body.Force {
+				return rotationOpen(stopped)
+			}
+			active, removed, err = t.RotateCAStart(ctx, string(gen.CertPEM), keyFile, gen.Fingerprint, gen.Serial, gen.NotBefore, gen.NotAfter)
+		case "immediate":
+			current, listErr := t.UsersWithCertsOf(ctx, store.CARoleActive)
+			if listErr != nil {
+				return listErr
+			}
+			stopped = append(stopped, current...)
+			sort.Strings(stopped)
+			active, removed, err = t.RotateCAImmediate(ctx, string(gen.CertPEM), keyFile, gen.Fingerprint, gen.Serial, gen.NotBefore, gen.NotAfter)
 		}
 		if err != nil {
-			restoreCAPem()
-			_ = s.syncer.Reload(ctx)
-			_ = os.Remove(keyFile)
-			writeErr(w, http.StatusInternalServerError, err.Error())
-			return
+			return err
 		}
-		for _, k := range removed {
-			if k.KeyPath != "" && k.KeyPath != keyFile {
-				_ = os.Remove(k.KeyPath)
-			}
-		}
-		_ = s.store.RecordAudit(ctx, actorFrom(r), "ca.rotate."+mode, "ca", newKey.Fingerprint[:16], map[string]any{
-			"mode": mode, "serial": newKey.Serial,
+		return t.RecordAudit(ctx, actorFrom(r), "ca.rotate."+mode, "ca", active.Fingerprint[:16], map[string]any{
+			"mode": mode, "serial": active.Serial, "stopped_users": stopped,
 		})
-		keys, _ := s.store.ListCAKeys(ctx)
-		writeJSON(w, http.StatusOK, map[string]any{"mode": mode, "active": newKey, "ca_keys": keys})
+	})
+	if !ok {
+		if keyFile != "" {
+			_ = os.Remove(keyFile)
+		}
+		return
+	}
+	for _, k := range removed {
+		if k.KeyPath != "" {
+			_ = os.Remove(k.KeyPath)
+		}
+	}
+	keys, _ := s.store.ListCAKeys(ctx)
+	resp := map[string]any{"mode": mode, "ca_keys": keys, "stopped_users": stopped}
+	if active != nil {
+		resp["active"] = active
+	} else {
+		resp["removed_count"] = len(removed)
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
 
-	default:
-		writeErr(w, http.StatusBadRequest, "rotation mode must be grace, finish, or immediate")
+func rotationOpen(users []string) error {
+	who := "Nobody uses it any more."
+	if len(users) > 0 {
+		who = "Certificates it signed are still used by " + strings.Join(users, ", ") + ". They would stop working at once."
+	}
+	return &apiError{
+		status: http.StatusConflict,
+		detail: "A CA rotation is already running: finish it first. Starting another one drops the old CA. " + who,
+		extra:  map[string]any{"code": "rotation_open", "would_stop": users},
 	}
 }
 
 func (s *Server) handleSSOGet(w http.ResponseWriter, r *http.Request) {
-	cfg, err := s.store.GetSSOConfig(r.Context())
+	cfg, err := s.ssoConfig(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -614,6 +587,7 @@ func (s *Server) handleSSOPut(w http.ResponseWriter, r *http.Request) {
 		Host          string `json:"host"`
 		SessionTTLSec int    `json:"session_ttl_sec"`
 		PortalPort    int    `json:"portal_port"`
+		Activate      bool   `json:"activate"` // do not wait for the portal to answer
 	}
 	if err := decodeJSON(r, &body, 8*1024); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -624,11 +598,7 @@ func (s *Server) handleSSOPut(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	ttl := body.SessionTTLSec
-	if ttl == 0 {
-		ttl = store.DefaultSSOSessionTTL
-	}
-	if ttl < 300 || ttl > 90*24*3600 {
+	if ttl := body.SessionTTLSec; ttl != 0 && (ttl < 300 || ttl > 90*24*3600) {
 		writeErr(w, http.StatusBadRequest, "session lifetime must be between 5 minutes and 90 days")
 		return
 	}
@@ -637,52 +607,71 @@ func (s *Server) handleSSOPut(w http.ResponseWriter, r *http.Request) {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
 
-	domain, _ := s.store.GetDomain(ctx)
-	if domain != "" && host != domain && !strings.HasSuffix(host, "."+domain) {
-		writeErr(w, http.StatusBadRequest, fmt.Sprintf("SSO host %q must be under server domain %q", host, domain))
-		return
-	}
-	if existing, err := s.store.GetProjectByDomain(ctx, host); err == nil && existing != nil {
-		writeErr(w, http.StatusConflict, fmt.Sprintf("host %q is already used by project %q", host, existing.Name))
-		return
-	}
-
-	prev, _ := s.store.GetSSOConfig(ctx)
-	port := body.PortalPort
-	if port == 0 {
-		port = prev.PortalPort
-	}
-	if port < 1 || port > 65535 || port == s.cfg.ListenPort {
-		writeErr(w, http.StatusBadRequest, fmt.Sprintf("invalid portal port %d (must be 1..65535 and not the Aegis port %d)", port, s.cfg.ListenPort))
-		return
-	}
-	secret := prev.PortalSecret
-	if secret == "" {
-		if secret, err = store.NewProxySecret(); err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-	}
-	next := store.SSOConfig{Enabled: true, Host: host, SessionTTLSec: ttl, PortalPort: port, PortalSecret: secret}
-	if err := s.store.SetSSOConfig(ctx, next); err != nil {
+	freshSecret, err := store.NewProxySecret()
+	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if err := s.syncCaddy(ctx); err != nil {
-		_ = s.store.SetSSOConfig(ctx, prev)
-		writeErr(w, http.StatusBadGateway, err.Error())
+	ok := s.change(w, r, func(t *store.Store) error {
+		domain, err := t.GetDomain(ctx)
+		if err != nil {
+			return err
+		}
+		if domain != "" && host != domain && !strings.HasSuffix(host, "."+domain) {
+			return badRequest(fmt.Errorf("SSO host %q must be under server domain %q", host, domain))
+		}
+		if existing, err := t.GetProjectByDomain(ctx, host); err == nil {
+			return &apiError{status: http.StatusConflict, detail: fmt.Sprintf("host %q is already used by project %q", host, existing.Name)}
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		prev, err := t.GetSSOConfig(ctx)
+		if err != nil {
+			return err
+		}
+		next := store.SSOConfig{State: store.SSOWaiting, Host: host, SessionTTLSec: body.SessionTTLSec, PortalPort: body.PortalPort, PortalSecret: prev.PortalSecret}
+		if prev.State == store.SSOActive || body.Activate {
+			next.Enabled, next.State = true, store.SSOActive
+		}
+		if next.SessionTTLSec == 0 {
+			next.SessionTTLSec = prev.SessionTTLSec
+		}
+		if next.PortalPort == 0 {
+			next.PortalPort = prev.PortalPort
+		}
+		if next.PortalPort < 1 || next.PortalPort > 65535 || next.PortalPort == s.cfg.ListenPort {
+			return badRequest(fmt.Errorf("invalid portal port %d (must be 1..65535 and not the Aegis port %d)", next.PortalPort, s.cfg.ListenPort))
+		}
+		if next.PortalSecret == "" {
+			next.PortalSecret = freshSecret
+		}
+		if err := t.SetSSOConfig(ctx, next); err != nil {
+			return err
+		}
+		action := "sso.enable"
+		if prev.State != store.SSOOff {
+			action = "sso.update"
+		}
+		return t.RecordAudit(ctx, actorFrom(r), action, "sso", host, diff(
+			field{"state", prev.State, next.State},
+			field{"host", prev.Host, next.Host},
+			field{"portal_port", prev.PortalPort, next.PortalPort},
+			field{"session_ttl_sec", prev.SessionTTLSec, next.SessionTTLSec},
+		))
+	})
+	if !ok {
 		return
 	}
-	_ = s.store.RecordAudit(ctx, actorFrom(r), "sso.enable", "sso", host, map[string]any{"session_ttl_sec": ttl, "portal_port": port})
-	updated, _ := s.store.GetSSOConfig(ctx)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"enabled":         updated.Enabled,
-		"host":            updated.Host,
-		"cookie_domain":   updated.CookieDomain,
-		"session_ttl_sec": updated.SessionTTLSec,
-		"portal_port":     updated.PortalPort,
-		"env":             ssoEnvLines(updated),
-	})
+	s.portalReason.Store(nil)
+	updated, err := s.ssoConfig(ctx)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		store.SSOConfig
+		Env []string `json:"env"`
+	}{updated, ssoEnvLines(updated)})
 }
 
 func (s *Server) handleSSODelete(w http.ResponseWriter, r *http.Request) {
@@ -690,28 +679,35 @@ func (s *Server) handleSSODelete(w http.ResponseWriter, r *http.Request) {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
 
-	prev, _ := s.store.GetSSOConfig(ctx)
-	off := prev
-	off.Enabled = false
-	if err := s.store.SetSSOConfig(ctx, off); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
+	var off store.SSOConfig
+	ok := s.change(w, r, func(t *store.Store) error {
+		prev, err := t.GetSSOConfig(ctx)
+		if err != nil {
+			return err
+		}
+		off = prev
+		off.Enabled, off.State = false, store.SSOOff
+		if err := t.SetSSOConfig(ctx, off); err != nil {
+			return err
+		}
+		revoked, err := t.DeleteAllSSOSessions(ctx)
+		if err != nil {
+			return err
+		}
+		details := diff(field{"state", prev.State, off.State})
+		details["revoked_sessions"] = revoked
+		return t.RecordAudit(ctx, actorFrom(r), "sso.disable", "sso", prev.Host, details)
+	})
+	if ok {
+		writeJSON(w, http.StatusOK, off)
 	}
-	if err := s.syncCaddy(ctx); err != nil {
-		_ = s.store.SetSSOConfig(ctx, prev)
-		writeErr(w, http.StatusBadGateway, err.Error())
-		return
-	}
-	revoked, _ := s.store.DeleteAllSSOSessions(ctx)
-	_ = s.store.RecordAudit(ctx, actorFrom(r), "sso.disable", "sso", prev.Host, map[string]any{"revoked_sessions": revoked})
-	updated, _ := s.store.GetSSOConfig(ctx)
-	writeJSON(w, http.StatusOK, updated)
 }
 
 func (s *Server) handleAuditList(w http.ResponseWriter, r *http.Request) {
 	actorFilter := r.URL.Query().Get("actor")
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	entries, err := s.store.ListAudit(r.Context(), actorFilter, limit)
+	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
+	entries, err := s.store.ListAuditBefore(r.Context(), actorFilter, before, limit)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

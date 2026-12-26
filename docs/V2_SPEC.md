@@ -143,7 +143,7 @@ sudo docker compose up -d
 ### 4.2 Unified `User` with `0..1` of Each Auth Method
 
 Every user (`username` matching `^[a-z0-9][a-z0-9._-]{0,62}$`, excluding reserved `root`) has:
-- `enabled` (`true` / `false`) — disabling a user immediately blocks **all** their credentials (`mtls`, `token`, `sso`) and revokes active SSO sessions.
+- `enabled` (`true` / `false`) — disabling a user immediately blocks **all** their credentials (`mtls`, `token`, `sso`), revokes active SSO sessions and closes open connections (6.3).
 - `groups[]` — zero or more group names (`sudo`, `ops`, `billing`, ...).
 - **At most ONE active credential of each type (enforced by schema `UNIQUE(user_id)`):**
 
@@ -162,7 +162,7 @@ Each project has:
   - **`protected`** — One or more enabled methods from **`mtls`**, **`sso`**, **`token`** (evaluated with **OR** semantics).
     - `sso` works even before running `aegis init sso` (falling back to HTTP Basic Auth); adding the optional SSO portal upgrades all `sso` projects to cookie-based single sign-on.
 - **Authorization (Strict Groups Only):**
-  - `groups[]` (selected from registered groups; matched with **any** — belonging to at least one listed group grants access).
+  - `groups[]` (selected from registered groups; matched with **any** — belonging to at least one listed group grants access). Projects from the first v2 version may still ask for **all** of their groups: they keep that until someone changes their groups or sign-in methods, and the answer to that change says so.
   - **Fail-closed:** a user with no groups cannot access any protected project, and a protected project with empty `groups[]` grants access to nobody. There is no implicit supergroup bypass — list every group that should have access on the project.
   - No per-project user lists — groups are the sole authorization abstraction.
 - **Optional modifiers:**
@@ -228,7 +228,11 @@ On every protected request, Caddy calls `forward_auth 127.0.0.1:18081` (`uri /in
 
 ## 5. Optional SSO Portal (`auth.<domain>`)
 
-The SSO portal is fully optional: without it, `--auth sso` projects automatically use HTTP Basic Auth fallback. Set up the portal with `sudo aegis init sso` (or **Settings → SSO portal** in the panel), and remove it at any time with `aegis sso remove` (existing sessions are revoked and SSO projects fall back to HTTP Basic Auth). Any custom web app implementing [docs/SSO_PORTAL_CONTRACT.md](SSO_PORTAL_CONTRACT.md) can serve as the portal. Two parts:
+The SSO portal is fully optional: without it, `--auth sso` projects automatically use HTTP Basic Auth fallback. Set up the portal with `sudo aegis init sso` (or **Settings → SSO portal** in the panel), and remove it at any time with `aegis sso remove` (existing sessions are revoked and SSO projects fall back to HTTP Basic Auth). Any custom web app implementing [docs/SSO_PORTAL_CONTRACT.md](SSO_PORTAL_CONTRACT.md) can serve as the portal.
+
+A portal that was just set up is **waiting**: its site is in Caddy and its `.env` is handed out, but SSO projects keep the password prompt, so nobody is locked out before it runs. Every 3 seconds the daemon asks `http://127.0.0.1:<port>/healthz`. Once that answers 200 with `X-Aegis-Portal: <hex SHA-256 of "aegis-portal:" + PROXY_SECRET>`, which only the portal with the right `.env` can send, all SSO projects switch to it and the portal is **active** (audit: `sso.active`, actor `Aegis`). An active portal stays active, also when it fails or moves to another host or port; only removing it brings the password prompt back. `PUT /sso` with `"activate": true` does not wait. `GET /sso` and `GET /status` tell the `state` (`off`, `waiting`, `active`) and the `reason` for waiting.
+
+Two parts:
 
 - **The login API, in the daemon:** `POST /_auth/login`, `POST /_auth/logout`, sessions in `sso_sessions`, the `.<domain>` cookie. Caddy routes `auth.<domain>/_auth/login|logout` (and `/_auth/logout` on every `sso` project) here.
 - **The login page, `aegis-sso` (`portal/` in this repo):** a slim Ashy Next.js app containing only the login screen, a signed-in card and the theme. It runs as its own service (`/opt/aegis-sso`, Docker) and has no daemon credentials. Caddy puts `forward_auth /internal/session` in front of it: that check never blocks, and adds `X-Forwarded-User`, `X-Forwarded-Groups` and `X-Auth-Method: sso` when the visitor has a valid session. The app runs in Ashy's `AUTH_MODE=proxy` with `AUTH_SCOPE=.<domain>`.
@@ -388,13 +392,19 @@ grafana.example.com {
 - When Caddy access logs are enabled (default): each rendered site also includes a rolling JSON `log` block writing to `/var/log/aegis/caddy/access.log` sized and retained according to the active log policy. `Aegis-Token` is filtered out of it (Caddy redacts `Authorization` and `Cookie` itself); the root Caddyfile's `log` option does the same for Caddy's error log.
 - Every app-facing `reverse_proxy` (projects, public paths and the portal) removes the `aegis_session` cookie with two `header_up Cookie` replacements, omitted from the examples above.
 
-### 6.3 Atomic Sync & Rollback
-Every project / SSO / CA change:
-1. Writes temp `.caddy` file(s) (`O_EXCL`, `0640`), keeping backups of previous files.
-2. Atomically renames into `/etc/caddy/aegis/`.
-3. Reads `/etc/caddy/Caddyfile` and `POST`s it to `http://unix/load` over `/run/caddy/admin.sock` (`Content-Type: text/caddyfile`).
-4. On any non-200 response: restores previous `.caddy` files, reloads previous config, rolls back the DB transaction, and returns Caddy's exact error message.
-5. Runs to completion once started, even if the CLI or browser disconnects, so a rollback is never cut short.
+### 6.3 Sync With Caddy
+
+The database is the truth, and Caddy follows it. Every project / SSO / CA / log policy change:
+1. Makes sure there is room on the disk; a full one refuses the change (`507`) before anything is touched.
+2. Tries the change in a transaction that is undone again, and from it writes the new files (`00-sso.caddy`, `10-projects.caddy`, `ca.pem`) next to the present ones.
+3. Renames them into place, reads `/etc/caddy/Caddyfile` and `POST`s it to `http://unix/load` over `/run/caddy/admin.sock` (`Content-Type: text/caddyfile`). A changed `ca.pem` needs a forced load (`Cache-Control: must-revalidate`): Caddy does not notice it otherwise.
+4. Commits the change, together with its audit entry, once Caddy has it. If Caddy refuses, the former files are put back, nothing was committed, and the answer is Caddy's exact message (`502`). If the commit fails, Caddy gets the former files back.
+5. If Caddy **cannot be reached**, the change is saved and the new files stay: an older file could let in more people. The answer carries `X-Aegis-Caddy: waiting`.
+6. Runs to completion once started, even if the CLI or browser disconnects.
+
+At every start, and for as long as Caddy is behind, the daemon writes the files from the database and forces Caddy to load them, with pauses growing from one second to one minute. Files that Caddy refuses then stay in place too. `GET /status` tells it as `caddy_sync`: `{"state":"in_step"}` or `{"state":"waiting","reason":"...","since":"..."}`.
+
+**Open connections:** Caddy asks for access only when a connection is opened. When somebody loses access (user disabled, deleted or signed out, credential revoked or replaced, group taken away), the daemon forces a reload, which closes the WebSockets of all managed sites; ordinary requests run to their end, and browsers with access connect again. Several such changes in a row share one reload. A user's own sign-out does not do this.
 
 External sites written manually in `/etc/caddy/Caddyfile` are discovered read-only via `GET http://unix/config/apps/http/servers` and surfaced in both CLI and Panel.
 
@@ -406,30 +416,35 @@ External sites written manually in `/etc/caddy/Caddyfile` are discovered read-on
 
 | Table | Columns |
 |---|---|
-| `settings` | `key` (PK), `value` (`domain`, `sso_enabled`, `sso_host`, `sso_session_ttl_sec`, `sso_portal_port`, `sso_portal_secret`, `internal_secret`, `backend_token`, `panel_group`, `panel_project_id`, `audit_ttl_days`, `audit_max_mb`, `log_ttl_days`, `log_max_size_mb`, `log_max_total_mb`, `caddy_access_logs`) |
+| `settings` | `key` (PK), `value` (`domain`, `sso_enabled`, `sso_portal_waiting`, `sso_host`, `sso_session_ttl_sec`, `sso_portal_port`, `sso_portal_secret`, `internal_secret`, `backend_token`, `panel_group`, `panel_project_id`, `audit_ttl_days`, `audit_max_mb`, `log_ttl_days`, `log_max_size_mb`, `log_max_total_mb`, `caddy_access_logs`) |
 | `ca_keys` | `id`, `role` (`active` \| `retiring`), `cert_pem`, `key_path`, `fingerprint`, `serial`, `not_before`, `not_after`, `created_at` |
 | `groups` | `name` (PK), `description`, `created_at` |
-| `users` | `id`, `username` (UNIQUE, `!= 'root'`), `enabled`, `note`, `created_at`, `updated_at` |
+| `users` | `id`, `username` (UNIQUE, `!= 'root'`), `enabled`, `note`, `version`, `created_at`, `updated_at` |
 | `user_groups` | `user_id` (FK cascade), `group_name` (FK `groups`, composite PK) |
 | `user_mtls` | `user_id` (PK, FK cascade — enforces 0..1), `ca_id` (FK `ca_keys`), `serial`, `fingerprint` (UNIQUE), `cert_pem`, `not_before`, `not_after`, `issued_at`, `last_used_at` |
 | `user_tokens` | `user_id` (PK, FK cascade — enforces 0..1), `prefix`, `token_hash` (UNIQUE), `expires_at`, `issued_at`, `last_used_at` |
 | `user_sso` | `user_id` (PK, FK cascade — enforces 0..1), `password_hash` (Argon2id), `updated_at`, `last_auth_at` |
 | `sso_sessions` | `id`, `user_id` (FK cascade), `token_hash` (UNIQUE), `user_agent`, `ip`, `created_at`, `expires_at`, `last_seen_at` |
-| `projects` | `id`, `name`, `domain` (UNIQUE), `upstream`, `enabled`, `auth_mode` (`public`\|`protected`), `mtls_enabled`, `sso_enabled`, `token_enabled`, `groups_match` (`any`), `proxy_secret`, `note`, `created_at`, `updated_at` |
+| `projects` | `id`, `name`, `domain` (UNIQUE), `upstream`, `enabled`, `auth_mode` (`public`\|`protected`), `mtls_enabled`, `sso_enabled`, `token_enabled`, `groups_match` (`any`; `all` only in old projects), `proxy_secret`, `note`, `version`, `created_at`, `updated_at` |
 | `project_groups` | `project_id` (FK cascade), `group_name` (FK `groups`, composite PK) |
 | `project_public_paths` | `project_id` (FK cascade), `pattern` (composite PK) |
 | `audit_log` | `id`, `timestamp`, `actor` (`root` or `<username>`), `action`, `target_type`, `target_id`, `details_json` |
+
+`version` goes up with every edit. `PUT` on a user or project changes only the fields it names. A client may send back the `version` it has seen: if that is no longer the present one, nothing is saved and the answer is `409` with `code: "changed"` and the present `user` or `project`.
+
+`details_json` of an edit names every changed field with its old and new value: `{"upstream":{"from":"127.0.0.1:3000","to":"127.0.0.1:3001"}}`. Secrets are never in it.
 
 ### 7.2 CA Rotation (`aegis ca rotate`)
 - **Planned rotation (default, dual-CA grace window):**
   1. `aegis ca rotate` generates a new Root CA (`role = active`), demotes the previous CA to `role = retiring`, writes **both** certs into `/var/lib/aegis/ca.pem`, and reloads Caddy. Existing client certs remain valid while operators rotate/reissue them.
   2. `aegis ca rotate --finish` removes the `retiring` CA from `ca.pem`, deletes its key, revokes any remaining certs signed by it, and reloads Caddy.
+  3. A second rotation before that would drop the first CA and every certificate it signed. It is refused with `409` (`code: "rotation_open"`, `would_stop`: the users concerned) unless `"force": true` is sent.
 - **Emergency rotation (compromise):**
   - `aegis ca rotate --immediate` replaces `ca.pem` with only the new CA, deletes the old CA key, revokes **all** `user_mtls` certs and **all** `sso_sessions`, and reloads Caddy immediately.
 
 ### 7.3 Encrypted Backups (`aegis backup` / `aegis restore`)
 - `aegis backup -o aegis-backup.enc` takes a consistent SQLite snapshot + `ca*.key` + `ca.pem`, prompts for a passphrase (or `--passphrase-file`), and writes an AEAD-encrypted archive (Argon2id `m=64 MiB, t=3, p=1` + XChaCha20-Poly1305).
-- `aegis restore aegis-backup.enc` runs offline (stop `aegis.service` first), decrypts, validates, restores `/var/lib/aegis/`, hands ownership back to `aegis:caddy`, and prints instructions to start `aegis.service` and reload Caddy.
+- `aegis restore aegis-backup.enc` runs offline (stop `aegis.service` first). It decrypts the backup, brings its database up to date and checks it and its CA keys before it touches `/var/lib/aegis/`. If anything fails, or the restore is killed halfway, the former data is there again (after a kill, at the next start or restore). Nobody stays signed in: a session may have been ended since the backup was made. When `aegis.service` starts, it gives Caddy the restored state by itself.
 
 ---
 
@@ -450,7 +465,7 @@ Every command below hits the exact same `aegis` HTTP API (`/api/v1/*`) — via `
 | **User mTLS (0..1)** | `users mtls issue <u\> [-o ...] [--days ...]`, `users mtls rotate <u\>`, `users mtls revoke <u\>` | `POST /users/{u}/mtls`, `POST /users/{u}/mtls/rotate`, `DELETE /users/{u}/mtls` | **User Detail → mTLS Card** (Issue / Rotate + one-time `.p12`/PEM download / Revoke) |
 | **User Token (0..1)** | `users token issue <u\> [--custom ... \| --expires-days ...]`, `users token rotate <u\>`, `users token revoke <u\>` | `POST /users/{u}/token`, `POST /users/{u}/token/rotate`, `DELETE /users/{u}/token` | **User Detail → Token Card** (Issue / Rotate + one-time copy / Revoke) |
 | **User SSO (0..1)** | `users sso set-password <u\>`, `users sso disable <u\>`, `users sessions <u\>`, `users logout <u\>` | `PUT/DELETE /users/{u}/sso`, `GET/DELETE /users/{u}/sessions` | **User Detail → SSO Card** (Set/Rotate password, active sessions list, Sign out / Disable) |
-| **Audit & Logs** | `audit [--actor ...] [--limit ...]`, `logs policy`, `logs policy set ...`, `logs prune`, `logs tail [--limit ...]` | `GET /audit`, `GET/PUT /logs/policy`, `POST /logs/prune`, `GET /logs/events` | **Logs & Audit** (Audit + Daemon events tabs) & **Settings → Log retention** |
+| **Audit & Logs** | `audit [--actor ...] [--limit ...]`, `logs policy`, `logs policy set ...`, `logs prune`, `logs tail [--limit ...]` | `GET /audit` *(500 entries at most; `before=<id>` goes on with older ones)*, `GET/PUT /logs/policy`, `POST /logs/prune`, `GET /logs/events` | **Logs & Audit** (Audit + Daemon events tabs) & **Settings → Log retention** |
 | **Backup** | `backup -o <file>`, `restore <file>` | `POST /backup` *(encrypted download)* | **Settings → Backup** *(encrypted download)* |
 | **Web panel** | `init webpanel [--subdomain ...] [--port ...] [--group ...]`, `webpanel status`, `webpanel remove` | `POST /frontend`, `DELETE /frontend` *(root CLI Unix socket only)* | *(Bootstrapped via CLI; once created, editable like any other project in **Projects** with self-lockout warnings)* |
 

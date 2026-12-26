@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/noblephox/aegis/internal/caddy"
 	"github.com/noblephox/aegis/internal/logging"
@@ -53,21 +54,24 @@ func (s *Server) handleGroupCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	desc := strings.TrimSpace(body.Description)
-	if len(desc) > 200 {
+	if utf8.RuneCountInString(desc) > 200 {
 		writeErr(w, http.StatusBadRequest, "description must be <= 200 characters")
 		return
 	}
 
-	g, err := s.store.CreateGroup(r.Context(), name, desc)
-	if errors.Is(err, store.ErrConflict) {
-		writeErr(w, http.StatusConflict, fmt.Sprintf("group %q already exists", name))
+	var g *store.Group
+	if !s.mutate(w, r, func(t *store.Store) error {
+		g, err = t.CreateGroup(r.Context(), name, desc)
+		if errors.Is(err, store.ErrConflict) {
+			return &apiError{status: http.StatusConflict, detail: fmt.Sprintf("group %q already exists", name)}
+		}
+		if err != nil {
+			return err
+		}
+		return t.RecordAudit(r.Context(), actorFrom(r), "group.create", "group", g.Name, map[string]any{"description": g.Description})
+	}) {
 		return
 	}
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	_ = s.store.RecordAudit(r.Context(), actorFrom(r), "group.create", "group", g.Name, map[string]any{"description": g.Description})
 	writeJSON(w, http.StatusCreated, map[string]any{"group": g})
 }
 
@@ -81,21 +85,31 @@ func (s *Server) handleGroupUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	desc := strings.TrimSpace(body.Description)
-	if len(desc) > 200 {
+	if utf8.RuneCountInString(desc) > 200 {
 		writeErr(w, http.StatusBadRequest, "description must be <= 200 characters")
 		return
 	}
 
-	g, err := s.store.UpdateGroup(r.Context(), name, desc)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, fmt.Sprintf("Group %s not found.", name))
+	var g *store.Group
+	if !s.mutate(w, r, func(t *store.Store) error {
+		old, err := t.GetGroup(r.Context(), name)
+		if errors.Is(err, store.ErrNotFound) {
+			return groupNotFound(name)
+		}
+		if err != nil {
+			return err
+		}
+		if g, err = t.UpdateGroup(r.Context(), name, desc); err != nil {
+			return err
+		}
+		changes := diff(field{"description", old.Description, g.Description})
+		if len(changes) == 0 {
+			return nil
+		}
+		return t.RecordAudit(r.Context(), actorFrom(r), "group.update", "group", g.Name, changes)
+	}) {
 		return
 	}
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	_ = s.store.RecordAudit(r.Context(), actorFrom(r), "group.update", "group", g.Name, map[string]any{"description": g.Description})
 	writeJSON(w, http.StatusOK, map[string]any{"group": g})
 }
 
@@ -104,21 +118,35 @@ func (s *Server) handleGroupDelete(w http.ResponseWriter, r *http.Request) {
 	force := r.URL.Query().Get("force") == "1" || strings.EqualFold(r.URL.Query().Get("force"), "true")
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
-	err := s.store.DeleteGroup(r.Context(), name, force)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, fmt.Sprintf("Group %s not found.", name))
+	var old *store.GroupDetail
+	if !s.mutate(w, r, func(t *store.Store) error {
+		var err error
+		if old, err = t.GetGroup(r.Context(), name); errors.Is(err, store.ErrNotFound) {
+			return groupNotFound(name)
+		} else if err != nil {
+			return err
+		}
+		err = t.DeleteGroup(r.Context(), name, force)
+		if errors.Is(err, store.ErrGroupInUse) {
+			return &apiError{status: http.StatusConflict, detail: err.Error()}
+		}
+		if err != nil {
+			return err
+		}
+		return t.RecordAudit(r.Context(), actorFrom(r), "group.delete", "group", name, map[string]any{
+			"force": force, "users": old.Users, "projects": old.Projects,
+		})
+	}) {
 		return
 	}
-	if errors.Is(err, store.ErrGroupInUse) {
-		writeErr(w, http.StatusConflict, err.Error())
-		return
+	if len(old.Users)+len(old.Projects) > 0 {
+		s.syncSoon()
 	}
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	_ = s.store.RecordAudit(r.Context(), actorFrom(r), "group.delete", "group", name, map[string]any{"force": force})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func groupNotFound(name string) error {
+	return &apiError{status: http.StatusNotFound, detail: fmt.Sprintf("Group %s not found.", name)}
 }
 
 // ---------- Log Policy, Stats, Prune, Events ----------
@@ -176,7 +204,7 @@ func (s *Server) handleLogsPolicyPut(w http.ResponseWriter, r *http.Request) {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
 
-	prev, err := s.store.GetLogPolicy(ctx)
+	prev, err := s.store.GetLogPolicy(ctx) // syncMu keeps it from changing
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -222,13 +250,23 @@ func (s *Server) handleLogsPolicyPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.store.SetLogPolicy(ctx, next); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if err := s.syncCaddy(ctx); err != nil {
-		_ = s.store.SetLogPolicy(ctx, prev)
-		writeErr(w, http.StatusBadGateway, err.Error())
+	if !s.change(w, r, func(t *store.Store) error {
+		if err := t.SetLogPolicy(ctx, next); err != nil {
+			return err
+		}
+		changes := diff(
+			field{"audit_ttl_days", prev.AuditTTLDays, next.AuditTTLDays},
+			field{"audit_max_mb", prev.AuditMaxMB, next.AuditMaxMB},
+			field{"log_ttl_days", prev.LogTTLDays, next.LogTTLDays},
+			field{"log_max_size_mb", prev.LogMaxSizeMB, next.LogMaxSizeMB},
+			field{"log_max_total_mb", prev.LogMaxTotalMB, next.LogMaxTotalMB},
+			field{"caddy_access_logs", prev.CaddyAccessLogs, next.CaddyAccessLogs},
+		)
+		if len(changes) == 0 {
+			return nil
+		}
+		return t.RecordAudit(ctx, actorFrom(r), "logs.policy.update", "logs", "policy", changes)
+	}) {
 		return
 	}
 	if s.logger != nil {
@@ -239,7 +277,6 @@ func (s *Server) handleLogsPolicyPut(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	_, _ = s.store.PruneAudit(ctx, time.Now().UTC(), next.AuditTTLDays, next.AuditMaxMB)
-	_ = s.store.RecordAudit(ctx, actorFrom(r), "logs.policy.update", "logs", "policy", next)
 	resp, err := s.buildLogPolicyResponse(r)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -280,9 +317,6 @@ func (s *Server) handleLogsPrune(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLogsEvents(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	if limit <= 0 || limit > 500 {
-		limit = 100
-	}
 	var events []logging.Event
 	var err error
 	if s.logger != nil {

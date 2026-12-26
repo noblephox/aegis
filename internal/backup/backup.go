@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -12,7 +13,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/chacha20poly1305"
@@ -56,7 +59,7 @@ type Payload struct {
 
 // Create produces an encrypted AEAD backup blob from the live store and dataDir.
 func Create(ctx context.Context, st *store.Store, dataDir string, passphrase string) ([]byte, error) {
-	if len(passphrase) < 8 {
+	if utf8.RuneCountInString(passphrase) < 8 {
 		return nil, errors.New("backup passphrase must be at least 8 characters")
 	}
 
@@ -139,7 +142,7 @@ func Create(ctx context.Context, st *store.Store, dataDir string, passphrase str
 
 // Encrypt encrypts plaintext using Argon2id + XChaCha20-Poly1305 with header-bound AAD.
 func Encrypt(plaintext []byte, passphrase string) ([]byte, error) {
-	if len(passphrase) < 8 {
+	if utf8.RuneCountInString(passphrase) < 8 {
 		return nil, errors.New("passphrase must be at least 8 characters")
 	}
 	salt := make([]byte, 16)
@@ -240,9 +243,20 @@ func Decrypt(blob []byte, passphrase string) (*Payload, error) {
 	return &payload, nil
 }
 
-// Restore writes a decrypted Payload into dataDir (aegis.db, ca.pem, and CA key files).
-// All filenames and the SQLite snapshot are validated and staged before any file in dataDir
-// is touched, and ca_keys.key_path entries are rewritten to match the target dataDir.
+// A restore prepares everything in stagingDir, moves the present files into
+// formerDir (named movingDir until all of them are there) and the new ones
+// into their place. Whatever stops it halfway, Recover brings the former
+// state back.
+const (
+	stagingDir = ".restore-new"
+	movingDir  = ".restore-moving"
+	formerDir  = ".restore-former"
+)
+
+// Restore replaces the data in dataDir with a backup. The backup is decrypted,
+// opened, brought up to date and checked before anything is touched; after an
+// error dataDir is as it was. Nobody stays signed in: a session may have been
+// ended since the backup was made. The daemon must not be running.
 func Restore(blob []byte, passphrase string, dataDir string) (*Payload, error) {
 	payload, err := Decrypt(blob, passphrase)
 	if err != nil {
@@ -251,111 +265,219 @@ func Restore(blob []byte, passphrase string, dataDir string) (*Payload, error) {
 	if len(payload.DBBytes) == 0 {
 		return nil, errors.New("backup contains empty database")
 	}
-
-	// Validate every CA key filename strictly before touching dataDir.
 	for name := range payload.CAKeys {
-		clean := filepath.Base(name)
-		if name == "" || name != clean || clean == "." || clean == ".." ||
-			strings.ContainsAny(name, `/\`) || !strings.HasSuffix(clean, ".key") {
+		if name != filepath.Base(name) || strings.ContainsAny(name, `/\`) || !strings.HasPrefix(name, "ca") || !strings.HasSuffix(name, ".key") {
 			return nil, fmt.Errorf("unsafe CA key filename %q in backup", name)
 		}
 	}
-
-	absDataDir, err := filepath.Abs(dataDir)
+	dir, err := filepath.Abs(dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("resolve data dir: %w", err)
 	}
-
-	// Stage and validate the SQLite snapshot in a temp dir, rewriting ca_keys.key_path
-	// to point at absDataDir so mTLS issuance, backups, and rotation work after moving dirs.
-	stageDir, err := os.MkdirTemp("", "aegis-restore-*")
-	if err != nil {
+	if err := os.MkdirAll(dir, 0o710); err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(stageDir)
-
-	stagedDB := filepath.Join(stageDir, "aegis.db")
-	if err := os.WriteFile(stagedDB, payload.DBBytes, 0o600); err != nil {
-		return nil, fmt.Errorf("stage restored db: %w", err)
+	if err := Recover(dir); err != nil {
+		return nil, fmt.Errorf("undo an unfinished restore: %w", err)
 	}
-
-	db, err := sql.Open("sqlite", fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)", stagedDB))
-	if err != nil {
-		return nil, fmt.Errorf("open staged db: %w", err)
-	}
-	if err := db.Ping(); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("invalid sqlite database in backup: %w", err)
-	}
-	rows, err := db.Query(`SELECT id, key_path FROM ca_keys`)
-	if err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("inspect staged ca_keys: %w", err)
-	}
-	type caRow struct {
-		id      int64
-		keyPath string
-	}
-	var caRows []caRow
-	for rows.Next() {
-		var r caRow
-		if err := rows.Scan(&r.id, &r.keyPath); err != nil {
-			_ = rows.Close()
-			_ = db.Close()
-			return nil, fmt.Errorf("scan staged ca_keys: %w", err)
-		}
-		caRows = append(caRows, r)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		_ = db.Close()
-		return nil, fmt.Errorf("iterate staged ca_keys: %w", err)
-	}
-	_ = rows.Close()
-
-	for _, r := range caRows {
-		base := filepath.Base(r.keyPath)
-		if _, ok := payload.CAKeys[base]; !ok {
-			_ = db.Close()
-			return nil, fmt.Errorf("backup missing CA key file %q referenced by ca_keys", base)
-		}
-		newPath := filepath.Join(absDataDir, base)
-		if _, err := db.Exec(`UPDATE ca_keys SET key_path = ? WHERE id = ?`, newPath, r.id); err != nil {
-			_ = db.Close()
-			return nil, fmt.Errorf("rewrite ca_keys.key_path: %w", err)
-		}
-	}
-	// Ensure no WAL sidecars remain on the staged file.
-	_, _ = db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
-	_, _ = db.Exec(`PRAGMA journal_mode=DELETE`)
-	if err := db.Close(); err != nil {
-		return nil, fmt.Errorf("close staged db: %w", err)
-	}
-
-	finalDBBytes, err := os.ReadFile(stagedDB)
-	if err != nil {
-		return nil, fmt.Errorf("read staged db: %w", err)
-	}
-
-	if err := os.MkdirAll(absDataDir, 0o710); err != nil {
+	staging := filepath.Join(dir, stagingDir)
+	defer os.RemoveAll(staging)
+	if err := stage(payload, dir, staging); err != nil {
 		return nil, err
 	}
-	// Remove stale SQLite WAL/SHM files before replacing aegis.db.
-	dbPath := filepath.Join(absDataDir, "aegis.db")
-	_ = os.Remove(dbPath + "-wal")
-	_ = os.Remove(dbPath + "-shm")
-	if err := ca.WriteFileAtomic(dbPath, finalDBBytes, 0o600); err != nil {
-		return nil, fmt.Errorf("restore aegis.db: %w", err)
-	}
-	if len(payload.CAPem) > 0 {
-		if err := ca.WriteFileAtomic(filepath.Join(absDataDir, "ca.pem"), payload.CAPem, 0o644); err != nil {
-			return nil, fmt.Errorf("restore ca.pem: %w", err)
-		}
-	}
-	for name, raw := range payload.CAKeys {
-		if err := ca.WriteFileAtomic(filepath.Join(absDataDir, name), raw, 0o600); err != nil {
-			return nil, fmt.Errorf("restore CA key %s: %w", name, err)
-		}
+	if err := swap(dir); err != nil {
+		return nil, errors.Join(err, Recover(dir))
 	}
 	return payload, nil
+}
+
+// stage builds the complete new data in staging and proves that it works.
+func stage(payload *Payload, dir, staging string) error {
+	if err := mkdirLike(dir, staging); err != nil {
+		return err
+	}
+	for name, raw := range payload.CAKeys {
+		if err := ca.WriteFileAtomic(filepath.Join(staging, name), raw, 0o600); err != nil {
+			return fmt.Errorf("restore CA key %s: %w", name, err)
+		}
+	}
+	dbPath := filepath.Join(staging, "aegis.db")
+	if err := ca.WriteFileAtomic(dbPath, payload.DBBytes, 0o600); err != nil {
+		return fmt.Errorf("restore aegis.db: %w", err)
+	}
+	bundle, err := prepareDB(dbPath, dir, payload.CAKeys)
+	if err != nil {
+		return fmt.Errorf("the database in the backup cannot be used: %w", err)
+	}
+	if err := ca.WriteFileAtomic(filepath.Join(staging, "ca.pem"), bundle, 0o644); err != nil {
+		return fmt.Errorf("restore ca.pem: %w", err)
+	}
+	files, err := dataFiles(staging)
+	if err != nil {
+		return err
+	}
+	for _, f := range files {
+		if err := ownLike(dir, filepath.Join(staging, f)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// prepareDB brings the database up to date, points it to the CA keys in dir
+// and returns the content of ca.pem.
+func prepareDB(dbPath, dir string, keyFiles map[string][]byte) ([]byte, error) {
+	st, err := store.Open(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+	ctx := context.Background()
+	if err := st.Check(ctx); err != nil {
+		return nil, err
+	}
+	keys, err := st.ListCAKeys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	active := false
+	for _, k := range keys {
+		name := filepath.Base(k.KeyPath)
+		raw, ok := keyFiles[name]
+		if !ok {
+			return nil, fmt.Errorf("the CA key file %q is missing", name)
+		}
+		if _, err := tls.X509KeyPair([]byte(k.CertPEM), raw); err != nil {
+			return nil, fmt.Errorf("the CA key file %q: %w", name, err)
+		}
+		if err := st.SetCAKeyPath(ctx, k.ID, filepath.Join(dir, name)); err != nil {
+			return nil, err
+		}
+		active = active || k.Role == store.CARoleActive
+	}
+	if !active {
+		return nil, errors.New("it has no active CA")
+	}
+	if _, err := st.DeleteAllSSOSessions(ctx); err != nil {
+		return nil, err
+	}
+	if err := st.RecordAudit(ctx, store.ReservedRootActor, "backup.restore", "backup", "restore", nil); err != nil {
+		return nil, err
+	}
+	return store.CABundle(keys), st.SingleFile(ctx)
+}
+
+func swap(dir string) error {
+	moving, former, staging := filepath.Join(dir, movingDir), filepath.Join(dir, formerDir), filepath.Join(dir, stagingDir)
+	if err := mkdirLike(dir, moving); err != nil {
+		return err
+	}
+	if err := moveData(dir, moving); err != nil {
+		return err
+	}
+	if err := os.Rename(moving, former); err != nil {
+		return err
+	}
+	if err := moveData(staging, dir); err != nil {
+		return err
+	}
+	if err := syncDir(dir); err != nil {
+		return err
+	}
+	// From here on the restored data counts.
+	if err := os.Rename(former, moving+"-done"); err != nil {
+		return err
+	}
+	_ = os.RemoveAll(moving + "-done")
+	return nil
+}
+
+// Recover undoes a restore that was stopped halfway. Without one it does nothing.
+func Recover(dir string) error {
+	moving, former := filepath.Join(dir, movingDir), filepath.Join(dir, formerDir)
+	_ = os.RemoveAll(moving + "-done")
+	if _, err := os.Stat(former); err == nil {
+		// All former files are in there, so what is in dir is from the backup.
+		files, err := dataFiles(dir)
+		if err != nil {
+			return err
+		}
+		for _, f := range files {
+			if err := os.Remove(filepath.Join(dir, f)); err != nil {
+				return err
+			}
+		}
+		if err := os.Rename(former, moving); err != nil {
+			return err
+		}
+	}
+	if _, err := os.Stat(moving); err == nil {
+		if err := moveData(moving, dir); err != nil {
+			return err
+		}
+		if err := os.Remove(moving); err != nil {
+			return err
+		}
+	}
+	return os.RemoveAll(filepath.Join(dir, stagingDir))
+}
+
+// dataFiles names the files in dir that a restore replaces.
+func dataFiles(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range entries {
+		switch name := e.Name(); {
+		case name == "aegis.db", name == "aegis.db-wal", name == "aegis.db-shm", name == "ca.pem",
+			strings.HasPrefix(name, "ca") && strings.HasSuffix(name, ".key"):
+			out = append(out, name)
+		}
+	}
+	return out, nil
+}
+
+func moveData(from, to string) error {
+	files, err := dataFiles(from)
+	if err != nil {
+		return err
+	}
+	for _, f := range files {
+		if err := os.Rename(filepath.Join(from, f), filepath.Join(to, f)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
+// mkdirLike makes a private directory that belongs to dir's owner: the
+// service user may have to clean up after a restore run by root.
+func mkdirLike(dir, path string) error {
+	if err := os.Mkdir(path, 0o700); err != nil {
+		return err
+	}
+	return ownLike(dir, path)
+}
+
+func ownLike(dir, path string) error {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || os.Geteuid() != 0 {
+		return nil
+	}
+	return os.Lchown(path, int(st.Uid), int(st.Gid))
 }
