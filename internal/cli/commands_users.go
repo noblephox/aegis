@@ -88,7 +88,7 @@ In a terminal, 'aegis users' and 'aegis users alice' open a menu.
 	userCmd.Flags().IntVar(&mopts.days, "days", ca.DefaultClientDays, "mtls: validity in days")
 	userCmd.Flags().BoolVar(&mopts.passwordless, "no-p12-passphrase", false, "mtls: don't password-protect the .p12")
 	userCmd.Flags().IntVar(&topts.expiresDays, "expires-days", 0, "token: days until it expires (0 = never)")
-	userCmd.Flags().StringVar(&topts.custom, "custom", "", "token: use this value instead of a generated one")
+	addCustomTokenFlags(userCmd, &topts, "token: ")
 	userCmd.Flags().StringVar(&passFile, "password-file", "", "sso: read the password from this file (use - for stdin)")
 	addYesFlag(userCmd, &yes)
 
@@ -336,6 +336,15 @@ In a terminal, 'aegis users' and 'aegis users alice' open a menu.
 	return userCmd
 }
 
+// confirmReplace asks before a rotate command in a terminal. Scripts, which
+// name the command on purpose, are not asked.
+func confirmReplace(f *appFlags, yes bool, username, what string) error {
+	if yes || !canPrompt(f) {
+		return nil
+	}
+	return confirm(false, fmt.Sprintf("%s's %s: %s", username, what, lowerFirst(replaceQuestion)))
+}
+
 func enabledWord(enabled bool) string {
 	if enabled {
 		return "enabled"
@@ -486,7 +495,7 @@ func newUserMTLSCmd(f *appFlags) *cobra.Command {
 	makeIssue := func(name, endpoint, short string) *cobra.Command {
 		var days int
 		var outPath, format string
-		var passwordless bool
+		var passwordless, yes bool
 		cmd := &cobra.Command{
 			Use:   name + " <username>",
 			Short: short,
@@ -494,6 +503,11 @@ func newUserMTLSCmd(f *appFlags) *cobra.Command {
   sudo aegis users mtls %[1]s alice -o alice.p12        # just the .p12
   sudo aegis users mtls %[1]s alice --json              # bundle in the JSON output`, name),
 			RunE: func(cmd *cobra.Command, args []string) error {
+				if name == "rotate" {
+					if err := confirmReplace(f, yes, args[0], "client certificate"); err != nil {
+						return err
+					}
+				}
 				return runMTLS(cmd, f, args[0], name == "rotate", mtlsOpts{outPath: outPath, format: format, days: days, passwordless: passwordless})
 			},
 		}
@@ -501,6 +515,9 @@ func newUserMTLSCmd(f *appFlags) *cobra.Command {
 		cmd.Flags().StringVarP(&outPath, "output", "o", "", "Directory for the bundle, or a .p12 file path")
 		cmd.Flags().StringVar(&format, "format", "all", "Files to write into a directory: all | p12 | pem")
 		cmd.Flags().BoolVar(&passwordless, "no-p12-passphrase", false, "Don't password-protect the .p12")
+		if name == "rotate" {
+			addYesFlag(cmd, &yes)
+		}
 		return cmd
 	}
 
@@ -538,18 +555,27 @@ func newUserTokenCmd(f *appFlags) *cobra.Command {
 	tokCmd := &cobra.Command{Use: "token", Short: "Issue, rotate or revoke a user's API token"}
 
 	makeTok := func(name, endpoint, short string) *cobra.Command {
-		var custom string
-		var expiresDays int
+		var opts tokenOpts
+		var yes bool
 		cmd := &cobra.Command{
-			Use:     name + " <username>",
-			Short:   short,
-			Example: fmt.Sprintf("  sudo aegis users token %s billing-bot --expires-days 90", name),
+			Use:   name + " <username>",
+			Short: short,
+			Example: fmt.Sprintf(`  sudo aegis users token %[1]s billing-bot --expires-days 90
+  sudo aegis users token %[1]s billing-bot --custom-file ./token   # your own token`, name),
 			RunE: func(cmd *cobra.Command, args []string) error {
-				return runToken(cmd, f, args[0], name == "rotate", tokenOpts{custom: custom, expiresDays: expiresDays})
+				if name == "rotate" {
+					if err := confirmReplace(f, yes, args[0], "API token"); err != nil {
+						return err
+					}
+				}
+				return runToken(cmd, f, args[0], name == "rotate", opts)
 			},
 		}
-		cmd.Flags().StringVar(&custom, "custom", "", "Use this token value instead of a generated one (24+ characters)")
-		cmd.Flags().IntVar(&expiresDays, "expires-days", 0, "Days until the token expires (0 = never)")
+		addCustomTokenFlags(cmd, &opts, "")
+		cmd.Flags().IntVar(&opts.expiresDays, "expires-days", 0, "Days until the token expires (0 = never)")
+		if name == "rotate" {
+			addYesFlag(cmd, &yes)
+		}
 		return cmd
 	}
 

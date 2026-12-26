@@ -221,6 +221,8 @@ func orDash(s string) string {
 	return s
 }
 
+func lowerFirst(s string) string { return strings.ToLower(s[:1]) + s[1:] }
+
 func listOr(items []string, empty string) string {
 	if len(items) == 0 {
 		return empty

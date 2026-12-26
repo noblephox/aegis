@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -99,12 +101,34 @@ func runMTLS(cmd *cobra.Command, f *appFlags, username string, rotate bool, o mt
 }
 
 type tokenOpts struct {
-	custom      string
+	custom      string // the token itself (seen in the process list), or - for stdin
+	customFile  string
 	expiresDays int
 }
 
+func addCustomTokenFlags(cmd *cobra.Command, o *tokenOpts, prefix string) {
+	cmd.Flags().StringVar(&o.customFile, "custom-file", "", prefix+"Use the token in this file instead of a generated one (24+ characters; - for stdin)")
+	cmd.Flags().StringVar(&o.custom, "custom", "", prefix+"The same with - for stdin (asks in a terminal); a token written here is seen in the process list")
+}
+
+// value returns the token to use ("" for a generated one).
+func (o tokenOpts) value(username string) (string, error) {
+	switch {
+	case o.customFile != "" && o.custom != "":
+		return "", errors.New("pass --custom or --custom-file, not both")
+	case o.customFile != "":
+		return readSecret(secretPrompt{}, o.customFile)
+	case o.custom == "-":
+		return readSecret(secretPrompt{label: "API token for " + username + " (24 characters or more)", noun: "tokens"}, "")
+	}
+	return o.custom, nil
+}
+
 func runToken(cmd *cobra.Command, f *appFlags, username string, rotate bool, o tokenOpts) error {
-	custom, expiresDays := o.custom, o.expiresDays
+	custom, err := o.value(username)
+	if err != nil {
+		return err
+	}
 	endpoint := "token"
 	if rotate {
 		endpoint = "token/rotate"
@@ -115,9 +139,12 @@ func runToken(cmd *cobra.Command, f *appFlags, username string, rotate bool, o t
 		ExpiresAt *string `json:"expires_at"`
 	}
 	if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPost, userPath(username, endpoint), map[string]any{
-		"custom_token": custom, "expires_days": expiresDays,
+		"custom_token": custom, "expires_days": o.expiresDays,
 	}, &resp); err != nil {
 		return err
+	}
+	if o.custom != "" && o.custom != "-" {
+		fmt.Fprintln(os.Stderr, "Warning: a token given on the command line stays in the shell history and any user of this server can read it in the process list. Use --custom - or --custom-file, and replace this one.")
 	}
 	if f.asJSON {
 		return printJSON(resp)
@@ -163,6 +190,8 @@ func runSetPassword(cmd *cobra.Command, f *appFlags, username, passFile string) 
 	return nil
 }
 
+const replaceQuestion = "Replace it? The old one stops working at once."
+
 // setUpCredential gives a user one credential (`aegis users alice --auth X`).
 // When they already have one of that kind it asks before replacing it, since
 // the old one stops working at once.
@@ -178,7 +207,7 @@ func setUpCredential(cmd *cobra.Command, f *appFlags, username, kind string, yes
 		if !has {
 			return false, nil
 		}
-		if err := confirm(yes, fmt.Sprintf("%s already has %s. Replace it? The old one stops working at once.", username, what)); err != nil {
+		if err := confirm(yes, fmt.Sprintf("%s already has %s. %s", username, what, replaceQuestion)); err != nil {
 			return false, err
 		}
 		return true, nil
