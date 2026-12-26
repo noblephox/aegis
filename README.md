@@ -71,6 +71,21 @@ People keep the browser's password prompt until the portal answers for the first
 
 The panel and the portal are completely optional and independent: core Aegis (including `--auth sso` via HTTP Basic Auth fallback) works without either, and any custom web app implementing the backend contract can replace `aegis-sso`. `aegis webpanel status|remove` and `aegis sso status|remove` show or undo them.
 
+### Behind Cloudflare or a load balancer
+
+Caddy then sees the address of that service instead of the visitor's. Tell it whom to believe, in the global options of `/etc/caddy/Caddyfile`, or all visitors share one limit for wrong passwords:
+
+```caddyfile
+{
+    servers {
+        trusted_proxies static 10.0.0.0/8   # the addresses of your load balancer
+        trusted_proxies_strict
+    }
+}
+```
+
+`trusted_proxies_strict` matters: without it a visitor can invent an address. List only addresses that really belong to that service. Aegis decides by the site name of the request itself, never by `X-Forwarded-Host`.
+
 ## Upgrade, back up, restore
 
 ### Upgrade

@@ -135,14 +135,13 @@ func (v *Verifier) HandleVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var ssoCfg store.SSOConfig
-	ssoPortalActive := false
-	if proj.SSOEnabled {
-		if cfg, cfgErr := v.getSSOConfig(ctx); cfgErr == nil {
-			ssoCfg = cfg
-			ssoPortalActive = cfg.Enabled && strings.TrimSpace(cfg.Host) != ""
-		}
+	ssoCfg, err := v.getSSOConfig(ctx)
+	if err != nil {
+		refuse(w, r, http.StatusInternalServerError, "Verification backend error.", "Sign-in does not work right now",
+			"Try again in a minute. If that does not help, tell "+personInCharge+".")
+		return
 	}
+	ssoPortalActive := proj.SSOEnabled && ssoCfg.Enabled && strings.TrimSpace(ssoCfg.Host) != ""
 
 	// One way in is enough: a credential whose user has no access here does not
 	// stop the next one. Each user is judged by their own groups alone.

@@ -33,8 +33,10 @@ func writeStrip(b *strings.Builder, indent string) {
 		fmt.Fprintf(b, "%srequest_header -%s\n", indent, h)
 	}
 	// Proxies drop every header named in Connection. Without this a visitor
-	// could make Caddy drop the identity headers Aegis adds later.
-	fmt.Fprintf(b, "%srequest_header Connection `(?i)%s` \"\"\n", indent, strings.Join(store.IdentityHeaders, "|"))
+	// could make Caddy drop the headers Aegis adds later. No honest client
+	// names one that starts with X- there.
+	fmt.Fprintf(b, "%s@odd_connection header_regexp Connection `(?i)x-`\n", indent)
+	fmt.Fprintf(b, "%srequest_header @odd_connection Connection close\n", indent)
 }
 
 // writeHSTS makes browsers skip plain http for a year, where a hostile network
@@ -75,10 +77,21 @@ var downPage = auth.RefusalPage("This site is not answering",
 // control character; overlong UTF-8, another way to spell ASCII.
 const unclearPath = `(?i)^[^?]*(/\.\.?(/|%20|\?|$)|//|\\|;|%2[35ef]|%3[bf]|%5c|%[01]|%7f|%c[01]|%e0%[89]|%f0%8)`
 
+// writeDaemonHeaders tells the daemon which site was asked for, and by whom.
+// With trusted_proxies in the Caddyfile, Caddy passes on X-Forwarded-Host and
+// X-Forwarded-For as they came, so a visitor could name another site there and
+// be judged by its rules. {host} is the name Caddy itself went by.
+func writeDaemonHeaders(b *strings.Builder, indent, internalSecret string) {
+	fmt.Fprintf(b, "%sheader_up X-Aegis-Internal-Secret %s\n", indent, internalSecret)
+	fmt.Fprintf(b, "%sheader_up X-Forwarded-Host {host}\n", indent)
+	fmt.Fprintf(b, "%sheader_up X-Forwarded-Proto {scheme}\n", indent)
+	fmt.Fprintf(b, "%sheader_up X-Forwarded-For {client_ip}\n", indent)
+}
+
 // writeDaemonProxy proxies to the aegis daemon with the internal secret.
 func writeDaemonProxy(b *strings.Builder, indent, listenAddr, internalSecret string) {
 	fmt.Fprintf(b, "%sreverse_proxy %s {\n", indent, listenAddr)
-	fmt.Fprintf(b, "%s    header_up X-Aegis-Internal-Secret %s\n", indent, internalSecret)
+	writeDaemonHeaders(b, indent+"    ", internalSecret)
 	fmt.Fprintf(b, "%s}\n", indent)
 }
 
@@ -159,7 +172,7 @@ func RenderSSOCaddy(params RenderParams) string {
 	b.WriteString("    handle {\n")
 	fmt.Fprintf(&b, "        forward_auth %s {\n", params.ListenAddr)
 	b.WriteString("            uri /internal/session\n")
-	fmt.Fprintf(&b, "            header_up X-Aegis-Internal-Secret %s\n", params.InternalSecret)
+	writeDaemonHeaders(&b, "            ", params.InternalSecret)
 	fmt.Fprintf(&b, "            copy_headers %s\n", strings.Join(store.IdentityHeaders, " "))
 	b.WriteString("        }\n")
 	fmt.Fprintf(&b, "        reverse_proxy 127.0.0.1:%d {\n", port)
@@ -306,7 +319,7 @@ func RenderProjectBlock(p store.Project, params RenderParams, redactSecrets bool
 	}
 	fmt.Fprintf(&b, "        forward_auth %s {\n", params.ListenAddr)
 	b.WriteString("            uri /internal/verify\n")
-	fmt.Fprintf(&b, "            header_up X-Aegis-Internal-Secret %s\n", internalSecret)
+	writeDaemonHeaders(&b, "            ", internalSecret)
 	if p.MTLSEnabled {
 		b.WriteString("            header_up X-Aegis-Client-Fingerprint {http.request.tls.client.fingerprint}\n")
 	}
