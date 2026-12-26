@@ -482,20 +482,32 @@ if [ ${#PROBLEMS[@]} -gt 0 ] || [ ${#DROPIN[@]} -gt 0 ]; then
   exit 1
 fi
 
+# update_images says how to bring the panel and the portal to the same version:
+# "latest", or the tag given with --version, which has to stay in their .env.
+update_images() {
+  local dir have pin
+  for dir in /opt/aegis-frontend /opt/aegis-sso; do
+    [ -d "$dir" ] || continue
+    have="$(sed -n 's/^IMAGE_TAG=//p' "${dir}/.env" 2>/dev/null | tail -n 1 || true)"
+    pin=""
+    if [ "${have:-latest}" != "$AEGIS_VERSION" ]; then
+      pin="sudo sed -i -e '\$a IMAGE_TAG=${AEGIS_VERSION}' -e '/^IMAGE_TAG=/d' .env && "
+    fi
+    echo "Update this too: cd ${dir} && ${pin}sudo docker compose pull && sudo docker compose up -d"
+  done
+}
+
 if [ -n "$DOMAIN" ]; then
   # Creates the database and CA, hands them to the aegis user, starts aegis.service.
   /usr/local/bin/aegis init --domain "${DOMAIN}"
 elif [ "$RUNNING" -eq 1 ]; then
   echo "Aegis is updated to ${VERSION_TEXT} and running."
-  for dir in /opt/aegis-frontend /opt/aegis-sso; do
-    if [ -d "$dir" ]; then
-      echo "Update this too: cd ${dir} && sudo docker compose pull && sudo docker compose up -d"
-    fi
-  done
+  update_images
 elif [ -e /var/lib/aegis/aegis.db ]; then
   echo "Aegis ${VERSION_TEXT} is installed. It is set up, but not running. Start it with:"
   echo ""
   echo "  sudo systemctl enable --now aegis"
+  update_images
 else
   echo "Aegis ${VERSION_TEXT} is installed. Set it up with:"
   echo ""

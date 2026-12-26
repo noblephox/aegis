@@ -104,6 +104,12 @@ cd /opt/aegis-frontend && sudo docker compose pull && sudo docker compose up -d
 cd /opt/aegis-sso && sudo docker compose pull && sudo docker compose up -d
 ```
 
+To go back to an older version, name it. The installer then prints how to bring the panel and the portal to the same one; a newer panel does not work with an older server.
+
+```sh
+curl -fsSL https://github.com/noblephox/aegis/releases/latest/download/install.sh | sudo bash -s -- --version v2.1.1
+```
+
 ### Back up
 
 ```sh
