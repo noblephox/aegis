@@ -89,9 +89,20 @@ func (c *Client) loadCaddyfile(ctx context.Context, caddyfile []byte, force bool
 		if msg == "" {
 			msg = resp.Status
 		}
-		return fmt.Errorf("caddy reload failed (%d): %s", resp.StatusCode, msg)
+		return &RefusedError{Status: resp.StatusCode, Msg: msg}
 	}
 	return nil
+}
+
+// RefusedError means Caddy answered and did not take the config: it goes on
+// with the one it has. Any other error means Caddy could not be reached.
+type RefusedError struct {
+	Status int
+	Msg    string
+}
+
+func (e *RefusedError) Error() string {
+	return fmt.Sprintf("caddy reload failed (%d): %s", e.Status, e.Msg)
 }
 
 // DiscoverSites queries Caddy's running HTTP servers and returns all configured hostnames and upstreams.
