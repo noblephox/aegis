@@ -39,7 +39,10 @@ function domainHref(domain: string): string | undefined {
   if (!DOMAIN_RE.test(trimmed)) return undefined;
   try {
     const url = new URL(`https://${trimmed}`);
-    if (url.protocol !== "https:" || url.hostname.toLowerCase() !== trimmed.toLowerCase()) {
+    if (
+      url.protocol !== "https:" ||
+      url.hostname.toLowerCase() !== trimmed.toLowerCase()
+    ) {
       return undefined;
     }
     return url.toString();
@@ -260,7 +263,7 @@ export function ProjectsScreen({
       {
         accessorKey: "name",
         header: "Project",
-        meta: { hideable: false, minWidth: 130, grow: 1 },
+        meta: { hideable: false, minWidth: 110, grow: 1 },
         cell: ({ row }) => {
           const item = row.original;
           if (item.kind === "managed" && item.project) {
@@ -276,7 +279,7 @@ export function ProjectsScreen({
       {
         accessorKey: "domain",
         header: "Domain",
-        meta: { minWidth: 220, grow: 2 },
+        meta: { minWidth: 150, grow: 2, priority: 2 },
         cell: ({ row }) => {
           const href = domainHref(row.original.domain);
           return (
@@ -303,14 +306,14 @@ export function ProjectsScreen({
       {
         accessorKey: "upstream",
         header: "Upstream",
-        meta: { width: "fit", priority: 2 },
+        meta: { width: "fit", priority: 4 },
         cell: ({ row }) => (
           <span className="font-mono text-xs">{row.original.upstream}</span>
         ),
       },
       {
         id: "auth",
-        meta: { width: "fit", priority: 3 },
+        meta: { width: "fit" },
         header: "Access policy",
         cell: ({ row }) => {
           const p = row.original.project;
@@ -327,7 +330,7 @@ export function ProjectsScreen({
       },
       {
         id: "groups",
-        meta: { width: "fit", priority: 3 },
+        meta: { width: "fit" },
         header: "Allowed groups",
         cell: ({ row }) => {
           const p = row.original.project;
@@ -368,7 +371,6 @@ export function ProjectsScreen({
     <>
       <PageHeader
         title="Projects"
-        description="Managed Caddy sites and read-only external Caddyfile hosts."
         actions={
           <div className="flex items-center gap-2">
             <ActionButton
@@ -406,7 +408,7 @@ export function ProjectsScreen({
             <EmptyState
               icon={GlobeIcon}
               title="No projects registered"
-              description="Add a project to configure Caddy TLS routing and Aegis access control."
+              description="Add a site to decide who may reach it."
             />
           )
         }
