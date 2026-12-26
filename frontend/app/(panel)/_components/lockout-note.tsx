@@ -7,10 +7,13 @@ import { TriangleAlertIcon } from "lucide-react";
 export function LockoutNote({
   children,
   reasons,
+  next,
 }: {
   /** What the action does, as the dialog would say anyway. */
   children?: React.ReactNode;
   reasons: readonly string[];
+  /** What to do right after to keep the way in (`nextStep`). */
+  next?: string | null;
 }) {
   return (
     <span className="grid gap-3">
@@ -28,10 +31,12 @@ export function LockoutNote({
             {reasons.map((reason) => (
               <span key={reason}>{reason}</span>
             ))}
+            {next ? <span className="font-medium">{next}</span> : null}
           </span>
           <span className="text-xs">
-            Only <code className="font-mono">sudo aegis</code> on the server can
-            undo it.
+            {next ? "Without it, only " : "Only "}
+            <code className="font-mono">sudo aegis</code> on the server can{" "}
+            {next ? "let you back in." : "undo it."}
           </span>
         </span>
       ) : null}

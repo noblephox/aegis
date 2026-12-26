@@ -107,3 +107,19 @@ export function expiryPhrase(
   if (days < 1) return "expires today";
   return `expires in ${days} ${days === 1 ? "day" : "days"}`;
 }
+
+/**
+ * The state of a credential in a word or two: "Expired", "4 days left",
+ * "Active". One without a date never expires.
+ */
+export function credentialLabel(
+  iso: string | null | undefined,
+  now: string | number | null | undefined,
+): string {
+  const state = expiryState(iso, now);
+  if (state === "expired") return "Expired";
+  if (state !== "soon") return "Active";
+  const days = daysLeft(iso, now) ?? 0;
+  if (days < 1) return "Under a day left";
+  return `${days} ${days === 1 ? "day" : "days"} left`;
+}

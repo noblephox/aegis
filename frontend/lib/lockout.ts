@@ -49,7 +49,7 @@ export function parseGroupList(raw: string | null | undefined): string[] {
 const METHOD_LABEL: Record<AuthMethod, string> = {
   mtls: "mTLS client certificate",
   sso: "SSO login",
-  basic: "SSO login (HTTP Basic Auth)",
+  basic: "SSO password",
   token: "API token",
 };
 
@@ -129,7 +129,9 @@ export type UserChange =
   | { kind: "disable" }
   | { kind: "delete" }
   | { kind: "groups"; groups: readonly string[] }
-  | { kind: "revoke"; method: AuthMethod };
+  | { kind: "revoke"; method: AuthMethod }
+  /** Rotate the certificate or token, change the password. */
+  | { kind: "replace"; method: AuthMethod };
 
 /** A change to user `username`'s account. */
 export function userLockout(
@@ -154,17 +156,30 @@ export function userLockout(
             `You'd leave every group that may use the panel (${op.panelGroups.join(", ")}).`,
           ]
         : [];
-    case "revoke": {
+    case "revoke":
+    case "replace": {
       if (!op.method) return [];
       const sameCred =
         op.method === change.method ||
         (op.method === "basic" && change.method === "sso");
       return sameCred
         ? [
-            `You signed in with this ${METHOD_LABEL[op.method]}; revoking it ends this session.`,
+            `You signed in with this ${METHOD_LABEL[op.method]}; ${change.kind === "revoke" ? "revoking" : "replacing"} it ends this session.`,
           ]
         : [];
     }
+  }
+}
+
+/** What to do right after replacing the credential the operator came with. */
+export function nextStep(method: AuthMethod): string {
+  switch (method) {
+    case "mtls":
+      return "Install the new certificate before closing this page.";
+    case "token":
+      return "Put the new token in place before closing this page.";
+    default:
+      return "Then sign in again with the new password.";
   }
 }
 
