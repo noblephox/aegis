@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { ApiError, BACKEND_DOWN, SESSION_ENDED } from "@/lib/api";
-import { caddyWaitReason, plainError, plainReason } from "@/lib/plain-error";
+import { caddyWaitReason, plainThrow, plainReason } from "@/lib/plain-error";
 
 describe("plainReason", () => {
   it("never shows a bare status", () => {
@@ -45,6 +45,6 @@ describe("plainReason", () => {
   });
   it("keeps an unknown outcome as it is for the dialog", () => {
     const err = new ApiError(504, "x", undefined, true);
-    expect(plainError(err)).toBe(err);
+    expect(plainThrow(err)).toBe(err);
   });
 });

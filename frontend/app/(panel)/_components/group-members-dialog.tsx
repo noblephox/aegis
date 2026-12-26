@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { GlobeIcon, UserIcon } from "lucide-react";
 
-import { plainError } from "@/app/(panel)/_components/plain-error";
+import { plainReason } from "@/lib/plain-error";
 import { Definition, DefinitionList } from "@/components/kit/definition";
 import { EntityChip } from "@/components/kit/entity-chip";
 import { DialogError } from "@/components/kit/form-errors";
@@ -62,7 +62,7 @@ export function GroupMembersDialog({
           })),
         });
       } catch (err) {
-        if (!gone) setError(plainError(err));
+        if (!gone) setError(plainReason(err));
       }
     })();
     return () => {

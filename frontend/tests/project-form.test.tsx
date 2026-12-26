@@ -48,6 +48,8 @@ let sent: { method: string; body: unknown }[] = [];
 let answer: (method: string) => { status?: number; body: unknown };
 
 beforeEach(() => {
+  // jsdom has none.
+  Element.prototype.scrollIntoView = vi.fn();
   sent = [];
   answer = () => ({ body: { project: wiki } });
   vi.stubGlobal(
@@ -138,5 +140,64 @@ describe("the project form", () => {
     press("Save");
     await screen.findByText("Type this to confirm:");
     expect(sent).toHaveLength(0);
+  });
+
+  it("keeps what is typed while a save runs", async () => {
+    answer = () => ({ body: { project: { ...wiki, name: "Wiki 2" } } });
+    show();
+    type("Name", "Wiki 2");
+    press("Save");
+    type("Note", "typed later");
+    await screen.findByText("1 change");
+    expect(screen.getByLabelText<HTMLInputElement>("Note").value).toBe(
+      "typed later",
+    );
+    expect(screen.getByLabelText<HTMLInputElement>("Name").value).toBe(
+      "Wiki 2",
+    );
+  });
+
+  it("marks wrong fields in plain words before it sends anything", async () => {
+    show();
+    type("Upstream", "127.0.0.1:70000");
+    press("Save");
+    await screen.findByText("The port must be from 1 to 65535");
+    expect(document.activeElement).toBe(screen.getByLabelText("Upstream"));
+    expect(sent).toHaveLength(0);
+    type("Upstream", "127.0.0.1:7000");
+    expect(screen.queryByText("The port must be from 1 to 65535")).toBeNull();
+  });
+
+  it("looks at the server when the answer to a save is lost", async () => {
+    answer = (method) =>
+      method === "PUT"
+        ? { status: 504, body: {} }
+        : { body: { project: { ...wiki, note: "hello", version: 4 } } };
+    show();
+    type("Note", "hello");
+    press("Save");
+    await screen.findByText("No changes yet", {}, { timeout: 3000 });
+    expect(screen.queryByText(/may or may not/)).toBeNull();
+  });
+
+  it("takes its own change for saved when the browser sent it twice", async () => {
+    answer = (method) =>
+      method === "PUT"
+        ? { status: 409, body: { detail: "changed", code: "changed" } }
+        : { body: { project: { ...wiki, note: "hello", version: 4 } } };
+    show();
+    type("Note", "hello");
+    press("Save");
+    await screen.findByText("No changes yet");
+    expect(screen.queryByText(/someone else/)).toBeNull();
+  });
+
+  it("says why an older Aegis cannot take a save", async () => {
+    show({ ...wiki, version: undefined as unknown as number });
+    type("Note", "hello");
+    press("Save");
+    await screen.findByText(/older than this panel, so nothing was changed/);
+    expect(sent).toHaveLength(0);
+    expect(screen.getByLabelText<HTMLInputElement>("Note").value).toBe("hello");
   });
 });

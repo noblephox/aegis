@@ -4,19 +4,23 @@ import {
   GlobeIcon,
   LayersIcon,
   LayoutDashboardIcon,
+  ServerIcon,
   SettingsIcon,
   ShieldCheckIcon,
   UsersIcon,
 } from "lucide-react";
 
 import { CaddyWaiting } from "@/app/(panel)/_components/caddy-waiting";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { AppShell, type NavGroup } from "@/components/kit/app-shell";
 import { AshyProvider } from "@/components/kit/ashy-context";
 import { AshyBreadcrumb } from "@/components/kit/crumbs";
 import { OperatorBadge } from "@/components/kit/operator";
+import { serverAegisApi } from "@/lib/aegis-server-api";
 import { kitConfig } from "@/kit.config";
 import { getAuthConfig, signOutFor } from "@/lib/auth";
 import { getAuthMethod, getOperatorName } from "@/lib/operator";
+import { orNull } from "@/lib/server-api";
 
 export const dynamic = "force-dynamic";
 
@@ -94,6 +98,7 @@ export default async function PanelLayout({
   const operator = auth.mode === "public" ? null : await getOperatorName();
   const method = auth.mode === "public" ? null : await getAuthMethod();
   const signOut = signOutFor(auth, method);
+  const older = (await orNull(serverAegisApi.ssoGet()))?.older;
 
   return (
     <AshyProvider now={new Date().toISOString()} auth={{ ...auth, method }}>
@@ -123,6 +128,18 @@ export default async function PanelLayout({
           )
         }
       >
+        {older ? (
+          <Alert variant="info">
+            <ServerIcon aria-hidden />
+            <AlertTitle>
+              This panel is newer than Aegis on this server
+            </AlertTitle>
+            <AlertDescription>
+              Some changes are refused until both are up to date. To update
+              Aegis, run its installer on the server again.
+            </AlertDescription>
+          </Alert>
+        ) : null}
         {children}
         <CaddyWaiting />
       </AppShell>

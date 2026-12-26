@@ -49,8 +49,8 @@ import {
   type AegisUser,
   type StatusResponse,
 } from "@/lib/aegis-api";
-import { describeError } from "@/lib/api";
 import {
+  isRotating,
   losersOnEmergency,
   losersOnFinish,
   nameLosers,
@@ -67,7 +67,7 @@ import {
 } from "@/lib/expiry";
 import { day, num, plural } from "@/lib/format";
 import type { OperatorContext } from "@/lib/lockout";
-import { caddyWaitReason, plainError } from "@/lib/plain-error";
+import { caddyWaitReason, plainReason, plainThrow } from "@/lib/plain-error";
 import { toast } from "@/components/ui/toast";
 
 const HEALTH = defineStatuses({
@@ -158,7 +158,7 @@ function attentionItems(
     });
   }
 
-  if (status.ca_keys.some((k) => k.role === "retiring")) {
+  if (isRotating(status.ca_keys)) {
     const left = losersOnFinish(users, status.ca_keys, status.actor);
     items.push({
       key: "ca-rotation",
@@ -168,7 +168,7 @@ function attentionItems(
         ? `Still on the old certificate: ${nameLosers(left)}`
         : "Everyone has a new certificate. You can finish it",
       look: ATTENTION.unfinished,
-      href: "#root-ca",
+      href: left.names.length ? "/users?credential=old-ca" : "#root-ca",
       rank: rank(ATTENTION.unfinished),
     });
   }
@@ -344,7 +344,7 @@ export function OverviewScreen({
         ? losersOnEmergency(users, operator?.username)
         : { names: [], self: false };
 
-  const hasRetiringCA = status.ca_keys.some((k) => k.role === "retiring");
+  const hasRetiringCA = isRotating(status.ca_keys);
 
   async function reloadData() {
     const [fresh, u, p] = await Promise.all([
@@ -361,7 +361,7 @@ export function OverviewScreen({
     try {
       await reloadData();
     } catch (err) {
-      toast.add({ type: "error", title: describeError(err) });
+      toast.add({ type: "error", title: plainReason(err) });
     }
   }
 
@@ -371,7 +371,7 @@ export function OverviewScreen({
       await reloadData();
       setRotateMode(mode);
     } catch (err) {
-      toast.add({ type: "error", title: describeError(err) });
+      toast.add({ type: "error", title: plainReason(err) });
     }
   }
 
@@ -384,7 +384,7 @@ export function OverviewScreen({
     } catch (err) {
       // It may be refused because someone else rotated: show that behind it.
       void reloadData().catch(() => {});
-      throw plainError(err);
+      throw plainThrow(err);
     }
     toast.add({
       type: "success",

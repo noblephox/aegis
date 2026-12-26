@@ -462,8 +462,34 @@ func TestNewPortalIsWaitedFor(t *testing.T) {
 	if r["state"] != "active" || r["portal_port"] != float64(n) || r["session_ttl_sec"] != 3600.0 {
 		t.Fatalf("moved portal %v", r)
 	}
+	// A look at the .env, with its secret, changes nothing and leaves no trace.
+	audit, files := l.lastAudit(), l.projectsFile()
+	if r = l.do(200, "GET", "/sso", ""); r["env"] != nil {
+		t.Fatalf("the secret was not asked for: %v", r)
+	}
+	r = l.do(200, "GET", "/sso?reveal_secret=1", "")
+	if env := fmt.Sprint(r["env"]); !strings.Contains(env, "PROXY_SECRET="+cfg.PortalSecret) || r["host"] != "login.example.com" {
+		t.Fatalf("env %v", r)
+	}
+	if l.lastAudit() != audit || l.projectsFile() != files {
+		t.Fatal("a look left a trace")
+	}
+	// Only the lifetime: the host stays the one from meanwhile.
+	r = l.do(200, "PUT", "/sso", `{"session_ttl_sec":7200}`)
+	if r["host"] != "login.example.com" || r["session_ttl_sec"] != 7200.0 || r["portal_port"] != float64(n) {
+		t.Fatalf("lifetime %v", r)
+	}
+	if a := l.lastAudit(); a != `sso.update {"session_ttl_sec":{"from":3600,"to":7200}}` {
+		t.Fatalf("audit %s", a)
+	}
 	if r = l.do(200, "DELETE", "/sso", ""); r["state"] != "off" {
 		t.Fatalf("removed portal %v", r)
+	}
+	// Without a host nothing turns it on again, and there is no .env to see.
+	l.do(409, "PUT", "/sso", `{"session_ttl_sec":3600}`)
+	l.do(409, "PUT", "/sso", `{"activate":true}`)
+	if r = l.do(200, "GET", "/sso?reveal_secret=1", ""); r["env"] != nil || r["state"] != "off" {
+		t.Fatalf("env of no portal %v", r)
 	}
 	if r = l.do(200, "PUT", "/sso", `{"host":"login.example.com","activate":true}`); r["state"] != "active" {
 		t.Fatalf("activate %v", r)

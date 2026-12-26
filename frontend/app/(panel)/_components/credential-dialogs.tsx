@@ -16,11 +16,7 @@ import {
   secretReveal,
   useSecretGuard,
 } from "@/app/(panel)/_components/one-time-secret";
-import {
-  isUnknownOutcome,
-  plainError,
-  plainThrow,
-} from "@/app/(panel)/_components/plain-error";
+import { isUnknownOutcome, plainReason, plainThrow } from "@/lib/plain-error";
 import { ActionButton } from "@/components/kit/action-button";
 import { ConfirmDialog } from "@/components/kit/confirm-dialog";
 import { DialogError, focusFirstError } from "@/components/kit/form-errors";
@@ -76,6 +72,7 @@ type Reveal = {
   title: string;
   line: string;
   missing: string;
+  leave: string;
   kept: boolean;
   firstId: string;
   body: React.ReactNode;
@@ -159,7 +156,7 @@ function CredentialDialog<T>({
       const value = await issue();
       setIssued({ value });
     } catch (err) {
-      setError(plainError(err));
+      setError(plainReason(err));
       setStuck(isUnknownOutcome(err));
       onFailed();
       throw plainThrow(err);
@@ -198,6 +195,7 @@ function CredentialDialog<T>({
             title: view.title,
             line: next ? `${view.line} ${next}` : view.line,
             missing: view.missing,
+            leave: view.leave,
             children: view.body,
           })
         ) : (
@@ -345,6 +343,9 @@ export function CertificateDialog({ onIssued, ...shared }: Shared) {
           missing: secret
             ? "Not saved yet. Download the .p12 and copy its password first."
             : "Not saved yet. Download the .p12 first.",
+          leave: taken.has("p12")
+            ? "Close without copying"
+            : "Close without downloading",
           // A .p12 is of no use without its password; the .crt needs its .key.
           kept:
             (taken.has("p12") && (!secret || taken.has("password"))) ||
@@ -466,6 +467,7 @@ export function TokenDialog({ onIssued, ...shared }: Shared) {
         title: "API token ready",
         line: "Copy it now. It is not shown again.",
         missing: "Not copied yet. Copy the token first.",
+        leave: "Close without copying",
         kept: taken.has("token"),
         firstId: "issued-api-token",
         body: (
@@ -550,6 +552,7 @@ export function PasswordDialog({ onIssued, ...shared }: Shared) {
         title: "SSO password saved",
         line: "Copy it now. It is not shown again.",
         missing: "Not copied yet. Copy the password first.",
+        leave: "Close without copying",
         kept: taken.has("password"),
         firstId: "issued-sso-pass",
         body: (

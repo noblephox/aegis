@@ -15,10 +15,10 @@ import {
 import { GroupMembersDialog } from "@/app/(panel)/_components/group-members-dialog";
 import {
   isConflict,
-  plainError,
-  plainSaveError,
+  plainReason,
+  plainSaveReason,
   plainThrow,
-} from "@/app/(panel)/_components/plain-error";
+} from "@/lib/plain-error";
 import { ActionButton } from "@/components/kit/action-button";
 import { BulkButton, useBulkRunner } from "@/components/kit/bulk-bar";
 import { ConfirmDialog } from "@/components/kit/confirm-dialog";
@@ -159,7 +159,7 @@ export function GroupsScreen({
       const data = await aegisApi.groupsList();
       setGroups(data.groups);
     } catch (err) {
-      toast.add({ type: "error", title: plainError(err) });
+      toast.add({ type: "error", title: plainReason(err) });
     }
   }
 
@@ -324,7 +324,7 @@ export function GroupsScreen({
       setCreateOpen(false);
       router.refresh();
     } catch (err) {
-      setCreateErr(plainSaveError(err));
+      setCreateErr(plainSaveReason(err));
       void reload();
     } finally {
       createBusyRef.current = false;
@@ -353,7 +353,7 @@ export function GroupsScreen({
       setEditTarget(null);
       router.refresh();
     } catch (err) {
-      setEditErr(plainSaveError(err));
+      setEditErr(plainSaveReason(err));
       void reload();
     } finally {
       editBusyRef.current = false;
@@ -422,7 +422,7 @@ export function GroupsScreen({
           title: `Deleted ${plural(removed, "group")}, but not ${failed.join(", ")}`,
           description: isConflict(firstError)
             ? "They are in use now."
-            : plainError(firstError),
+            : plainReason(firstError),
         });
       } else {
         for (const name of deleteNames) {
