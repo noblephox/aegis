@@ -1,4 +1,10 @@
-import { query, request, segment, type Fetcher } from "@/lib/api";
+import {
+  query,
+  request,
+  segment,
+  type Fetcher,
+  type RequestOptions,
+} from "@/lib/api";
 
 export type CAKey = {
   id: number;
@@ -13,6 +19,10 @@ export type CAKey = {
 
 export type SSOConfig = {
   enabled: boolean;
+  /** Waiting: set up, but the portal has not answered yet. */
+  state: "off" | "waiting" | "active";
+  /** Why it still waits. */
+  reason?: string;
   host: string;
   cookie_domain: string;
   session_ttl_sec: number;
@@ -82,7 +92,10 @@ export type StatusResponse = {
   domain: string;
   actor: string;
   caddy_reachable: boolean;
+  /** Waiting: saved, but Caddy does not have it yet; Aegis keeps trying. */
+  caddy_sync: { state: "in_step" | "waiting"; reason?: string; since?: string };
   panel_domain: string;
+  panel_auth_mode: "" | "public" | "protected";
   panel_group: string;
   sso: SSOConfig;
   ca_keys: CAKey[];
@@ -185,6 +198,8 @@ export type AegisProject = {
   groups_match: "any" | "all";
   public_paths: string[];
   note: string;
+  /** Goes up with every edit. */
+  version: number;
   created_at: string;
   updated_at: string;
   caddyfile_preview: string;
@@ -212,6 +227,9 @@ export type ProjectPayload = {
   note: string;
 };
 
+/** The fields to change; with `version`, refused (409) once it is another. */
+export type ProjectPatch = Partial<ProjectPayload> & { version?: number };
+
 export type AuditEntry = {
   id: number;
   timestamp: string;
@@ -232,7 +250,7 @@ export function createAegisApi(fetchFn: Fetcher) {
         body: JSON.stringify({ mode, ca_days: caDays ?? 0 }),
       }),
 
-    ssoGet: () => fetchFn<SSOConfig>("/sso"),
+    ssoGet: (init?: RequestOptions) => fetchFn<SSOConfig>("/sso", init),
     ssoEnable: (host: string, sessionTtlSec: number, portalPort: number) =>
       fetchFn<SSOSetupResponse>("/sso", {
         method: "PUT",
@@ -257,7 +275,7 @@ export function createAegisApi(fetchFn: Fetcher) {
         method: "POST",
         body: JSON.stringify(body),
       }),
-    projectUpdate: (id: string | number, body: ProjectPayload) =>
+    projectUpdate: (id: string | number, body: ProjectPatch) =>
       fetchFn<{ project: AegisProject }>(`/projects/${segment(String(id))}`, {
         method: "PUT",
         body: JSON.stringify(body),
@@ -366,14 +384,13 @@ export function createAegisApi(fetchFn: Fetcher) {
         body: JSON.stringify(body),
       }),
     groupDelete: (name: string, force = false) =>
-      fetchFn<void>(
-        `/groups/${segment(name)}${force ? "?force=1" : ""}`,
-        { method: "DELETE" },
-      ),
+      fetchFn<void>(`/groups/${segment(name)}${force ? "?force=1" : ""}`, {
+        method: "DELETE",
+      }),
 
-    auditList: (opts?: { actor?: string; limit?: number }) =>
+    auditList: (opts?: { actor?: string; limit?: number; before?: number }) =>
       fetchFn<{ entries: AuditEntry[] }>(
-        `/audit${query({ actor: opts?.actor, limit: opts?.limit ?? 100 })}`,
+        `/audit${query({ actor: opts?.actor, limit: opts?.limit ?? 100, before: opts?.before })}`,
       ),
 
     logsPolicyGet: () => fetchFn<LogPolicyResponse>("/logs/policy"),
