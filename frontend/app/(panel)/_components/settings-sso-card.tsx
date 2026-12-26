@@ -43,7 +43,7 @@ import { aegisApi, type SSOConfig } from "@/lib/aegis-api";
 import { ApiError } from "@/lib/api";
 import { formatLifetime, parseLifetime } from "@/lib/lifetime";
 import type { AuthMethod } from "@/lib/lockout";
-import { plainError, plainReason } from "@/lib/plain-error";
+import { plainThrow, plainReason } from "@/lib/plain-error";
 
 const STATE = defineStatuses({
   off: { tone: "neutral", label: "Off" },
@@ -390,7 +390,7 @@ export function SettingsSSOCard({
           try {
             await save();
           } catch (err) {
-            throw plainError(err);
+            throw plainThrow(err);
           }
         }}
       />
@@ -417,7 +417,7 @@ export function SettingsSSOCard({
           try {
             setSSO(await aegisApi.ssoSet({ host: sso.host, activate: true }));
           } catch (err) {
-            throw plainError(err);
+            throw plainThrow(err);
           }
           toast.add({ type: "success", title: "SSO projects use the portal" });
         }}
@@ -436,7 +436,7 @@ export function SettingsSSOCard({
           try {
             setSSO(await aegisApi.ssoDisable());
           } catch (err) {
-            throw plainError(err);
+            throw plainThrow(err);
           }
           setEnv(null);
           toast.add({ type: "success", title: "Turned off the SSO portal" });

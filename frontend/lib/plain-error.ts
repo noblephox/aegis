@@ -1,4 +1,10 @@
-import { ApiError, SESSION_ENDED, errorReason } from "@/lib/api";
+import {
+  ApiError,
+  SESSION_ENDED,
+  SESSION_ENDED_SAVE,
+  describeError,
+  errorReason,
+} from "@/lib/api";
 
 /** What Caddy itself said, out of the status line and JSON around it. */
 function caddyWords(raw: string): string {
@@ -41,17 +47,15 @@ const WORDS: [RegExp, string][] = [
   [/connect to caddy|caddy admin socket/i, "Caddy does not answer"],
 ];
 
-/**
- * One plain line for a failed action: no status codes, raw JSON or CLI
- * options. `fallback` is for an error without words.
- */
-export function plainReason(
-  error: unknown,
-  fallback = "Could not do that. Try again",
-): string {
+const signedOut = (error: unknown) =>
+  error instanceof ApiError && error.status === 401;
+
+/** One plain line for a failed action: no status codes, raw JSON or CLI options. */
+export function plainReason(error: unknown): string {
+  if (!(error instanceof ApiError)) return describeError(error);
   // Also with a certificate, where the kit cannot know that it means this.
-  if (error instanceof ApiError && error.status === 401) return SESSION_ENDED;
-  const text = errorReason(error, fallback);
+  if (signedOut(error)) return SESSION_ENDED;
+  const text = errorReason(error, "");
   const refused = /caddy reload failed \(\d+\):\s*([\s\S]*)$/i.exec(text);
   if (refused)
     return `Caddy refused this, so nothing was changed: ${caddyWords(refused[1])}`;
@@ -60,9 +64,23 @@ export function plainReason(
   return plain.charAt(0).toUpperCase() + plain.slice(1);
 }
 
-/** The same for a dialog, which shows what is thrown. */
-export function plainError(error: unknown): unknown {
+/** The same for a form that keeps what was typed. */
+export const plainSaveReason = (error: unknown): string =>
+  signedOut(error) ? SESSION_ENDED_SAVE : plainReason(error);
+
+/** The same for a `ConfirmDialog`, which shows the message of what is thrown. */
+export function plainThrow(error: unknown): unknown {
   if (error instanceof ApiError && (error.outcomeUnknown || error.sessionEnded))
     return error;
   return new Error(plainReason(error));
 }
+
+/** Nobody knows whether it was done, so it must not be pressed again blindly. */
+export const isUnknownOutcome = (error: unknown) =>
+  error instanceof ApiError && error.outcomeUnknown;
+
+export const isNotFound = (error: unknown) =>
+  error instanceof ApiError && error.status === 404;
+
+export const isConflict = (error: unknown) =>
+  error instanceof ApiError && error.status === 409;

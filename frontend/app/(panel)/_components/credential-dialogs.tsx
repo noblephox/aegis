@@ -16,11 +16,7 @@ import {
   secretReveal,
   useSecretGuard,
 } from "@/app/(panel)/_components/one-time-secret";
-import {
-  isUnknownOutcome,
-  plainError,
-  plainThrow,
-} from "@/app/(panel)/_components/plain-error";
+import { isUnknownOutcome, plainReason, plainThrow } from "@/lib/plain-error";
 import { ActionButton } from "@/components/kit/action-button";
 import { ConfirmDialog } from "@/components/kit/confirm-dialog";
 import { DialogError, focusFirstError } from "@/components/kit/form-errors";
@@ -159,7 +155,7 @@ function CredentialDialog<T>({
       const value = await issue();
       setIssued({ value });
     } catch (err) {
-      setError(plainError(err));
+      setError(plainReason(err));
       setStuck(isUnknownOutcome(err));
       onFailed();
       throw plainThrow(err);

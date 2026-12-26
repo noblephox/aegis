@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { aegisApi, changedMeanwhile, onCaddyWaiting } from "@/lib/aegis-api";
 import { ApiError } from "@/lib/api";
-import { plainError } from "@/app/(panel)/_components/plain-error";
+import { plainReason } from "@/lib/plain-error";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -46,5 +46,5 @@ it("says that the disk is full, not that the daemon is down", async () => {
   const text = "The disk is full, so nothing was changed.";
   answer({ detail: text }, { status: 507 });
   const error = await aegisApi.userDelete("bob").catch((e: unknown) => e);
-  expect(plainError(error)).toBe(text);
+  expect(plainReason(error)).toBe(text);
 });

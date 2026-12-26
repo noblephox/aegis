@@ -11,10 +11,7 @@ import {
   UsersIcon,
 } from "lucide-react";
 
-import {
-  plainError,
-  plainSaveError,
-} from "@/app/(panel)/_components/plain-error";
+import { plainReason, plainSaveReason } from "@/lib/plain-error";
 import { ActionButton } from "@/components/kit/action-button";
 import { useNow } from "@/components/kit/ashy-context";
 import { DataTable, type Columns } from "@/components/kit/data-table";
@@ -221,7 +218,7 @@ export function UsersScreen({
       setUsers(uData.users);
       setGroupsCatalog(gData.groups);
     } catch (err) {
-      toast.add({ type: "error", title: plainError(err) });
+      toast.add({ type: "error", title: plainReason(err) });
     }
   }
 
@@ -433,7 +430,7 @@ export function UsersScreen({
       // the history, which would race this one.
       router.replace(`/users/${encodeURIComponent(res.user.username)}`);
     } catch (err) {
-      setCreateErr(plainSaveError(err));
+      setCreateErr(plainSaveReason(err));
       createBusyRef.current = false;
       setCreateBusy(false);
     }

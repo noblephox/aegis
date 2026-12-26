@@ -26,10 +26,10 @@ import { firstOf, focusIfLost } from "@/app/(panel)/_components/focus-if-lost";
 import { LockoutNote } from "@/app/(panel)/_components/lockout-note";
 import {
   isNotFound,
-  plainError,
-  plainSaveError,
+  plainReason,
+  plainSaveReason,
   plainThrow,
-} from "@/app/(panel)/_components/plain-error";
+} from "@/lib/plain-error";
 import { ActionButton } from "@/components/kit/action-button";
 import { useNow } from "@/components/kit/ashy-context";
 import { CappedList } from "@/components/kit/capped-list";
@@ -224,7 +224,7 @@ export function UserDetailScreen({
               text: "Somebody else changed this user meanwhile. What you typed is still here. Save again to keep yours.",
               news: profileNews(before, fresh ?? before),
             }
-          : { text: plainSaveError(err), news: [] },
+          : { text: plainSaveReason(err), news: [] },
       );
       if (confirmed) throw plainThrow(err);
     }
@@ -257,7 +257,7 @@ export function UserDetailScreen({
     try {
       await run();
     } catch (err) {
-      toast.add({ type: "error", title, description: plainError(err) });
+      toast.add({ type: "error", title, description: plainReason(err) });
       await reload();
     }
   }

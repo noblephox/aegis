@@ -29,7 +29,7 @@ import {
   type AegisProject,
   type ExternalSite,
 } from "@/lib/aegis-api";
-import { describeError } from "@/lib/api";
+import { plainReason } from "@/lib/plain-error";
 
 const DOMAIN_RE =
   /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
@@ -111,7 +111,7 @@ export function ProjectsScreen({
       setManaged(data.managed);
       setExternal(data.external);
     } catch (err) {
-      toast.add({ type: "error", title: describeError(err) });
+      toast.add({ type: "error", title: plainReason(err) });
     }
   }
 

@@ -17,7 +17,6 @@ import {
 } from "lucide-react";
 
 import { LockoutNote } from "@/app/(panel)/_components/lockout-note";
-import { isConflict } from "@/app/(panel)/_components/plain-error";
 import { ActionButton } from "@/components/kit/action-button";
 import { ConfirmDialog } from "@/components/kit/confirm-dialog";
 import { CopyButton } from "@/components/kit/copy-button";
@@ -62,7 +61,7 @@ import { plural } from "@/lib/format";
 import { diffLines, diffStats } from "@/lib/line-diff";
 import type { OperatorContext } from "@/lib/lockout";
 import { panelRisk, type PanelProject } from "@/lib/panel-project";
-import { plainError, plainReason } from "@/lib/plain-error";
+import { isConflict, plainThrow, plainReason } from "@/lib/plain-error";
 import { cn } from "@/lib/utils";
 
 const STATUS = defineStatuses({
@@ -306,8 +305,8 @@ export function ProjectFormScreen({
 
   const guard = useLeaveGuard(userEdited);
 
-  function fail(err: unknown, fallback: string) {
-    setError({ message: plainReason(err, fallback), key: payloadKey });
+  function fail(err: unknown) {
+    setError({ message: plainReason(err), key: payloadKey });
   }
 
   /**
@@ -353,7 +352,7 @@ export function ProjectFormScreen({
         });
       });
     } catch (err) {
-      fail(err, "Could not make the preview");
+      fail(err);
     }
   }
 
@@ -396,7 +395,7 @@ export function ProjectFormScreen({
     try {
       await performSave();
     } catch (err) {
-      if (!(await takeOver(err))) fail(err, "Could not save the project");
+      if (!(await takeOver(err))) fail(err);
     }
   }
 
@@ -974,7 +973,7 @@ export function ProjectFormScreen({
           try {
             await performSave();
           } catch (err) {
-            if (!(await takeOver(err))) throw plainError(err);
+            if (!(await takeOver(err))) throw plainThrow(err);
           }
         }}
       />
@@ -997,7 +996,7 @@ export function ProjectFormScreen({
               try {
                 await setProjectEnabled(false);
               } catch (err) {
-                throw plainError(err);
+                throw plainThrow(err);
               }
             }}
           />
@@ -1017,7 +1016,7 @@ export function ProjectFormScreen({
               try {
                 await aegisApi.projectDelete(saved.id);
               } catch (err) {
-                throw plainError(err);
+                throw plainThrow(err);
               }
               toast.add({ type: "success", title: `Deleted ${saved.domain}` });
               guard.done("/projects");

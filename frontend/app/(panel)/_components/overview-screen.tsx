@@ -49,7 +49,6 @@ import {
   type AegisUser,
   type StatusResponse,
 } from "@/lib/aegis-api";
-import { describeError } from "@/lib/api";
 import {
   losersOnEmergency,
   losersOnFinish,
@@ -67,7 +66,7 @@ import {
 } from "@/lib/expiry";
 import { day, num, plural } from "@/lib/format";
 import type { OperatorContext } from "@/lib/lockout";
-import { caddyWaitReason, plainError } from "@/lib/plain-error";
+import { caddyWaitReason, plainReason, plainThrow } from "@/lib/plain-error";
 import { toast } from "@/components/ui/toast";
 
 const HEALTH = defineStatuses({
@@ -361,7 +360,7 @@ export function OverviewScreen({
     try {
       await reloadData();
     } catch (err) {
-      toast.add({ type: "error", title: describeError(err) });
+      toast.add({ type: "error", title: plainReason(err) });
     }
   }
 
@@ -371,7 +370,7 @@ export function OverviewScreen({
       await reloadData();
       setRotateMode(mode);
     } catch (err) {
-      toast.add({ type: "error", title: describeError(err) });
+      toast.add({ type: "error", title: plainReason(err) });
     }
   }
 
@@ -384,7 +383,7 @@ export function OverviewScreen({
     } catch (err) {
       // It may be refused because someone else rotated: show that behind it.
       void reloadData().catch(() => {});
-      throw plainError(err);
+      throw plainThrow(err);
     }
     toast.add({
       type: "success",

@@ -36,7 +36,7 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { toast } from "@/components/ui/toast";
 import { aegisApi, type AuditEntry, type LogEvent } from "@/lib/aegis-api";
-import { describeError } from "@/lib/api";
+import { plainReason } from "@/lib/plain-error";
 import { num } from "@/lib/format";
 import {
   parseJsonDetails,
@@ -159,7 +159,7 @@ export function AuditScreen({
       setOlderAudit(aRes.entries.length >= PAGE);
       setOlderEvents(eRes.events.length >= PAGE);
     } catch (err) {
-      toast.add({ type: "error", title: describeError(err) });
+      toast.add({ type: "error", title: plainReason(err) });
     }
   }
 
@@ -178,7 +178,7 @@ export function AuditScreen({
         setOlderEvents(res.events.length >= MAX_EVENTS);
       }
     } catch (err) {
-      toast.add({ type: "error", title: describeError(err) });
+      toast.add({ type: "error", title: plainReason(err) });
     }
   }
 
