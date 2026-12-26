@@ -181,7 +181,7 @@ describe("a secret that is shown once", () => {
     show();
     await issue();
     fireEvent.click(
-      await screen.findByRole("button", { name: "Close without saving" }),
+      await screen.findByRole("button", { name: "Close without copying" }),
     );
     await waitFor(() =>
       expect(screen.queryByText("API token ready")).toBeNull(),

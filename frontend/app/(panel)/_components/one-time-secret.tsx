@@ -17,12 +17,12 @@ import {
  * A secret the server shows once (a token, a certificate bundle, a password).
  * The dialog that shows it stays: Escape, a click outside, Back and a reload
  * do not take it away until it was copied or downloaded, or the person
- * presses "Close without saving".
+ * presses "Close without copying".
  *
  *   const guard = useSecretGuard({ open, onOpenChange, busy, held: shown && !kept })
  *   <Dialog open={open} onOpenChange={guard.onOpenChange}>
  *     <DialogContent>
- *       {secretReveal({ guard, kept, title, line, missing, children:
+ *       {secretReveal({ guard, kept, title, line, missing, leave, children:
  *         <OneTimeSecret id="..." label="..." value={token} onKept={...} /> })}
  *
  * The secret lives in the state of the dialog only: clear it once closed.
@@ -74,6 +74,7 @@ export function secretReveal({
   title,
   line,
   missing,
+  leave,
   children,
 }: {
   guard: SecretGuard;
@@ -83,6 +84,8 @@ export function secretReveal({
   line: string;
   /** Takes the place of `line` when it was about to be closed too early. */
   missing: string;
+  /** The way out without it: the secret is already in force. */
+  leave: string;
   children: React.ReactNode;
 }) {
   const warn = guard.asking && !kept;
@@ -100,7 +103,7 @@ export function secretReveal({
       <DialogBody>{children}</DialogBody>
       <DialogFooter>
         <Button variant={kept ? "default" : "outline"} onClick={guard.close}>
-          {kept ? "Done" : "Close without saving"}
+          {kept ? "Done" : leave}
         </Button>
       </DialogFooter>
     </>
