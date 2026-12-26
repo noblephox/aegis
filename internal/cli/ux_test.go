@@ -1,10 +1,16 @@
 package cli
 
 import (
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/noblephox/aegis/internal/api"
+	"github.com/noblephox/aegis/internal/caddy"
 	"github.com/noblephox/aegis/internal/store"
 )
 
@@ -64,5 +70,47 @@ func TestCaddyAdvice(t *testing.T) {
 		if got := caddyAdvice(reason); !strings.Contains(got, want) {
 			t.Errorf("%s: %s", reason, got)
 		}
+	}
+}
+
+func TestReadAuditGoesOnPageByPage(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "aegis.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for range 1203 {
+		if err := st.RecordAudit(t.Context(), "root", "x", "t", "", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sockDir, err := os.MkdirTemp("/tmp", "aegis-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(sockDir)
+	sock := filepath.Join(sockDir, "a.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := api.NewServer(api.Config{AllowNonRootSocketUID: true}, st, nil, caddy.NewSyncer("", t.TempDir(), nil, true), nil, nil)
+	h := &http.Server{Handler: srv.UnixHandler(), ConnContext: api.ConnContext}
+	go func() { _ = h.Serve(ln) }()
+	defer h.Close()
+
+	for _, c := range []struct {
+		before     int64
+		limit, got int
+		more       bool
+	}{{0, 50, 50, true}, {0, 1000, 1000, true}, {0, 1203, 1203, false}, {0, 5000, 1203, false}, {204, 500, 203, false}, {1, 5, 0, false}} {
+		entries, more, err := readAudit(t.Context(), NewClient(sock), "root", c.before, c.limit)
+		if err != nil || len(entries) != c.got || more != c.more {
+			t.Fatalf("%+v: %d entries, more %v, %v", c, len(entries), more, err)
+		}
+	}
+	r := aegis(t, sock, "", "audit", "--limit", "3")
+	if !strings.Contains(r.stderr, "There are older entries. Show them with: sudo aegis audit --before 1201 --limit 3") {
+		t.Fatalf("%+v", r)
 	}
 }

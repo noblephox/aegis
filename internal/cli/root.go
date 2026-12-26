@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -403,38 +404,37 @@ func fmtDuration(d time.Duration) string {
 func newAuditCmd(f *appFlags) *cobra.Command {
 	var actor string
 	var limit int
+	var before int64
 	cmd := &cobra.Command{
-		Use:     "audit",
-		Short:   "Show the audit log of CLI (root) and web panel actions",
-		Example: "  sudo aegis audit --actor alice --limit 20",
+		Use:   "audit",
+		Short: "Show the audit log of CLI (root) and web panel actions",
+		Example: `  sudo aegis audit --actor alice --limit 20
+  sudo aegis audit --before 1200      # older ones`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			q := url.Values{}
-			if actor != "" {
-				q.Set("actor", actor)
+			if limit < 1 {
+				return fmt.Errorf("--limit must be at least 1")
 			}
-			if limit > 0 {
-				q.Set("limit", fmt.Sprintf("%d", limit))
-			}
-			path := "/api/v1/audit"
-			if enc := q.Encode(); enc != "" {
-				path += "?" + enc
-			}
-			var resp struct {
-				Entries []store.AuditEntry `json:"entries"`
-			}
-			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodGet, path, nil, &resp); err != nil {
+			entries, more, err := readAudit(cmd.Context(), NewClient(f.socket), actor, before, limit)
+			if err != nil {
 				return err
 			}
-			if f.asJSON {
-				return printJSON(resp)
+			if more {
+				next := fmt.Sprintf("sudo aegis audit --before %d --limit %d", entries[len(entries)-1].ID, limit)
+				if actor != "" {
+					next += " --actor " + actor
+				}
+				defer fmt.Fprintf(os.Stderr, "There are older entries. Show them with: %s\n", next)
 			}
-			if len(resp.Entries) == 0 {
+			if f.asJSON {
+				return printJSON(map[string]any{"entries": entries})
+			}
+			if len(entries) == 0 {
 				printEmpty("audit entries")
 				return nil
 			}
 			tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 			fmt.Fprintln(tw, "TIME\tACTOR\tACTION\tTARGET\tDETAILS")
-			for _, e := range resp.Entries {
+			for _, e := range entries {
 				fmt.Fprintf(tw, "%s\t%s\t%s\t%s:%s\t%s\n", fmtTime(e.Timestamp), e.Actor, e.Action, e.TargetType, e.TargetID, auditDetails(e.DetailsJSON))
 			}
 			return tw.Flush()
@@ -442,7 +442,36 @@ func newAuditCmd(f *appFlags) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&actor, "actor", "", "Only show actions by this actor (root or a username)")
 	cmd.Flags().IntVar(&limit, "limit", 50, "Maximum number of entries")
+	cmd.Flags().Int64Var(&before, "before", 0, "Only show entries older than the one with this number")
 	return cmd
+}
+
+// readAudit reads up to limit entries, page by page, and tells whether there
+// are older ones.
+func readAudit(ctx context.Context, c *Client, actor string, before int64, limit int) (entries []store.AuditEntry, more bool, err error) {
+	entries = []store.AuditEntry{}
+	for len(entries) <= limit {
+		want := min(limit+1-len(entries), 500) // the most the daemon gives at once
+		q := url.Values{"limit": {strconv.Itoa(want)}}
+		if actor != "" {
+			q.Set("actor", actor)
+		}
+		if before > 0 {
+			q.Set("before", strconv.FormatInt(before, 10))
+		}
+		var page struct {
+			Entries []store.AuditEntry `json:"entries"`
+		}
+		if err := c.DoJSON(ctx, http.MethodGet, "/api/v1/audit?"+q.Encode(), nil, &page); err != nil {
+			return nil, false, err
+		}
+		entries = append(entries, page.Entries...)
+		if len(page.Entries) < want {
+			return entries, false, nil
+		}
+		before = entries[len(entries)-1].ID
+	}
+	return entries[:limit], true, nil
 }
 
 // auditDetails puts an entry's details on one line: what an edit changed as

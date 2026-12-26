@@ -365,6 +365,9 @@ func runLogsTail(cmd *cobra.Command, f *appFlags, limit int) error {
 		printEmpty("log events")
 		return nil
 	}
+	if limit > 500 && len(resp.Events) == 500 {
+		defer fmt.Fprintln(os.Stderr, "These are the newest 500 events, the most it shows. The rest is in the log directory: sudo aegis logs policy")
+	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(tw, "TIME\tLEVEL\tEVENT\tACTOR\tHOST\tDETAIL")
 	for _, e := range resp.Events {
