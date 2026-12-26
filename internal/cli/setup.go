@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -284,30 +283,6 @@ func upstreamPort(upstream string, def int) int {
 	return def
 }
 
-// keepPanel puts back what setting the panel up again resets although nobody
-// asked for it: its groups, its upstream as written, and being disabled.
-func keepPanel(cmd *cobra.Command, f *appFlags, before, after projectItemResp, keepGroups, keepUpstream bool) (projectItemResp, error) {
-	change := map[string]any{}
-	if before.Enabled != after.Enabled {
-		change["enabled"] = before.Enabled
-	}
-	if keepGroups && !slices.Equal(before.Groups, after.Groups) {
-		change["groups"] = append([]string{}, before.Groups...)
-	}
-	if keepUpstream && before.Upstream != after.Upstream {
-		change["upstream"] = before.Upstream
-	}
-	if len(change) == 0 {
-		return after, nil
-	}
-	var saved projectSaved
-	if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPut, fmt.Sprintf("/api/v1/projects/%d", after.ID), change, &saved); err != nil {
-		return after, fmt.Errorf("the panel was set up again, but its groups (%s), upstream (%s) or status (%s) could not be put back; check: sudo aegis projects %s (%w)",
-			listOr(before.Groups, "none"), before.Upstream, enabledWord(before.Enabled), after.Domain, err)
-	}
-	return saved.Project, nil
-}
-
 func newInitWebpanelCmd(f *appFlags) *cobra.Command {
 	var sub, group, envPath string
 	var port int
@@ -351,8 +326,6 @@ stays as it is. --group then replaces all of the panel's groups.`,
 				if group, err = askIfUnset(cmd, "group", group, "Group allowed to use the panel", store.ReservedSudoGroup); err != nil {
 					return err
 				}
-			} else if !cmd.Flags().Changed("group") && len(cur.Groups) > 0 {
-				group = cur.Groups[0] // the others follow in keepPanel
 			}
 			var resp struct {
 				Project      projectItemResp `json:"project"`
@@ -364,15 +337,16 @@ stays as it is. --group then replaces all of the panel's groups.`,
 				ProxySecret  string          `json:"proxy_secret"`
 				AuthMode     string          `json:"auth_mode"`
 			}
-			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPost, "/api/v1/frontend", map[string]any{
-				"host": hostFor(sub, domain), "port": port, "group": group,
-			}, &resp); err != nil {
-				return err
+			// The daemon keeps what is not named here.
+			set := map[string]any{"host": hostFor(sub, domain)}
+			if cur == nil || port != defPort {
+				set["port"] = port
 			}
-			if cur != nil {
-				if resp.Project, err = keepPanel(cmd, f, *cur, resp.Project, !cmd.Flags().Changed("group"), port == defPort); err != nil {
-					return err
-				}
+			if group != "" {
+				set["group"] = group
+			}
+			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPost, "/api/v1/frontend", set, &resp); err != nil {
+				return err
 			}
 			lines := []string{
 				fmt.Sprintf("PORT=%d", resp.Port),

@@ -481,7 +481,7 @@ func (s *Server) handleFrontendAdd(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	group := store.ReservedSudoGroup
+	group := ""
 	if strings.TrimSpace(body.Group) != "" {
 		g, err := caddy.ValidateGroup(body.Group)
 		if err != nil {
@@ -496,14 +496,10 @@ func (s *Server) handleFrontendAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	port := body.Port
-	if port == 0 {
-		port = 3100
-	}
-	if port < 1 || port > 65535 || port == s.cfg.ListenPort {
+	if port < 0 || port > 65535 || (port != 0 && port == s.cfg.ListenPort) {
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("invalid panel port %d (must be 1..65535 and not the Aegis port %d)", port, s.cfg.ListenPort))
 		return
 	}
-	upstream := "127.0.0.1:" + strconv.Itoa(port)
 
 	ctx := r.Context()
 	freshSecret, err := store.NewProxySecret()
@@ -524,15 +520,9 @@ func (s *Server) handleFrontendAdd(w http.ResponseWriter, r *http.Request) {
 			return &apiError{status: http.StatusConflict, detail: "frontend host cannot match SSO portal host"}
 		}
 
-		// Ensure the panel access group (default "sudo", or user's override) exists
-		// as a first-class group before registering the project.
-		if _, err := t.EnsureGroup(ctx, group, "Web panel access"); err != nil {
-			return err
-		}
-
 		// Re-running setup keeps the panel's secret, so a running panel keeps
-		// working, and what was edited on the project since: setup only decides
-		// the address and the group.
+		// working, and everything on the project that the request does not name:
+		// its groups, its upstream, and being disabled.
 		before := store.ProjectInput{}
 		in := store.ProjectInput{
 			Name:        "Aegis Panel",
@@ -540,6 +530,7 @@ func (s *Server) handleFrontendAdd(w http.ResponseWriter, r *http.Request) {
 			MTLSEnabled: true,
 			ProxySecret: freshSecret,
 			Note:        "Aegis web panel",
+			Enabled:     true,
 		}
 		var id int64
 		existing, err := t.GetPanelProject(ctx)
@@ -551,12 +542,26 @@ func (s *Server) handleFrontendAdd(w http.ResponseWriter, r *http.Request) {
 			}
 		} else if !errors.Is(err, store.ErrNotFound) {
 			return err
+		} else {
+			if port == 0 {
+				port = 3100
+			}
+			if group == "" {
+				group = store.ReservedSudoGroup
+			}
 		}
-		in.Domain, in.Upstream, in.Enabled = host, upstream, true
-		in.Groups, in.GroupsMatch = []string{group}, store.MatchAny
-
-		if err := t.SetSetting(ctx, store.SettingPanelGroup, group); err != nil {
-			return err
+		in.Domain = host
+		if port != 0 {
+			in.Upstream = "127.0.0.1:" + strconv.Itoa(port)
+		}
+		if group != "" {
+			if _, err := t.EnsureGroup(ctx, group, "Web panel access"); err != nil {
+				return err
+			}
+			if err := t.SetSetting(ctx, store.SettingPanelGroup, group); err != nil {
+				return err
+			}
+			in.Groups, in.GroupsMatch = []string{group}, store.MatchAny
 		}
 		if saved, err = saveProject(ctx, t, id, before.Name, in); err != nil {
 			return err
@@ -564,7 +569,7 @@ func (s *Server) handleFrontendAdd(w http.ResponseWriter, r *http.Request) {
 		if err := t.SetPanelProjectID(ctx, saved.ID); err != nil {
 			return err
 		}
-		details := map[string]any{"port": port, "group": group}
+		details := map[string]any{"upstream": saved.Upstream, "group": group}
 		if id != 0 {
 			details = projectDiff(before, in)
 		}
@@ -576,13 +581,19 @@ func (s *Server) handleFrontendAdd(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"project":       saved,
 		"host":          saved.Domain,
-		"port":          port,
+		"port":          upstreamPort(saved.Upstream),
 		"backend_url":   "http://" + s.cfg.ListenAddr + "/api/v1",
 		"backend_token": s.cfg.BackendToken,
 		"proxy_secret":  saved.ProxySecret,
 		"auth_mode":     "headers",
-		"group":         group,
+		"group":         strings.Join(saved.Groups, ","),
 	})
+}
+
+// upstreamPort reads the port of 127.0.0.1:3100 or http://127.0.0.1:3100.
+func upstreamPort(upstream string) int {
+	port, _ := strconv.Atoi(upstream[strings.LastIndexByte(upstream, ':')+1:])
+	return port
 }
 
 func (s *Server) handleFrontendRemove(w http.ResponseWriter, r *http.Request) {

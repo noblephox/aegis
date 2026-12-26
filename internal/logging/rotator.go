@@ -15,14 +15,14 @@ import (
 // Event is one structured daemon or authentication event written as a JSON line.
 type Event struct {
 	Timestamp time.Time `json:"ts"`
-	Level     string    `json:"level"`               // "info" | "warn" | "error"
-	Component string    `json:"component"`           // "daemon" | "auth" | "sso" | "caddy" | "api"
-	Event     string    `json:"event"`               // e.g. "verify.allow", "verify.deny", "sso.login.fail"
-	Actor     string    `json:"actor,omitempty"`     // username or "root"
-	Host      string    `json:"host,omitempty"`      // project domain
-	Method    string    `json:"method,omitempty"`    // "mtls" | "sso" | "token"
-	IP        string    `json:"ip,omitempty"`        // client IP
-	Detail    string    `json:"detail,omitempty"`    // short human-readable reason
+	Level     string    `json:"level"`            // "info" | "warn" | "error"
+	Component string    `json:"component"`        // "daemon" | "auth" | "sso" | "caddy" | "api"
+	Event     string    `json:"event"`            // e.g. "verify.allow", "verify.deny", "sso.login.fail"
+	Actor     string    `json:"actor,omitempty"`  // username or "root"
+	Host      string    `json:"host,omitempty"`   // project domain
+	Method    string    `json:"method,omitempty"` // "mtls" | "sso" | "token"
+	IP        string    `json:"ip,omitempty"`     // client IP
+	Detail    string    `json:"detail,omitempty"` // short human-readable reason
 }
 
 // Policy controls per-file rotation size, total size cap, and age TTL.
