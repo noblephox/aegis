@@ -233,3 +233,20 @@ jobs:
               --generate-notes \
               "${EXTRA_FLAGS[@]}"
           fi
+
+  update-site:
+    name: Update the demo on noblephox.github.io
+    needs: [resolve-tag, publish]
+    if: github.repository == 'noblephox/aegis' && needs.resolve-tag.outputs.is_latest == 'true'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Tell the site about the release
+        env:
+          GH_TOKEN: ${{ secrets.SITE_DISPATCH_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::SITE_DISPATCH_TOKEN is not set. The site finds this release by itself within a day."
+            exit 1
+          fi
+          gh api repos/noblephox/noblephox.github.io/dispatches -f event_type=showcase-release
