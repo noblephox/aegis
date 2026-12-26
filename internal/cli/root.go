@@ -7,14 +7,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 
-	"github.com/noblephox/aegis/internal/backup"
 	"github.com/noblephox/aegis/internal/ca"
 	"github.com/noblephox/aegis/internal/daemon"
 	"github.com/noblephox/aegis/internal/store"
@@ -479,43 +477,6 @@ func newBackupCmd(f *appFlags) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVarP(&outPath, "output", "o", "", "Backup file to write")
-	cmd.Flags().StringVar(&passFile, "passphrase-file", "", "Read the passphrase from this file (use - for stdin)")
-	return cmd
-}
-
-func newRestoreCmd(f *appFlags) *cobra.Command {
-	var dataDir, passFile string
-	cmd := &cobra.Command{
-		Use:         "restore <backup-file>",
-		Short:       "Restore an encrypted backup into the data directory (stop aegis first)",
-		Example:     "  sudo systemctl stop aegis\n  sudo aegis restore aegis-backup.enc\n  sudo systemctl start aegis",
-		Annotations: map[string]string{annoNoDaemon: "1"},
-		RunE: func(cmd *cobra.Command, args []string) error {
-			blob, err := os.ReadFile(args[0])
-			if err != nil {
-				return err
-			}
-			pass, err := readSecret(secretPrompt{label: "Backup passphrase", noun: "passphrases"}, passFile)
-			if err != nil {
-				return err
-			}
-			payload, err := backup.Restore(blob, pass, dataDir)
-			if err != nil {
-				return err
-			}
-			if _, err := handToServiceUser(dataDir); err != nil {
-				return err
-			}
-			if f.asJSON {
-				return printJSON(map[string]any{"domain": payload.Domain, "data_dir": dataDir, "restored_at": payload.CreatedAt})
-			}
-			absDir, _ := filepath.Abs(dataDir)
-			fmt.Printf("Restored the backup of %s into %s\n", payload.Domain, absDir)
-			fmt.Println("Start aegis.service and reload caddy.service to apply it.")
-			return nil
-		},
-	}
-	cmd.Flags().StringVar(&dataDir, "data-dir", envOr("AEGIS_DATA_DIR", daemon.DefaultDataDir), "Data directory to restore into")
 	cmd.Flags().StringVar(&passFile, "passphrase-file", "", "Read the passphrase from this file (use - for stdin)")
 	return cmd
 }

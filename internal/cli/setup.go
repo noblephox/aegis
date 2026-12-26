@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -64,7 +65,7 @@ The optional parts are set up separately, in any order:
 				opts.Domain = d
 			}
 			if existing != "" && !strings.EqualFold(existing, opts.Domain) {
-				return fmt.Errorf("already set up for %s; the domain can't be changed in place (back up, then reinstall)", existing)
+				return fmt.Errorf("already set up for %[1]s, and the domain can't be changed later. A new domain needs a fresh setup, with a new CA: stop aegis.service, move %[2]s away, then run this again. A backup brings the old domain back", existing, opts.DataDir)
 			}
 			opts.Version = f.version
 			st, _, _, err := daemon.Bootstrap(cmd.Context(), opts)
@@ -80,7 +81,9 @@ The optional parts are set up separately, in any order:
 			}
 			started := false
 			if !noStart {
-				started = startService("aegis.service")
+				if started, err = startAegis(cmd.Context()); err != nil {
+					return fmt.Errorf("Aegis is set up for %s, but %w", opts.Domain, err)
+				}
 			}
 
 			if f.asJSON {
@@ -169,21 +172,33 @@ func handToServiceUser(dataDir string) (string, error) {
 	return "aegis", nil
 }
 
-// startService enables and (re)starts a systemd unit when there is one.
-func startService(unit string) bool {
+// startAegis enables and (re)starts aegis.service and waits until the daemon
+// answers, so the next command works. It returns false without an error where
+// there is no such service (a development machine, a container).
+func startAegis(ctx context.Context) (bool, error) {
+	const unit = "aegis.service"
 	if os.Geteuid() != 0 {
-		return false
+		return false, nil
 	}
 	if _, err := exec.LookPath("systemctl"); err != nil {
-		return false
+		return false, nil
 	}
 	if _, err := os.Stat(filepath.Join("/etc/systemd/system", unit)); err != nil {
-		return false
+		return false, nil
 	}
-	if err := exec.Command("systemctl", "enable", unit).Run(); err != nil {
-		return false
+	for _, verb := range []string{"enable", "restart"} {
+		if out, err := exec.Command("systemctl", verb, unit).CombinedOutput(); err != nil {
+			return false, fmt.Errorf("systemctl %s %s failed: %s", verb, unit, strings.TrimSpace(string(out)))
+		}
 	}
-	return exec.Command("systemctl", "restart", unit).Run() == nil
+	// Starting takes as long as Caddy needs to load the config.
+	c := NewClient(defaultSocket())
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if c.DoJSON(ctx, http.MethodGet, "/api/v1/status", nil, nil) == nil {
+			return true, nil
+		}
+	}
+	return false, fmt.Errorf("%s does not answer; see: sudo journalctl -u aegis -n 50", unit)
 }
 
 // serverDomain asks the daemon for the base domain.
