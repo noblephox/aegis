@@ -542,7 +542,7 @@ func mainMenu(cmd *cobra.Command, f *appFlags) error {
 		portal, panel := "not set up", "not set up"
 		if s.SSO.Enabled {
 			portal = s.SSO.Host
-		} else if s.SSO.State == ssoWaiting {
+		} else if s.SSO.State == store.SSOWaiting {
 			portal = s.SSO.Host + " (does not answer yet)"
 		}
 		if s.PanelDomain != "" {
@@ -571,7 +571,7 @@ func mainMenu(cmd *cobra.Command, f *appFlags) error {
 		case "groups":
 			err = groupsMenu(cmd, f)
 		case "sso":
-			err = ssoMenu(f, s.SSO.Enabled || s.SSO.State == ssoWaiting)
+			err = ssoMenu(f, s.SSO.Enabled || s.SSO.State == store.SSOWaiting)
 		case "webpanel":
 			if s.PanelDomain != "" {
 				err = projectMenu(cmd, f, s.PanelDomain) // an ordinary project once set up

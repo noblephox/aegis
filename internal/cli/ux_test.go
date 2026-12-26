@@ -26,18 +26,43 @@ func TestExpiredCredentialsAreCalledExpired(t *testing.T) {
 }
 
 func TestPortalLineTellsTheThreeStates(t *testing.T) {
-	cfg := store.SSOConfig{Host: "auth.example.com", CookieDomain: ".example.com"}
-	if s := portalLine(ssoState{SSOConfig: cfg, State: "waiting"}); !strings.Contains(s, "does not answer yet") || !strings.Contains(s, "docker compose up -d") {
+	cfg := store.SSOConfig{Host: "auth.example.com", CookieDomain: ".example.com", State: store.SSOWaiting}
+	if s := portalLine(cfg); !strings.Contains(s, "does not answer yet") || !strings.Contains(s, "docker compose up -d") {
 		t.Fatalf("waiting: %s", s)
 	}
-	cfg.Enabled = true
-	// An older daemon sends no state.
-	for _, state := range []string{"", "active"} {
-		if s := portalLine(ssoState{SSOConfig: cfg, State: state}); s != "https://auth.example.com (cookie scope .example.com)" {
-			t.Fatalf("active: %s", s)
+	cfg.Enabled, cfg.State = true, store.SSOActive
+	if s := portalLine(cfg); s != "https://auth.example.com (cookie scope .example.com)" {
+		t.Fatalf("active: %s", s)
+	}
+	if s := portalLine(store.SSOConfig{State: store.SSOOff}); !strings.HasPrefix(s, "not set up") {
+		t.Fatalf("off: %s", s)
+	}
+}
+
+func TestAuditDetailsReadWell(t *testing.T) {
+	for raw, want := range map[string]string{
+		``:     "",
+		`null`: "",
+		`{"upstream":{"from":"127.0.0.1:3000","to":"127.0.0.1:3001"},"groups":{"from":["ops"],"to":["dev","ops"]}}`: "groups: ops -> dev,ops; upstream: 127.0.0.1:3000 -> 127.0.0.1:3001",
+		`{"note":{"from":"","to":"a\n\u001b[31mb"},"enabled":{"from":true,"to":false}}`:                             "enabled: yes -> no; note: none -> a [31mb",
+		`{"port":3100,"group":"sudo"}`:                  "group: sudo; port: 3100",
+		`{"mode":"grace","stopped_users":[]}`:           "mode: grace",
+		`{"session_ttl_sec":{"from":604800,"to":5400}}`: "session ttl sec: 604800 -> 5400",
+	} {
+		if got := auditDetails(raw); got != want {
+			t.Errorf("%s\n got %q\nwant %q", raw, got, want)
 		}
 	}
-	if s := portalLine(ssoState{}); !strings.HasPrefix(s, "not set up") {
-		t.Fatalf("off: %s", s)
+}
+
+func TestCaddyAdvice(t *testing.T) {
+	for reason, want := range map[string]string{
+		`Caddy cannot be reached: dial unix /run/caddy/admin.sock: connect: no such file or directory`: "admin unix//run/caddy/admin.sock|0660",
+		`caddy reload failed (403): {"error":"host not allowed: unix"}`:                                "too old for Aegis, which needs 2.10 or newer",
+		`Aegis has just started`: "Aegis has just started",
+	} {
+		if got := caddyAdvice(reason); !strings.Contains(got, want) {
+			t.Errorf("%s: %s", reason, got)
+		}
 	}
 }

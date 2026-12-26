@@ -211,7 +211,12 @@ Ashy apps; other apps can ignore it.`,
 					return err
 				}
 			}
-			payload := projectPayload(p)
+			// Only what changes is sent. What was chosen from a menu was chosen for
+			// the project as it was then, so its version goes along.
+			payload := map[string]any{}
+			if ask {
+				payload["version"] = p.Version
+			}
 			if cmd.Flags().Changed("name") {
 				payload["name"] = edName
 			}
@@ -241,9 +246,7 @@ Ashy apps; other apps can ignore it.`,
 				payload["note"] = edNote
 			}
 
-			var updated struct {
-				Project projectItemResp `json:"project"`
-			}
+			var updated projectSaved
 			if err := c.DoJSON(cmd.Context(), http.MethodPut, fmt.Sprintf("/api/v1/projects/%d", p.ID), payload, &updated); err != nil {
 				return err
 			}
@@ -251,6 +254,7 @@ Ashy apps; other apps can ignore it.`,
 				return printJSON(updated)
 			}
 			printProjectChange(p.Project, updated.Project.Project)
+			updated.printNotice()
 			warnNotLoopback(updated.Project)
 			warnUnreachable(cmd, f, updated.Project.Project)
 			warnNotServed(cmd, updated.Project.Project)
@@ -279,26 +283,15 @@ Ashy apps; other apps can ignore it.`,
 			Use:   act.name + " <name-or-domain>",
 			Short: short,
 			RunE: func(cmd *cobra.Command, args []string) error {
-				c := NewClient(f.socket)
-				var cur struct {
-					Project projectItemResp `json:"project"`
-				}
-				if err := c.DoJSON(cmd.Context(), http.MethodGet, "/api/v1/projects/"+url.PathEscape(args[0]), nil, &cur); err != nil {
-					return err
-				}
-				p := cur.Project
-				payload := projectPayload(p)
-				payload["enabled"] = act.enabled
-				var updated struct {
-					Project projectItemResp `json:"project"`
-				}
-				if err := c.DoJSON(cmd.Context(), http.MethodPut, fmt.Sprintf("/api/v1/projects/%d", p.ID), payload, &updated); err != nil {
+				var updated projectSaved
+				if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPut, "/api/v1/projects/"+url.PathEscape(args[0]), map[string]any{"enabled": act.enabled}, &updated); err != nil {
 					return err
 				}
 				if f.asJSON {
 					return printJSON(updated)
 				}
 				fmt.Printf("%s project %s\n", capitalize(enabledWord(updated.Project.Enabled)), updated.Project.Domain)
+				updated.printNotice()
 				warnNotServed(cmd, updated.Project.Project)
 				return nil
 			},
@@ -330,21 +323,15 @@ Ashy apps; other apps can ignore it.`,
 	return projCmd
 }
 
-// projectPayload is the body that saves a project as it is.
-func projectPayload(p projectItemResp) map[string]any {
-	return map[string]any{
-		"name":          p.Name,
-		"domain":        p.Domain,
-		"upstream":      p.Upstream,
-		"enabled":       p.Enabled,
-		"auth_mode":     p.AuthMode,
-		"mtls_enabled":  p.MTLSEnabled,
-		"sso_enabled":   p.SSOEnabled,
-		"token_enabled": p.TokenEnabled,
-		"groups":        p.Groups,
-		"groups_match":  store.MatchAny,
-		"public_paths":  p.PublicPaths,
-		"note":          p.Note,
+// projectSaved is the answer to an edit.
+type projectSaved struct {
+	Project projectItemResp `json:"project"`
+	Notice  string          `json:"notice,omitempty"` // something the admin has to be told
+}
+
+func (s projectSaved) printNotice() {
+	if s.Notice != "" {
+		fmt.Fprintf(os.Stderr, "Note: %s\n", s.Notice)
 	}
 }
 

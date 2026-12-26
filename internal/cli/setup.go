@@ -287,21 +287,21 @@ func upstreamPort(upstream string, def int) int {
 // keepPanel puts back what setting the panel up again resets although nobody
 // asked for it: its groups, its upstream as written, and being disabled.
 func keepPanel(cmd *cobra.Command, f *appFlags, before, after projectItemResp, keepGroups, keepUpstream bool) (projectItemResp, error) {
-	want := after
-	want.Enabled = before.Enabled
-	if keepGroups {
-		want.Groups = before.Groups
+	change := map[string]any{}
+	if before.Enabled != after.Enabled {
+		change["enabled"] = before.Enabled
 	}
-	if keepUpstream {
-		want.Upstream = before.Upstream
+	if keepGroups && !slices.Equal(before.Groups, after.Groups) {
+		change["groups"] = append([]string{}, before.Groups...)
 	}
-	if want.Enabled == after.Enabled && want.Upstream == after.Upstream && slices.Equal(want.Groups, after.Groups) {
+	if keepUpstream && before.Upstream != after.Upstream {
+		change["upstream"] = before.Upstream
+	}
+	if len(change) == 0 {
 		return after, nil
 	}
-	var saved struct {
-		Project projectItemResp `json:"project"`
-	}
-	if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPut, fmt.Sprintf("/api/v1/projects/%d", after.ID), projectPayload(want), &saved); err != nil {
+	var saved projectSaved
+	if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPut, fmt.Sprintf("/api/v1/projects/%d", after.ID), change, &saved); err != nil {
 		return after, fmt.Errorf("the panel was set up again, but its groups (%s), upstream (%s) or status (%s) could not be put back; check: sudo aegis projects %s (%w)",
 			listOr(before.Groups, "none"), before.Upstream, enabledWord(before.Enabled), after.Domain, err)
 	}
@@ -424,6 +424,7 @@ func newInitSSOCmd(f *appFlags) *cobra.Command {
 	var sub, envPath string
 	var port int
 	var ttl time.Duration
+	var noWait bool
 	cmd := &cobra.Command{
 		Use:   "sso",
 		Short: "Set up the optional SSO portal (its own service)",
@@ -431,7 +432,10 @@ func newInitSSOCmd(f *appFlags) *cobra.Command {
 and writes its secrets into the portal's .env. With the portal running, projects
 using --auth sso share one cookie session across *.<domain>; without it, they
 use the browser's password prompt. Run again to change the subdomain, port or
-session lifetime, or to write the .env again: what you don't name stays.`,
+session lifetime, or to write the .env again: what you don't name stays.
+
+A new portal is used from the moment it answers; until then people keep the
+password prompt, so nobody is locked out before it runs.`,
 		Example: `  sudo aegis init sso
   sudo aegis init sso --subdomain auth --port 3200 --ttl 24h
   cd /opt/aegis-sso && sudo docker compose up -d`,
@@ -472,7 +476,7 @@ session lifetime, or to write the .env again: what you don't name stays.`,
 				Env           []string `json:"env"`
 			}
 			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPut, "/api/v1/sso", map[string]any{
-				"host": hostFor(sub, domain), "portal_port": port, "session_ttl_sec": int(ttl.Seconds()),
+				"host": hostFor(sub, domain), "portal_port": port, "session_ttl_sec": int(ttl.Seconds()), "activate": noWait,
 			}, &resp); err != nil {
 				return err
 			}
@@ -490,11 +494,11 @@ session lifetime, or to write the .env again: what you don't name stays.`,
 			if err := writeEnvOrPrint(target, resp.Env, ssoEnvKeys, "portal"); err != nil {
 				return err
 			}
-			if resp.State == ssoWaiting {
+			if resp.State == store.SSOWaiting {
 				fmt.Println("  Status:       waiting for the portal to answer")
 			}
 			fmt.Println("\nStart it: cd /opt/aegis-sso && sudo docker compose up -d")
-			if resp.State == ssoWaiting {
+			if resp.State == store.SSOWaiting {
 				fmt.Println("Until it answers, people sign in at the browser's password prompt. The portal then takes over by itself.")
 			}
 			fmt.Println("Then give users a password: sudo aegis users <name> --auth sso")
@@ -505,6 +509,7 @@ session lifetime, or to write the .env again: what you don't name stays.`,
 	cmd.Flags().StringVar(&sub, "subdomain", "", "Subdomain or full host (default auth)")
 	cmd.Flags().IntVar(&port, "port", 0, "Local port the portal listens on (default 3200)")
 	cmd.Flags().DurationVar(&ttl, "ttl", time.Duration(store.DefaultSSOSessionTTL)*time.Second, "Session lifetime (5m to 2160h)")
+	cmd.Flags().BoolVar(&noWait, "no-wait", false, "Use the portal at once, without waiting for its answer (for a portal of your own that does not send X-Aegis-Portal)")
 	cmd.Flags().StringVar(&envPath, "env", defaultSSOEnv, "The portal's .env file to write the secrets into")
 	return cmd
 }
@@ -591,20 +596,10 @@ func newWebpanelCmd(f *appFlags) *cobra.Command {
 	return wp
 }
 
-// ssoWaiting: set up, but the portal has not answered yet, so sites still use
-// the browser's password prompt.
-const ssoWaiting = "waiting"
-
-type ssoState struct {
-	store.SSOConfig
-	State  string `json:"state,omitempty"`
-	Reason string `json:"reason,omitempty"`
-}
-
 // portalLine is the portal's line in `aegis status`.
-func portalLine(s ssoState) string {
+func portalLine(s store.SSOConfig) string {
 	switch {
-	case s.State == ssoWaiting:
+	case s.State == store.SSOWaiting:
 		return fmt.Sprintf("https://%s does not answer yet, so people sign in at the browser's password prompt\n"+
 			"                   (start it: cd /opt/aegis-sso && sudo docker compose up -d; it then takes over by itself)", s.Host)
 	case s.Enabled:
@@ -619,23 +614,26 @@ func newSSOCmd(f *appFlags) *cobra.Command {
 		Use:   "status",
 		Short: "Show whether the SSO portal is set up, and where",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			var cfg ssoState
+			var cfg store.SSOConfig
 			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodGet, "/api/v1/sso", nil, &cfg); err != nil {
 				return err
 			}
 			if f.asJSON {
 				return printJSON(cfg)
 			}
-			if !cfg.Enabled && cfg.State != ssoWaiting {
+			if !cfg.Enabled && cfg.State != store.SSOWaiting {
 				fmt.Println("SSO portal: not set up (SSO projects use the browser's password prompt; run: sudo aegis init sso)")
 				return nil
 			}
-			if cfg.State == ssoWaiting {
+			if cfg.State == store.SSOWaiting {
 				fmt.Println("SSO portal: set up, but it does not answer yet")
 				if cfg.Reason != "" {
 					fmt.Printf("  Reason:           %s\n", cfg.Reason)
 				}
 				fmt.Println("  Until it does:    people sign in at the browser's password prompt")
+				if strings.Contains(cfg.Reason, "does not say that it is the portal") {
+					fmt.Println("  Your own portal?  use it without this check: sudo aegis init sso --no-wait")
+				}
 				fmt.Println("  Next step:        cd /opt/aegis-sso && sudo docker compose up -d (it then takes over by itself)")
 			} else {
 				fmt.Println("SSO portal: enabled")

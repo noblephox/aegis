@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -52,6 +53,10 @@ On a new server, install Aegis and restore; no init is needed before it.`,
 				return err
 			}
 
+			// One that was stopped halfway is undone first.
+			if err := backup.Recover(dir); err != nil {
+				return err
+			}
 			real := dir
 			if r, err := filepath.EvalSymlinks(dir); err == nil {
 				real = r // a link to another disk stays one
@@ -64,7 +69,7 @@ On a new server, install Aegis and restore; no init is needed before it.`,
 				if !yes && !stdinIsTerminal() {
 					return fmt.Errorf("%s Nothing was changed; pass --yes to do it", question)
 				}
-				if err := confirm(yes, question+" The present data is kept in "+kept+"."); err != nil {
+				if err := confirm(yes, question+" The present data is kept in "+kept+". Everybody has to sign in again."); err != nil {
 					return err
 				}
 				if inUse(ctx, dir) { // started while the question was open
@@ -81,12 +86,10 @@ On a new server, install Aegis and restore; no init is needed before it.`,
 					return fmt.Errorf("the backup is restored, but %w", err)
 				}
 			}
-			// Caddy reads ca.pem only when it loads its config.
-			reloaded := started && exec.Command("systemctl", "reload", "caddy.service").Run() == nil
 
 			if f.asJSON {
 				return printJSON(map[string]any{"domain": payload.Domain, "data_dir": dir, "restored_at": payload.CreatedAt,
-					"kept_in": kept, "started": started, "caddy_reloaded": reloaded})
+					"kept_in": kept, "started": started})
 			}
 			fmt.Printf("Restored the backup of %s (made %s) into %s\n", payload.Domain, fmtTime(payload.CreatedAt), dir)
 			if kept != "" {
@@ -96,9 +99,6 @@ On a new server, install Aegis and restore; no init is needed before it.`,
 				fmt.Println("  Service:      aegis.service running, also after a reboot")
 			} else {
 				fmt.Println("\nStart it: sudo systemctl enable --now aegis")
-			}
-			if !reloaded {
-				fmt.Println("Then let Caddy read the restored CA: sudo systemctl reload caddy")
 			}
 			fmt.Println("\nOn a new server, write the .env of the parts you use again:")
 			fmt.Println("  sudo aegis init webpanel")
@@ -115,39 +115,80 @@ On a new server, install Aegis and restore; no init is needed before it.`,
 
 var errAegisRuns = errors.New("aegis is running; stop it first: sudo systemctl stop aegis")
 
-// replaceData moves the data directory (real: dir with links followed) to kept,
-// when given, and restores the backup into a new one. If that fails, the former
-// data is back in its place.
+// replaceData copies the present data to kept (when given) and restores the
+// backup. backup.Restore puts the former state back if anything fails.
 func replaceData(blob []byte, pass, dir, real, kept string) error {
 	if kept != "" {
-		if err := os.Rename(real, kept); err != nil {
-			return fmt.Errorf("cannot move the present data aside, so nothing was changed: %w. Move the files in %s elsewhere yourself, then run this again", err, dir)
-		}
-		if err := os.Mkdir(real, 0o710); err != nil {
-			return errors.Join(err, os.Rename(kept, real))
+		if err := keepData(real, kept); err != nil {
+			_ = os.RemoveAll(kept)
+			return fmt.Errorf("cannot keep the present data, so nothing was changed: %w", err)
 		}
 	}
-	_, err := backup.Restore(blob, pass, dir)
-	if err == nil {
-		_, err = handToServiceUser(dir)
-	}
-	if err != nil && kept != "" {
-		_ = os.RemoveAll(real) // only what this run has written
-		if back := os.Rename(kept, real); back != nil {
-			return fmt.Errorf("%w; the former data is in %s", err, kept)
+	if _, err := backup.Restore(blob, pass, dir); err != nil {
+		if kept != "" {
+			_ = os.RemoveAll(kept) // still in dir
 		}
 		return fmt.Errorf("nothing was changed: %w", err)
 	}
+	_, err := handToServiceUser(dir)
 	return err
+}
+
+// keepData gives the data files in dir a second name in kept, with the same
+// owners and permissions, or copies them when that is another disk.
+func keepData(dir, kept string) error {
+	if err := copyLike(dir, kept, func() error { return os.Mkdir(kept, 0o700) }); err != nil {
+		return err
+	}
+	for _, src := range dataFiles(dir) {
+		dst := filepath.Join(kept, filepath.Base(src))
+		if os.Link(src, dst) == nil {
+			continue
+		}
+		if err := copyLike(src, dst, func() error {
+			raw, err := os.ReadFile(src)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(dst, raw, 0o600)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// copyLike makes dst and gives it the owner and the permissions of src.
+func copyLike(src, dst string, create func() error) error {
+	fi, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if err := create(); err != nil {
+		return err
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && os.Geteuid() == 0 {
+		if err := os.Lchown(dst, int(st.Uid), int(st.Gid)); err != nil {
+			return err
+		}
+	}
+	return os.Chmod(dst, fi.Mode().Perm())
+}
+
+func dataFiles(dir string) []string {
+	var out []string
+	for _, pattern := range []string{"aegis.db*", "*.key", "ca.pem"} {
+		m, _ := filepath.Glob(filepath.Join(dir, pattern))
+		out = append(out, m...)
+	}
+	return out
 }
 
 // dataChanged returns when the data in dir was last written, and false when
 // there is none.
 func dataChanged(dir string) (time.Time, bool) {
 	var last time.Time
-	files, _ := filepath.Glob(filepath.Join(dir, "aegis.db*"))
-	keys, _ := filepath.Glob(filepath.Join(dir, "*.key"))
-	for _, p := range append(files, keys...) {
+	for _, p := range dataFiles(dir) {
 		if fi, err := os.Stat(p); err == nil && fi.ModTime().After(last) {
 			last = fi.ModTime()
 		}

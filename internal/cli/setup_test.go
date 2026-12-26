@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -89,21 +90,78 @@ func TestCARotateTwiceIsRefused(t *testing.T) {
 	hasCert := func() bool { return strings.Contains(aegis(t, sock, "", "users", "alice").stdout, "mTLS:   active") }
 
 	mustOK(t, aegis(t, sock, "", "ca", "rotate"))
-	mustFail(t, aegis(t, sock, "", "ca", "rotate"), "already running. Finish it first: sudo aegis ca rotate --finish")
-	if !hasCert() {
-		t.Fatal("a refused rotation removed alice's certificate")
+	r := aegis(t, sock, "", "ca", "rotate")
+	mustFail(t, r, "already running")
+	for _, want := range []string{"alice", "ca rotate --finish", "--force"} {
+		if !strings.Contains(r.stderr, want) {
+			t.Fatalf("refusal does not say %q: %s", want, r.stderr)
+		}
 	}
 	// The way to go on is explicit, and asks.
-	mustFail(t, aegis(t, sock, "", "ca", "rotate", "--drop-retiring"), "pass --yes")
+	mustFail(t, aegis(t, sock, "", "ca", "rotate", "--force"), "pass --yes")
 	if !hasCert() {
 		t.Fatal("certificate gone without a yes")
 	}
-	mustOK(t, aegis(t, sock, "", "ca", "rotate", "--drop-retiring", "-y"))
-	if hasCert() {
-		t.Fatal("certificate of the removed CA still there")
+	r = aegis(t, sock, "", "ca", "rotate", "--force", "-y")
+	mustOK(t, r)
+	if hasCert() || !strings.Contains(r.stdout, "need a new certificate: alice") {
+		t.Fatalf("--force: %s", r.stdout)
 	}
 	mustOK(t, aegis(t, sock, "", "ca", "rotate", "--finish", "-y"))
+	mustFail(t, aegis(t, sock, "", "ca", "rotate", "--finish", "-y"), "no retiring CA")
 	mustOK(t, aegis(t, sock, "", "ca", "rotate"))
+}
+
+func TestEditSendsOnlyWhatChanges(t *testing.T) {
+	sock := startDaemon(t)
+	mustOK(t, aegis(t, sock, "", "groups", "new", "ops"))
+	mustOK(t, aegis(t, sock, "", "projects", "add", "x", "--host", "x.example.com", "--upstream", "127.0.0.1:1", "--auth", "mtls", "-g", "ops"))
+	mustOK(t, aegis(t, sock, "", "projects", "edit", "x", "--note", "hello"))
+	mustOK(t, aegis(t, sock, "", "projects", "disable", "x"))
+	r := aegis(t, sock, "", "audit", "--limit", "2")
+	mustOK(t, r)
+	if !strings.Contains(r.stdout, "note: none -> hello\n") || !strings.Contains(r.stdout, "enabled: yes -> no\n") {
+		t.Fatalf("audit: %s", r.stdout)
+	}
+}
+
+func TestInitSSOWaitsForThePortal(t *testing.T) {
+	sock := startDaemon(t)
+	env := filepath.Join(t.TempDir(), "x.env")
+	r := aegis(t, sock, "", "init", "sso", "--env", env)
+	mustOK(t, r)
+	if !strings.Contains(r.stdout, "waiting for the portal") || !strings.Contains(r.stdout, "takes over by itself") {
+		t.Fatalf("init sso: %s", r.stdout)
+	}
+	for _, args := range [][]string{{"sso", "status"}, {"status"}} {
+		if r = aegis(t, sock, "", args...); !strings.Contains(r.stdout, "does not answer yet") || !strings.Contains(r.stdout, "docker compose up -d") {
+			t.Fatalf("%v: %s", args, r.stdout)
+		}
+	}
+	mustOK(t, aegis(t, sock, "", "init", "sso", "--env", env, "--no-wait"))
+	if r = aegis(t, sock, "", "sso", "status"); !strings.Contains(r.stdout, "SSO portal: enabled") {
+		t.Fatalf("--no-wait: %s", r.stdout)
+	}
+}
+
+func TestSavedWhileCaddyIsAway(t *testing.T) {
+
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Aegis-Caddy", "waiting")
+		w.WriteHeader(http.StatusNoContent)
+	})}
+	sock := filepath.Join(t.TempDir(), "s")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Skip(err) // path too long on this system
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+	r := aegis(t, sock, "", "users", "remove", "x", "-y")
+	mustOK(t, r)
+	if !strings.Contains(r.stderr, "saved, but Caddy cannot be reached") {
+		t.Fatalf("no warning: %q", r.stderr)
+	}
 }
 
 func TestCustomTokenNotInArguments(t *testing.T) {

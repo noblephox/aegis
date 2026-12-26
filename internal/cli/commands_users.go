@@ -218,6 +218,7 @@ In a terminal, 'aegis users' and 'aegis users alice' open a menu.
 					return err
 				}
 				payload["groups"], payload["note"] = append([]string{}, groups...), note
+				payload["version"] = cur.User.Version // chosen for the user as it was then
 			}
 			var resp struct {
 				User store.User `json:"user"`

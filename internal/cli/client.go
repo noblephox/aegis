@@ -58,16 +58,48 @@ func (c *Client) connError(err error) error {
 	return fmt.Errorf("cannot reach the aegis daemon at %s: %w", c.sockPath, err)
 }
 
-// daemonError adds what to do to the errors that say Caddy can't be used.
-func daemonError(detail string) error {
-	switch {
-	case strings.Contains(detail, "connect to caddy admin socket"):
-		return fmt.Errorf("Aegis cannot reach Caddy. Check that caddy.service runs, is version %s or newer, and that %s has this line in its global options: admin unix/%s|0660 (%s)",
-			minCaddyVersion, daemon.DefaultCaddyfilePath, daemon.DefaultCaddyAdminSock, detail)
-	case strings.Contains(detail, "host not allowed"):
-		return fmt.Errorf("this Caddy is too old for Aegis, which needs %s or newer (%s)", minCaddyVersion, detail)
+// apiError is an answer of the daemon that is not a success.
+type apiError struct {
+	Detail    string   `json:"detail"`
+	Code      string   `json:"code"`       // "changed", "rotation_open"
+	WouldStop []string `json:"would_stop"` // rotation_open: who uses the old CA
+}
+
+func (e *apiError) Error() string {
+	if strings.Contains(e.Detail, caddyTooOldSign) {
+		return caddyAdvice(e.Detail)
 	}
-	return errors.New(detail)
+	return e.Detail
+}
+
+const caddyTooOldSign = "host not allowed" // the admin socket of Caddy 2.9 and older
+
+// caddyAdvice says what to do about a reason why Caddy does not follow.
+func caddyAdvice(reason string) string {
+	switch {
+	case strings.Contains(reason, caddyTooOldSign):
+		return fmt.Sprintf("this Caddy is too old for Aegis, which needs %s or newer (%s)", minCaddyVersion, reason)
+	case strings.Contains(reason, "Caddy cannot be reached"), strings.Contains(reason, "connect to caddy admin socket"):
+		return fmt.Sprintf("Caddy cannot be reached. Check that caddy.service runs, is version %s or newer, and that %s has this line in its global options: admin unix/%s|0660",
+			minCaddyVersion, daemon.DefaultCaddyfilePath, daemon.DefaultCaddyAdminSock)
+	}
+	return reason
+}
+
+// answerError reads the error in a failed answer.
+func answerError(status int, raw []byte) error {
+	e := &apiError{}
+	if json.Unmarshal(raw, e) == nil && e.Detail != "" {
+		return e
+	}
+	return fmt.Errorf("daemon returned HTTP %d: %s", status, strings.TrimSpace(string(raw)))
+}
+
+// warnCaddyWaits tells about a change that is saved while Caddy is behind.
+func warnCaddyWaits(h http.Header) {
+	if h.Get("X-Aegis-Caddy") == "waiting" {
+		fmt.Fprintln(os.Stderr, "Warning: this is saved, but Caddy cannot be reached, so the sites do not follow yet. Aegis keeps trying; see: sudo aegis status")
+	}
 }
 
 func (c *Client) DoJSON(ctx context.Context, method, path string, reqBody any, respBody any) error {
@@ -97,14 +129,9 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, reqBody any, r
 		return err
 	}
 	if resp.StatusCode >= 400 {
-		var errResp struct {
-			Detail string `json:"detail"`
-		}
-		if json.Unmarshal(raw, &errResp) == nil && errResp.Detail != "" {
-			return daemonError(errResp.Detail)
-		}
-		return fmt.Errorf("daemon returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return answerError(resp.StatusCode, raw)
 	}
+	warnCaddyWaits(resp.Header)
 	if respBody != nil && len(bytes.TrimSpace(raw)) > 0 {
 		if err := json.Unmarshal(raw, respBody); err != nil {
 			return fmt.Errorf("decode response: %w", err)
@@ -140,13 +167,7 @@ func (c *Client) DoRaw(ctx context.Context, method, path string, reqBody any) ([
 		return nil, err
 	}
 	if resp.StatusCode >= 400 {
-		var errResp struct {
-			Detail string `json:"detail"`
-		}
-		if json.Unmarshal(raw, &errResp) == nil && errResp.Detail != "" {
-			return nil, daemonError(errResp.Detail)
-		}
-		return nil, fmt.Errorf("daemon returned HTTP %d", resp.StatusCode)
+		return nil, answerError(resp.StatusCode, raw)
 	}
 	return raw, nil
 }

@@ -7,13 +7,17 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode"
 
 	"github.com/spf13/cobra"
 
 	"github.com/noblephox/aegis/internal/ca"
+	"github.com/noblephox/aegis/internal/caddy"
 	"github.com/noblephox/aegis/internal/daemon"
 	"github.com/noblephox/aegis/internal/store"
 )
@@ -167,15 +171,20 @@ func newStatusCmd(f *appFlags) *cobra.Command {
 				return printJSON(resp)
 			}
 			var status struct {
-				SSO ssoState `json:"sso"`
+				SSO   store.SSOConfig `json:"sso"`
+				Caddy caddy.SyncState `json:"caddy_sync"`
 			}
 			if err := json.Unmarshal(raw, &status); err != nil {
 				return err
 			}
 			fmt.Printf("Aegis %v for %v\n", resp["version"], resp["domain"])
 			fmt.Printf("  Caddy reachable: %s\n", yesNo(resp["caddy_reachable"]))
-			if ok, _ := resp["caddy_reachable"].(bool); !ok {
-				fmt.Printf("                   (check: systemctl status caddy; %s needs: admin unix/%s|0660)\n", daemon.DefaultCaddyfilePath, daemon.DefaultCaddyAdminSock)
+			if status.Caddy.State == "waiting" {
+				since := ""
+				if status.Caddy.Since != nil {
+					since = " since " + fmtTime(*status.Caddy.Since)
+				}
+				fmt.Printf("  Caddy in step:   no%s; sites follow older settings, and Aegis keeps trying\n                   Reason: %s\n", since, caddyAdvice(status.Caddy.Reason))
 			}
 			if panel, _ := resp["panel_domain"].(string); panel != "" {
 				panelEnabled, _ := resp["panel_enabled"].(bool)
@@ -280,7 +289,7 @@ func newCACmd(f *appFlags) *cobra.Command {
 	exportCmd.Flags().StringVarP(&outPath, "output", "o", "", "File to write (default: stdout)")
 	caCmd.AddCommand(exportCmd)
 
-	var immediate, finish, dropRetiring, yes bool
+	var immediate, finish, force, yes bool
 	var caDays int
 	rotateCmd := &cobra.Command{
 		Use:   "rotate",
@@ -289,7 +298,7 @@ func newCACmd(f *appFlags) *cobra.Command {
 client certificates keep working while you reissue them. Finish it with
 --finish, which stops trusting the old CA and revokes certificates it signed.
 Until then another rotation is refused, because the server keeps one old CA
-only; --drop-retiring finishes the open rotation and starts the next at once.
+only; --force drops that one, and with it the certificates it signed.
 
 --immediate is for a compromised CA: it replaces the CA at once and revokes
 every client certificate and SSO session.`,
@@ -300,46 +309,50 @@ every client certificate and SSO session.`,
 			if immediate && finish {
 				return fmt.Errorf("cannot combine --immediate and --finish")
 			}
-			if dropRetiring && (immediate || finish) {
-				return fmt.Errorf("--drop-retiring goes with a normal rotation only")
+			if force && (immediate || finish) {
+				return fmt.Errorf("--force goes with a normal rotation only")
 			}
 			c := NewClient(f.socket)
-			mode := "grace"
-			if !immediate && !finish {
-				open, err := rotationOpen(cmd, c)
-				if err != nil {
-					return err
-				}
-				if open && !dropRetiring {
-					return errors.New("a CA rotation is already running. Finish it first: sudo aegis ca rotate --finish. " +
-						"That removes the retiring Root CA and invalidates any client certificates still signed by it. " +
-						"To do that and start another rotation in one go: --drop-retiring")
-				}
-				if open {
-					if err := confirm(yes, "Remove the retiring Root CA, invalidate any client certificates still signed by it, and start another rotation?"); err != nil {
-						return err
-					}
-					if err := c.DoJSON(cmd.Context(), http.MethodPost, "/api/v1/ca/rotate", map[string]any{"mode": "finish"}, nil); err != nil {
-						return err
-					}
-				}
+			var now struct {
+				CAKeys   []store.CAKey `json:"ca_keys"`
+				Retiring []string      `json:"retiring_users"` // with certificates of the old CA
 			}
+			if err := c.DoJSON(cmd.Context(), http.MethodGet, "/api/v1/ca", nil, &now); err != nil {
+				return err
+			}
+			open := false
+			for _, k := range now.CAKeys {
+				open = open || k.Role == store.CARoleRetiring
+			}
+			stops := "Nobody uses a certificate signed by it any more."
+			if len(now.Retiring) > 0 {
+				stops = "These users' certificates stop working at once: " + strings.Join(now.Retiring, ", ") + "."
+			}
+			mode, question := "grace", ""
 			switch {
 			case immediate:
-				mode = "immediate"
-				if err := confirm(yes, "Replace the CA now and revoke every client certificate and SSO session?"); err != nil {
-					return err
-				}
+				mode, question = "immediate", "Replace the CA now and revoke every client certificate and SSO session?"
 			case finish:
 				mode = "finish"
-				if err := confirm(yes, "Stop trusting the old CA and revoke the certificates it signed?"); err != nil {
+				if open {
+					question = "Stop trusting the old CA? " + stops
+				}
+			case force && open:
+				question = "Drop the CA that is still retiring and start another rotation? " + stops
+			}
+			if question != "" {
+				if err := confirm(yes, question); err != nil {
 					return err
 				}
 			}
 			var resp map[string]any
 			if err := c.DoJSON(cmd.Context(), http.MethodPost, "/api/v1/ca/rotate", map[string]any{
-				"mode": mode, "ca_days": caDays,
+				"mode": mode, "ca_days": caDays, "force": force && open,
 			}, &resp); err != nil {
+				var refused *apiError
+				if errors.As(err, &refused) && refused.Code == "rotation_open" {
+					return fmt.Errorf("%w Finish it: sudo aegis ca rotate --finish. To start another one all the same: --force", err)
+				}
 				return err
 			}
 			if f.asJSON {
@@ -354,33 +367,24 @@ every client certificate and SSO session.`,
 			case "immediate":
 				fmt.Println("Replaced the CA. All previous client certificates and SSO sessions were revoked.")
 			}
+			if stopped, _ := resp["stopped_users"].([]any); len(stopped) > 0 {
+				names := make([]string, len(stopped))
+				for i, u := range stopped {
+					names[i] = fmt.Sprint(u)
+				}
+				fmt.Printf("These users need a new certificate: %s\n", strings.Join(names, ", "))
+			}
 			return nil
 		},
 	}
 	rotateCmd.Flags().BoolVar(&immediate, "immediate", false, "Replace at once and revoke all certificates and sessions")
 	rotateCmd.Flags().BoolVar(&finish, "finish", false, "Finish a rotation: stop trusting the old CA")
-	rotateCmd.Flags().BoolVar(&dropRetiring, "drop-retiring", false, "Finish an open rotation first, then start another")
+	rotateCmd.Flags().BoolVar(&force, "force", false, "Start another rotation while one is open; asks, naming who loses access")
 	rotateCmd.Flags().IntVar(&caDays, "days", ca.DefaultCADays, "New CA validity in days")
 	addYesFlag(rotateCmd, &yes)
 	caCmd.AddCommand(rotateCmd)
 
 	return caCmd
-}
-
-// rotationOpen reports whether an old CA is still trusted.
-func rotationOpen(cmd *cobra.Command, c *Client) (bool, error) {
-	var resp struct {
-		CAKeys []store.CAKey `json:"ca_keys"`
-	}
-	if err := c.DoJSON(cmd.Context(), http.MethodGet, "/api/v1/ca", nil, &resp); err != nil {
-		return false, err
-	}
-	for _, k := range resp.CAKeys {
-		if k.Role == store.CARoleRetiring {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 // fmtDuration prints whole days or hours ("7d", "24h") where it can.
@@ -429,9 +433,9 @@ func newAuditCmd(f *appFlags) *cobra.Command {
 				return nil
 			}
 			tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-			fmt.Fprintln(tw, "TIME\tACTOR\tACTION\tTARGET")
+			fmt.Fprintln(tw, "TIME\tACTOR\tACTION\tTARGET\tDETAILS")
 			for _, e := range resp.Entries {
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s:%s\n", fmtTime(e.Timestamp), e.Actor, e.Action, e.TargetType, e.TargetID)
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s:%s\t%s\n", fmtTime(e.Timestamp), e.Actor, e.Action, e.TargetType, e.TargetID, auditDetails(e.DetailsJSON))
 			}
 			return tw.Flush()
 		},
@@ -439,6 +443,61 @@ func newAuditCmd(f *appFlags) *cobra.Command {
 	cmd.Flags().StringVar(&actor, "actor", "", "Only show actions by this actor (root or a username)")
 	cmd.Flags().IntVar(&limit, "limit", 50, "Maximum number of entries")
 	return cmd
+}
+
+// auditDetails puts an entry's details on one line: what an edit changed as
+// "upstream: 127.0.0.1:3000 -> 127.0.0.1:3001", other facts as "port: 3100".
+func auditDetails(raw string) string {
+	var details map[string]any
+	if json.Unmarshal([]byte(raw), &details) != nil {
+		return ""
+	}
+	names := make([]string, 0, len(details))
+	for name := range details {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var out []string
+	for _, name := range names {
+		label := strings.ReplaceAll(name, "_", " ")
+		if edit, ok := details[name].(map[string]any); ok {
+			from, hasFrom := edit["from"]
+			to, hasTo := edit["to"]
+			if hasFrom && hasTo {
+				out = append(out, fmt.Sprintf("%s: %s -> %s", label, auditValue(from), auditValue(to)))
+				continue
+			}
+		}
+		if v := auditValue(details[name]); v != "none" {
+			out = append(out, label+": "+v)
+		}
+	}
+	return strings.Join(out, "; ")
+}
+
+func auditValue(v any) string {
+	switch v := v.(type) {
+	case nil:
+		return "none"
+	case bool:
+		return yesNo(v)
+	case string:
+		if v == "" {
+			return "none"
+		}
+		// A note may hold line breaks or control characters.
+		return strings.Join(strings.FieldsFunc(v, func(r rune) bool { return unicode.IsControl(r) || r == ' ' }), " ")
+	case []any:
+		items := make([]string, len(v))
+		for i := range v {
+			items[i] = auditValue(v[i])
+		}
+		return listOr(items, "none")
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	}
+	raw, _ := json.Marshal(v)
+	return string(raw)
 }
 
 // ---------- backup & restore ----------
