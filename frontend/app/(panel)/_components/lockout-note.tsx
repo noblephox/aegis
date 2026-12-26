@@ -6,11 +6,16 @@ import { TriangleAlertIcon } from "lucide-react";
  */
 export function LockoutNote({
   children,
+  title = "This locks you out of the panel",
   reasons,
+  undo = true,
 }: {
   /** What the action does, as the dialog would say anyway. */
   children?: React.ReactNode;
+  title?: string;
   reasons: readonly string[];
+  /** Say that only the CLI can undo it. */
+  undo?: boolean;
 }) {
   return (
     <span className="grid gap-3">
@@ -22,17 +27,20 @@ export function LockoutNote({
         >
           <span className="flex items-center gap-1.5 font-medium">
             <TriangleAlertIcon aria-hidden className="size-4 shrink-0" />
-            This locks you out of the panel
+            {title}
           </span>
           <span className="grid gap-1">
             {reasons.map((reason) => (
               <span key={reason}>{reason}</span>
             ))}
           </span>
-          <span className="text-xs">
-            Only <code className="font-mono">sudo aegis</code> on the server can
-            undo it.
-          </span>
+          {undo ? (
+            <span className="text-xs">
+              Once you are locked out, only{" "}
+              <code className="font-mono">sudo aegis</code> on the server can
+              undo it.
+            </span>
+          ) : null}
         </span>
       ) : null}
     </span>
