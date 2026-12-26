@@ -164,6 +164,9 @@ func newStatusCmd(f *appFlags) *cobra.Command {
 			}
 			fmt.Printf("Aegis %v for %v\n", resp["version"], resp["domain"])
 			fmt.Printf("  Caddy reachable: %s\n", yesNo(resp["caddy_reachable"]))
+			if ok, _ := resp["caddy_reachable"].(bool); !ok {
+				fmt.Printf("                   (check: systemctl status caddy; %s needs: admin unix/%s|0660)\n", daemon.DefaultCaddyfilePath, daemon.DefaultCaddyAdminSock)
+			}
 			if panel, _ := resp["panel_domain"].(string); panel != "" {
 				panelEnabled, _ := resp["panel_enabled"].(bool)
 				panelAuth, _ := resp["panel_auth"].(string)

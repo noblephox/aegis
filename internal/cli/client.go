@@ -15,7 +15,13 @@ import (
 	"time"
 
 	"golang.org/x/term"
+
+	"github.com/noblephox/aegis/internal/daemon"
 )
+
+// minCaddyVersion is the oldest Caddy that takes the generated files and the
+// daemon's calls; scripts/install.sh checks for the same one.
+const minCaddyVersion = "2.10"
 
 // Client speaks HTTP over the root-only Aegis Unix socket (`/run/aegis/aegis.sock`).
 type Client struct {
@@ -52,6 +58,18 @@ func (c *Client) connError(err error) error {
 	return fmt.Errorf("cannot reach the aegis daemon at %s: %w", c.sockPath, err)
 }
 
+// daemonError adds what to do to the errors that say Caddy can't be used.
+func daemonError(detail string) error {
+	switch {
+	case strings.Contains(detail, "connect to caddy admin socket"):
+		return fmt.Errorf("Aegis cannot reach Caddy. Check that caddy.service runs, is version %s or newer, and that %s has this line in its global options: admin unix/%s|0660 (%s)",
+			minCaddyVersion, daemon.DefaultCaddyfilePath, daemon.DefaultCaddyAdminSock, detail)
+	case strings.Contains(detail, "host not allowed"):
+		return fmt.Errorf("this Caddy is too old for Aegis, which needs %s or newer (%s)", minCaddyVersion, detail)
+	}
+	return errors.New(detail)
+}
+
 func (c *Client) DoJSON(ctx context.Context, method, path string, reqBody any, respBody any) error {
 	var bodyReader io.Reader
 	if reqBody != nil {
@@ -83,7 +101,7 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, reqBody any, r
 			Detail string `json:"detail"`
 		}
 		if json.Unmarshal(raw, &errResp) == nil && errResp.Detail != "" {
-			return fmt.Errorf("%s", errResp.Detail)
+			return daemonError(errResp.Detail)
 		}
 		return fmt.Errorf("daemon returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
@@ -126,7 +144,7 @@ func (c *Client) DoRaw(ctx context.Context, method, path string, reqBody any) ([
 			Detail string `json:"detail"`
 		}
 		if json.Unmarshal(raw, &errResp) == nil && errResp.Detail != "" {
-			return nil, fmt.Errorf("%s", errResp.Detail)
+			return nil, daemonError(errResp.Detail)
 		}
 		return nil, fmt.Errorf("daemon returned HTTP %d", resp.StatusCode)
 	}
