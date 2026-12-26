@@ -7,6 +7,7 @@ import {
   LayersIcon,
   PlusIcon,
   RefreshCwIcon,
+  ShieldCheckIcon,
   SignalIcon,
   UsersIcon,
 } from "lucide-react";
@@ -30,6 +31,12 @@ import {
   type StatusLook,
 } from "@/components/kit/status-badge";
 import { Tag } from "@/components/kit/tag";
+import {
+  Alert,
+  AlertAction,
+  AlertDescription,
+  AlertTitle,
+} from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -43,7 +50,13 @@ import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
 import { useSearchState } from "@/hooks/use-search-state";
-import { aegisApi, type AegisGroup, type AegisUser } from "@/lib/aegis-api";
+import {
+  aegisApi,
+  type AegisGroup,
+  type AegisUser,
+  type CAKey,
+} from "@/lib/aegis-api";
+import { isRotating, onOldCA } from "@/lib/ca-rotation";
 import {
   CREDENTIAL_WARN_DAYS,
   expiryPhrase,
@@ -52,13 +65,15 @@ import {
   needsRenewal,
   shortLeft,
 } from "@/lib/expiry";
-import { day, num } from "@/lib/format";
+import { day, num, plural } from "@/lib/format";
 import { nameProblem } from "@/lib/identifier";
 
 const USER_STATUS = defineStatuses({
   enabled: { tone: "ok", label: "Enabled" },
   disabled: { tone: "neutral", label: "Disabled" },
 });
+
+const OLD_CA = { value: "old-ca", label: "Certificate of the old Root CA" };
 
 const CRED_OPTIONS = [
   { value: "mtls", label: "mTLS" },
@@ -85,7 +100,11 @@ type CredentialChip = {
  * "SSO". Warn within CREDENTIAL_WARN_DAYS of expiry, danger once expired; a
  * disabled user's chips are neutral (they let nobody in either way).
  */
-function credentialChips(u: AegisUser, now: string | null): CredentialChip[] {
+function credentialChips(
+  u: AegisUser,
+  now: string | null,
+  caKeys: CAKey[],
+): CredentialChip[] {
   const chips: CredentialChip[] = [];
   const add = (
     key: string,
@@ -107,6 +126,16 @@ function credentialChips(u: AegisUser, now: string | null): CredentialChip[] {
     });
   };
   if (u.mtls) add("mtls", "mTLS", "mTLS certificate", u.mtls.not_after);
+  if (onOldCA(u, caKeys)) {
+    chips.push({
+      key: "old-ca",
+      name: "Old CA",
+      urgent: false,
+      look: { tone: u.enabled ? "info" : "neutral", label: "Old CA" },
+      title:
+        "The certificate is of the old Root CA. It stops working when the rotation is finished",
+    });
+  }
   if (u.token) add("token", "Token", "API token", u.token.expires_at);
   if (u.sso) {
     chips.push({
@@ -129,9 +158,19 @@ function hasExpiringCredential(u: AegisUser, now: string | null): boolean {
 }
 
 /** On a phone: what runs out first, then the groups and what is in order. */
-function UserPhoneRow({ user, now }: { user: AegisUser; now: string | null }) {
-  const chips = credentialChips(user, now);
-  const calm = chips.filter((c) => !c.urgent).map((c) => c.name);
+function UserPhoneRow({
+  user,
+  now,
+  caKeys,
+}: {
+  user: AegisUser;
+  now: string | null;
+  caKeys: CAKey[];
+}) {
+  const chips = credentialChips(user, now, caKeys);
+  const calm = chips
+    .filter((c) => !c.urgent && c.key !== "old-ca")
+    .map((c) => c.name);
   return (
     <PhoneRow
       mono
@@ -145,6 +184,7 @@ function UserPhoneRow({ user, now }: { user: AegisUser; now: string | null }) {
         ...chips
           .filter((c) => c.urgent)
           .map((c) => <StatusBadge key={c.key} look={c.look} />),
+        ...(onOldCA(user, caKeys) ? ["Old CA"] : []),
         user.groups.join(", ") || "No groups",
         ...(chips.length === 0 ? ["No credentials"] : []),
         ...(calm.length > 0 ? [calm.join(", ")] : []),
@@ -165,20 +205,34 @@ const STATUS_OPTIONS = [
 export function UsersScreen({
   initial,
   availableGroups,
+  initialCAKeys,
 }: {
   initial: AegisUser[];
   availableGroups: AegisGroup[];
+  /** Two of them while the Root CA is being rotated. */
+  initialCAKeys: CAKey[];
 }) {
   const router = useRouter();
   const now = useNow();
   const [users, setUsers] = useState(initial);
   const [groupsCatalog, setGroupsCatalog] = useState(availableGroups);
+  const [caKeys, setCAKeys] = useState(initialCAKeys);
   const [prevInitial, setPrevInitial] = useState({
     users: initial,
     groups: availableGroups,
+    caKeys: initialCAKeys,
   });
-  if (prevInitial.users !== initial || prevInitial.groups !== availableGroups) {
-    setPrevInitial({ users: initial, groups: availableGroups });
+  if (
+    prevInitial.users !== initial ||
+    prevInitial.groups !== availableGroups ||
+    prevInitial.caKeys !== initialCAKeys
+  ) {
+    setPrevInitial({
+      users: initial,
+      groups: availableGroups,
+      caKeys: initialCAKeys,
+    });
+    setCAKeys(initialCAKeys);
     setUsers(initial);
     setGroupsCatalog(availableGroups);
   }
@@ -186,10 +240,14 @@ export function UsersScreen({
   const query = params.q;
   const groupFilters = useMemo(() => listOf(params.group), [params.group]);
   const credFilters = useMemo(
-    () => listOf(params.credential),
-    [params.credential],
+    () =>
+      listOf(params.credential).filter(
+        (c) => c !== OLD_CA.value || isRotating(caKeys),
+      ),
+    [params.credential, caKeys],
   );
   const statusFilter = params.status || null;
+  const onOld = users.filter((u) => onOldCA(u, caKeys)).length;
 
   const [createOpen, setCreateOpen] = useState(false);
   const [newUsername, setNewUsername] = useState("");
@@ -211,12 +269,14 @@ export function UsersScreen({
 
   async function refresh() {
     try {
-      const [uData, gData] = await Promise.all([
+      const [uData, gData, caData] = await Promise.all([
         aegisApi.usersList(),
         aegisApi.groupsList(),
+        aegisApi.caList(),
       ]);
       setUsers(uData.users);
       setGroupsCatalog(gData.groups);
+      setCAKeys(caData.ca_keys);
     } catch (err) {
       toast.add({ type: "error", title: plainReason(err) });
     }
@@ -256,6 +316,7 @@ export function UsersScreen({
           if (c === "token") return Boolean(u.token);
           if (c === "sso") return Boolean(u.sso);
           if (c === "none") return !u.mtls && !u.token && !u.sso;
+          if (c === OLD_CA.value) return onOldCA(u, caKeys);
           if (c === "expiring") return hasExpiringCredential(u, now);
           return false;
         });
@@ -268,7 +329,7 @@ export function UsersScreen({
         u.note.toLowerCase().includes(q)
       );
     });
-  }, [users, query, groupFilters, credFilters, statusFilter, now]);
+  }, [users, query, groupFilters, credFilters, statusFilter, now, caKeys]);
 
   const activeFilters =
     (query.trim() ? 1 : 0) +
@@ -319,7 +380,9 @@ export function UsersScreen({
           noun="credentials"
           value={credFilters}
           onChange={(next) => setParams({ credential: next.join(",") })}
-          options={CRED_OPTIONS}
+          options={
+            isRotating(caKeys) ? [OLD_CA, ...CRED_OPTIONS] : CRED_OPTIONS
+          }
         />
       </FilterField>
       <FilterField
@@ -372,7 +435,7 @@ export function UsersScreen({
         id: "credentials",
         header: "Credentials",
         cell: ({ row }) => {
-          const chips = credentialChips(row.original, now);
+          const chips = credentialChips(row.original, now, caKeys);
           if (chips.length === 0)
             return <Tag variant="dashed">None issued</Tag>;
           return (
@@ -406,7 +469,7 @@ export function UsersScreen({
         ),
       },
     ],
-    [now],
+    [now, caKeys],
   );
 
   async function handleCreate() {
@@ -457,6 +520,32 @@ export function UsersScreen({
         }
       />
 
+      {onOld > 0 ? (
+        <Alert variant="info">
+          <ShieldCheckIcon aria-hidden />
+          <AlertTitle>
+            {plural(onOld, "user")} still {onOld === 1 ? "has" : "have"} a
+            certificate of the old Root CA
+          </AlertTitle>
+          <AlertDescription>
+            It works until the rotation is finished. To give somebody a new one,
+            rotate it on their page.
+          </AlertDescription>
+          {credFilters.includes(OLD_CA.value) ? null : (
+            <AlertAction>
+              <Button
+                variant="outline"
+                onClick={() =>
+                  setParams({ ...NO_FILTERS, credential: OLD_CA.value })
+                }
+              >
+                Show
+              </Button>
+            </AlertAction>
+          )}
+        </Alert>
+      ) : null}
+
       <DataTable
         urlState
         data={filtered}
@@ -470,7 +559,7 @@ export function UsersScreen({
         ])}
         rowHref={(u) => `/users/${encodeURIComponent(u.username)}`}
         rowLabel={(u) => `Open ${u.username}`}
-        mobileRow={(u) => <UserPhoneRow user={u} now={now} />}
+        mobileRow={(u) => <UserPhoneRow user={u} now={now} caKeys={caKeys} />}
         filters={filterBar}
         empty={
           activeFilters > 0 ? (

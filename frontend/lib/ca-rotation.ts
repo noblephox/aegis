@@ -12,6 +12,16 @@ function losers(users: AegisUser[], operator: string | undefined): CertLosers {
   };
 }
 
+/** A rotation is open: the old Root CA still works beside the new one. */
+export const isRotating = (keys: CAKey[]) =>
+  keys.some((k) => k.role === "retiring");
+
+/** The user's certificate is of the old Root CA. Never outside a rotation. */
+export const onOldCA = (user: AegisUser, keys: CAKey[]): boolean =>
+  isRotating(keys) &&
+  Boolean(user.mtls) &&
+  !keys.some((k) => k.role === "active" && k.id === user.mtls?.ca_id);
+
 /** Users whose certificate stops working when the rotation is finished. */
 export function losersOnFinish(
   users: AegisUser[],

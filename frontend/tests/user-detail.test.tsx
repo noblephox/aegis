@@ -8,7 +8,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { UserDetailScreen } from "@/app/(panel)/_components/user-detail-screen";
-import type { AegisUser } from "@/lib/aegis-api";
+import type { AegisUser, CAKey } from "@/lib/aegis-api";
 import type { OperatorContext } from "@/lib/lockout";
 
 const router = {
@@ -79,12 +79,19 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const show = (operator: OperatorContext | null = null) =>
+const caKeys = [{ id: 1, role: "active" }] as CAKey[];
+const rotating = [
+  { id: 2, role: "active" },
+  { id: 1, role: "retiring" },
+] as CAKey[];
+
+const show = (operator: OperatorContext | null = null, keys = caKeys) =>
   render(
     <UserDetailScreen
       initialUser={bob}
       initialSessions={[]}
       availableGroups={[]}
+      caKeys={keys}
       operator={operator}
     />,
   );
@@ -196,4 +203,12 @@ describe("a secret that is shown once", () => {
     ).toBeVisible();
     expect(calls.some((c) => c.method === "POST")).toBe(false);
   });
+});
+
+it("says whose certificate is of the old Root CA, only during a rotation", () => {
+  show();
+  expect(screen.queryByText(/old Root CA/)).toBeNull();
+  cleanup();
+  show(null, rotating);
+  screen.getByText(/Of the old Root CA/);
 });

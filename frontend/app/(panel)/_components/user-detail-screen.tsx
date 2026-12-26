@@ -71,9 +71,11 @@ import {
   changedMeanwhile,
   type AegisGroup,
   type AegisUser,
+  type CAKey,
   type SSOSession,
 } from "@/lib/aegis-api";
 import { browserLabel } from "@/lib/browser-label";
+import { onOldCA } from "@/lib/ca-rotation";
 import { credentialLabel, expiryState, expiryTone } from "@/lib/expiry";
 import { plural } from "@/lib/format";
 import { userLockout, type OperatorContext } from "@/lib/lockout";
@@ -89,6 +91,7 @@ const ACCOUNT = defineStatuses({
   disabled: { tone: "neutral", label: "Disabled" },
 });
 
+const OLD_CA: StatusLook = { tone: "info", label: "Old CA" };
 const CRED_OFF: StatusLook = { tone: "neutral", label: "Not set" };
 
 /** Active, 4 days left, Expired; grey while the account is disabled. */
@@ -125,11 +128,14 @@ export function UserDetailScreen({
   initialUser,
   initialSessions,
   availableGroups,
+  caKeys,
   operator,
 }: {
   initialUser: AegisUser;
   initialSessions: SSOSession[];
   availableGroups: AegisGroup[];
+  /** Two of them while the Root CA is being rotated. */
+  caKeys: CAKey[];
   /** The signed-in operator, for the self-lockout checks. */
   operator: OperatorContext | null;
 }) {
@@ -166,6 +172,7 @@ export function UserDetailScreen({
     ...(mine.groups ? ["Groups"] : []),
     ...(mine.note !== undefined ? ["Note"] : []),
   ];
+  const oldCA = onOldCA(user, caKeys);
   const guard = useLeaveGuard(changes.length > 0);
   const [profileLockout, setProfileLockout] = useState<string[] | null>(null);
   const [profileError, setProfileError] = useState<{
@@ -382,13 +389,6 @@ export function UserDetailScreen({
             <CardTitle as="h2">Profile</CardTitle>
           </CardHeader>
           <CardContent className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            {profileError ? (
-              <DialogError className="md:col-span-2">
-                {[profileError.text, ...profileError.news].map((line) => (
-                  <p key={line}>{line}</p>
-                ))}
-              </DialogError>
-            ) : null}
             <Field>
               <FieldLabel id="u-groups-label" htmlFor="u-groups">
                 Groups
@@ -432,7 +432,16 @@ export function UserDetailScreen({
               />
             </Field>
           </CardContent>
-          <CardFooter>
+          <CardFooter className="flex-col items-start gap-3">
+            {/* Beside the button that was pressed: on a phone the top of the
+                card is out of sight. */}
+            {profileError ? (
+              <DialogError className="w-full">
+                {[profileError.text, ...profileError.news].map((line) => (
+                  <p key={line}>{line}</p>
+                ))}
+              </DialogError>
+            ) : null}
             <ActionButton
               icon={<SaveIcon aria-hidden />}
               disabled={changes.length === 0}
@@ -454,12 +463,23 @@ export function UserDetailScreen({
             kind="mtls"
             icon={ShieldCheckIcon}
             title="mTLS certificate"
-            look={credentialLook(
-              user,
-              Boolean(user.mtls),
-              user.mtls?.not_after,
-              now,
-            )}
+            look={
+              oldCA &&
+              user.enabled &&
+              expiryState(user.mtls?.not_after, now) === "ok"
+                ? OLD_CA
+                : credentialLook(
+                    user,
+                    Boolean(user.mtls),
+                    user.mtls?.not_after,
+                    now,
+                  )
+            }
+            note={
+              oldCA
+                ? "Of the old Root CA: it works until the rotation is finished. Rotate it to get a new one."
+                : undefined
+            }
             action={user.mtls ? "Rotate cert" : "Issue cert"}
             onAction={() => setCredential("mtls")}
             remove={user.mtls ? "Revoke" : null}
@@ -725,6 +745,7 @@ function CredentialCard({
   onAction,
   remove,
   onRemove,
+  note,
   children,
 }: {
   kind: CredentialKind;
@@ -735,6 +756,7 @@ function CredentialCard({
   onAction: () => void;
   remove: string | null;
   onRemove: () => void;
+  note?: string;
   children: React.ReactNode;
 }) {
   return (
@@ -753,6 +775,9 @@ function CredentialCard({
         <DefinitionList columns={2} className={THREE}>
           {children}
         </DefinitionList>
+        {note ? (
+          <p className="mt-3 text-sm text-muted-foreground">{note}</p>
+        ) : null}
       </CardContent>
       <CardFooter className="mt-auto gap-2">
         <Button id={issueId(kind)} variant="outline" onClick={onAction}>

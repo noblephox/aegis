@@ -50,6 +50,7 @@ import {
   type StatusResponse,
 } from "@/lib/aegis-api";
 import {
+  isRotating,
   losersOnEmergency,
   losersOnFinish,
   nameLosers,
@@ -157,7 +158,7 @@ function attentionItems(
     });
   }
 
-  if (status.ca_keys.some((k) => k.role === "retiring")) {
+  if (isRotating(status.ca_keys)) {
     const left = losersOnFinish(users, status.ca_keys, status.actor);
     items.push({
       key: "ca-rotation",
@@ -167,7 +168,7 @@ function attentionItems(
         ? `Still on the old certificate: ${nameLosers(left)}`
         : "Everyone has a new certificate. You can finish it",
       look: ATTENTION.unfinished,
-      href: "#root-ca",
+      href: left.names.length ? "/users?credential=old-ca" : "#root-ca",
       rank: rank(ATTENTION.unfinished),
     });
   }
@@ -343,7 +344,7 @@ export function OverviewScreen({
         ? losersOnEmergency(users, operator?.username)
         : { names: [], self: false };
 
-  const hasRetiringCA = status.ca_keys.some((k) => k.role === "retiring");
+  const hasRetiringCA = isRotating(status.ca_keys);
 
   async function reloadData() {
     const [fresh, u, p] = await Promise.all([
