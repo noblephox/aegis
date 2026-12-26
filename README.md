@@ -1,6 +1,6 @@
 # Aegis v2
 
-**Aegis** decides who can reach the sites behind one server's Caddy. It is a single static Go binary (**`aegis`**) next to **stock Caddy v2**, with two optional add-ons that each run as their own service: a **web panel** (`aegis-frontend`) and an **SSO login portal** (`aegis-sso`), both built on Ashy.
+**Aegis** decides who can reach the sites behind one server's Caddy. It is a single static Go binary (**`aegis`**) next to **stock Caddy v2**, with two optional add-ons that each run as their own service: a **web panel** (`aegis-frontend`) and an **SSO portal** (`aegis-sso`), both built on Ashy.
 
 ## Core Design
 
@@ -9,7 +9,7 @@
 - **First-class groups:** groups are managed as their own category (`aegis groups` / **Groups** page). A fresh server starts with zero groups; users with no groups cannot access any protected project, and `aegis init webpanel` creates `sudo` (or your `--group` override) automatically.
 - **One user, up to three credentials:** every user has zero or more groups and at most one **client certificate** (mtls), one **API token** and one **SSO password**.
 - **CLI (`root`) and web panel:** `sudo aegis ...` needs no credentials and is audited as `root`. The web panel is a normal, editable project (created with `aegis init webpanel` using mTLS + your chosen group, editable afterwards like any other project).
-- **Projects:** `public`, or any mix of `mtls`, `sso` and `token`, allowed strictly by group (`any`), with `--public-path` exceptions. Every app gets the same headers: `X-Proxy-Secret` on every request, plus `X-Forwarded-User`, `X-Forwarded-Groups` and `X-Auth-Method` (`mtls`, `sso`, `basic`, or `token`) once a user is signed in. `--auth sso` works out of the box via HTTP Basic Auth fallback (browser login prompt); adding the optional SSO portal upgrades all SSO projects to cookie-based sign-in with same-origin `POST /_auth/logout`.
+- **Projects:** `public`, or any mix of `mtls`, `sso` and `token`, allowed strictly by group (`any`), with `--public-path` exceptions (unusual paths, such as those with `..` or `//`, still need sign-in). SSO passwords never reach apps. Every app gets the same headers: `X-Proxy-Secret` on every request, plus `X-Forwarded-User`, `X-Forwarded-Groups` and `X-Auth-Method` (`mtls`, `sso`, `basic`, or `token`) once a user is signed in. `--auth sso` works out of the box via HTTP Basic Auth fallback (browser login prompt); adding the optional SSO portal upgrades all SSO projects to cookie-based sign-in with same-origin `POST /_auth/logout`.
 - **Logs with retention:** SQLite audit log, rotating daemon/auth JSONL logs in `/var/log/aegis/aegis.log`, and Caddy rolling JSON access logs in `/var/log/aegis/caddy/access.log` — all governed by configurable max-size and TTL policies (`aegis logs policy` / **Settings**).
 - **CLI = panel:** the CLI and the web panel are thin clients over the same `/api/v1/*` API.
 
@@ -52,7 +52,7 @@ sudo aegis init webpanel                 # asks for subdomain, port and the grou
 sudo docker compose up -d
 ```
 
-### 4. Optional: SSO login portal (`/opt/aegis-sso`)
+### 4. Optional: SSO portal (`/opt/aegis-sso`)
 
 ```sh
 sudo mkdir -p /opt/aegis-sso && cd /opt/aegis-sso
@@ -66,7 +66,7 @@ The panel and the portal are completely optional and independent: core Aegis (in
 ## Documentation
 
 - [docs/V2_SPEC.md](docs/V2_SPEC.md) — Architecture, threat model, SQLite schema, generated Caddy config, the app header contract, the SSO portal, and the CLI ↔ panel parity matrix.
-- [docs/SSO_PORTAL_CONTRACT.md](docs/SSO_PORTAL_CONTRACT.md) — Backend contract for building or plugging in an optional SSO login portal or management web panel, plus HTTP Basic Auth fallback behavior.
+- [docs/SSO_PORTAL_CONTRACT.md](docs/SSO_PORTAL_CONTRACT.md) — Backend contract for building or plugging in an optional SSO portal or management web panel, plus HTTP Basic Auth fallback behavior.
 
 ## License
 
