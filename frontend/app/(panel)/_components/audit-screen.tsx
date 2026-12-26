@@ -18,6 +18,7 @@ import {
 } from "@/components/kit/filter-bar";
 import { MultiSelect } from "@/components/kit/multi-select";
 import { PageHeader } from "@/components/kit/page-header";
+import { PhoneRow } from "@/components/kit/phone-row";
 import { SearchInput } from "@/components/kit/search-input";
 import { Definition, DefinitionList } from "@/components/kit/definition";
 import { Segmented } from "@/components/kit/segmented";
@@ -35,6 +36,7 @@ import {
 } from "@/components/ui/dialog";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "@/components/ui/toast";
+import { useSearchState } from "@/hooks/use-search-state";
 import { aegisApi, type AuditEntry, type LogEvent } from "@/lib/aegis-api";
 import { plainReason } from "@/lib/plain-error";
 import { num } from "@/lib/format";
@@ -91,6 +93,52 @@ function detailsCell(text: string) {
   ) : null;
 }
 
+const targetText = (e: AuditEntry) =>
+  e.target_id ? `${e.target_type}:${e.target_id}` : e.target_type;
+
+const auditDetails = (e: AuditEntry) =>
+  detailsText(parseJsonDetails(e.details_json), e.details_json);
+
+const eventDetails = (e: LogEvent) =>
+  detailsText(parseKeyValueDetails(e.detail), e.detail, [e.method, e.ip]);
+
+/** On a phone: what happened and who did it, then to what and when. */
+function AuditPhoneRow({ entry }: { entry: AuditEntry }) {
+  return (
+    <PhoneRow
+      mono
+      name={entry.action}
+      badge={
+        entry.actor === "root" ? (
+          <StatusBadge look={ACTOR.root} />
+        ) : (
+          <Tag mono>{entry.actor}</Tag>
+        )
+      }
+      facts={[targetText(entry), auditDetails(entry)].filter(Boolean)}
+      end={<Time iso={entry.timestamp} mode="slot" />}
+    />
+  );
+}
+
+function EventPhoneRow({ event }: { event: LogEvent }) {
+  return (
+    <PhoneRow
+      mono
+      name={event.event}
+      badge={<StatusBadge look={levelLook(event.level)} />}
+      facts={[event.actor, event.host, eventDetails(event)].filter(Boolean)}
+      end={<Time iso={event.ts} mode="slot" />}
+    />
+  );
+}
+
+/** The view and both tables' filters, as the address holds them. */
+const AUDIT_FILTERS = { q: "", actor: "", target: "", action: "", root: "" };
+const EVENT_FILTERS = { eq: "", level: "", source: "" };
+const DEFAULTS = { view: "audit", ...AUDIT_FILTERS, ...EVENT_FILTERS };
+const listOf = (value: string) => value.split(",").filter(Boolean);
+
 /** How many entries one request brings; the API gives at most 500. */
 const PAGE = 200;
 const MAX_EVENTS = 500;
@@ -102,7 +150,8 @@ export function AuditScreen({
   initialAudit: AuditEntry[];
   initialEvents: LogEvent[];
 }) {
-  const [view, setView] = useState<LogView>("audit");
+  const [params, setParams] = useSearchState(DEFAULTS);
+  const view: LogView = params.view === "events" ? "events" : "audit";
   const [entries, setEntries] = useState(initialAudit);
   const [events, setEvents] = useState(initialEvents);
   // Whether the server has older ones than those on the page.
@@ -123,15 +172,15 @@ export function AuditScreen({
     setOlderEvents(initialEvents.length >= PAGE);
   }
 
-  const [query, setQuery] = useState("");
-  const [actors, setActors] = useState<string[]>([]);
-  const [targetTypes, setTargetTypes] = useState<string[]>([]);
-  const [actions, setActions] = useState<string[]>([]);
-  const [rootOnly, setRootOnly] = useState(false);
+  const query = params.q;
+  const actors = useMemo(() => listOf(params.actor), [params.actor]);
+  const targetTypes = useMemo(() => listOf(params.target), [params.target]);
+  const actions = useMemo(() => listOf(params.action), [params.action]);
+  const rootOnly = params.root === "1";
 
-  const [eventQuery, setEventQuery] = useState("");
-  const [levels, setLevels] = useState<string[]>([]);
-  const [components, setComponents] = useState<string[]>([]);
+  const eventQuery = params.eq;
+  const levels = useMemo(() => listOf(params.level), [params.level]);
+  const components = useMemo(() => listOf(params.source), [params.source]);
 
   const [inspected, setInspected] = useState<Inspected | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -166,10 +215,10 @@ export function AuditScreen({
   async function loadOlder() {
     try {
       if (view === "audit") {
-        const { entries: older } = await aegisApi.auditList({
-          limit: PAGE,
-          before: entries.at(-1)?.id,
-        });
+        const last = entries.at(-1)?.id ?? 0;
+        const res = await aegisApi.auditList({ limit: PAGE, before: last });
+        // A daemon from before 2.2 gives the newest ones again.
+        const older = res.entries.filter((e) => e.id < last);
         setEntries((now) => [...now, ...older]);
         setOlderAudit(older.length >= PAGE);
       } else {
@@ -231,14 +280,6 @@ export function AuditScreen({
     (actions.length > 0 ? 1 : 0) +
     (rootOnly ? 1 : 0);
 
-  function resetAuditFilters() {
-    setQuery("");
-    setActors([]);
-    setTargetTypes([]);
-    setActions([]);
-    setRootOnly(false);
-  }
-
   const eventFacets = useMemo(() => {
     const levelCounts = new Map<string, number>();
     const compCounts = new Map<string, number>();
@@ -290,13 +331,13 @@ export function AuditScreen({
   const auditFilterBar = (
     <FilterBar
       active={activeAuditFilters}
-      onClear={resetAuditFilters}
+      onClear={() => setParams(AUDIT_FILTERS)}
       search={
         <SearchInput
           id="audit-search"
           aria-label="Search audit log"
           value={query}
-          onChange={setQuery}
+          onChange={(q) => setParams({ q })}
           placeholder="Search audit log"
         />
       }
@@ -305,7 +346,7 @@ export function AuditScreen({
         id="audit-actor"
         label="Actor"
         active={actors.length > 0}
-        onClear={() => setActors([])}
+        onClear={() => setParams({ actor: "" })}
       >
         <MultiSelect
           id="audit-actor"
@@ -313,7 +354,7 @@ export function AuditScreen({
           icon={<UserIcon aria-hidden />}
           noun="actors"
           value={actors}
-          onChange={setActors}
+          onChange={(next) => setParams({ actor: next.join(",") })}
           options={facets.actors}
         />
       </FilterField>
@@ -321,7 +362,7 @@ export function AuditScreen({
         id="audit-target"
         label="Target"
         active={targetTypes.length > 0}
-        onClear={() => setTargetTypes([])}
+        onClear={() => setParams({ target: "" })}
       >
         <MultiSelect
           id="audit-target"
@@ -329,7 +370,7 @@ export function AuditScreen({
           icon={<BoxesIcon aria-hidden />}
           noun="targets"
           value={targetTypes}
-          onChange={setTargetTypes}
+          onChange={(next) => setParams({ target: next.join(",") })}
           options={facets.targets}
         />
       </FilterField>
@@ -337,7 +378,7 @@ export function AuditScreen({
         id="audit-action"
         label="Action"
         active={actions.length > 0}
-        onClear={() => setActions([])}
+        onClear={() => setParams({ action: "" })}
       >
         <MultiSelect
           id="audit-action"
@@ -345,14 +386,14 @@ export function AuditScreen({
           icon={<TagIcon aria-hidden />}
           noun="actions"
           value={actions}
-          onChange={setActions}
+          onChange={(next) => setParams({ action: next.join(",") })}
           options={facets.actions}
         />
       </FilterField>
       <FilterToggle
         id="audit-root-only"
         checked={rootOnly}
-        onCheckedChange={setRootOnly}
+        onCheckedChange={(on) => setParams({ root: on ? "1" : "" })}
       >
         CLI (root) only
       </FilterToggle>
@@ -362,17 +403,13 @@ export function AuditScreen({
   const eventFilterBar = (
     <FilterBar
       active={activeEventFilters}
-      onClear={() => {
-        setEventQuery("");
-        setLevels([]);
-        setComponents([]);
-      }}
+      onClear={() => setParams(EVENT_FILTERS)}
       search={
         <SearchInput
           id="events-search"
           aria-label="Search daemon and auth events"
           value={eventQuery}
-          onChange={setEventQuery}
+          onChange={(eq) => setParams({ eq })}
           placeholder="Search events"
         />
       }
@@ -381,7 +418,7 @@ export function AuditScreen({
         id="events-level"
         label="Level"
         active={levels.length > 0}
-        onClear={() => setLevels([])}
+        onClear={() => setParams({ level: "" })}
       >
         <MultiSelect
           id="events-level"
@@ -389,7 +426,7 @@ export function AuditScreen({
           icon={<TagIcon aria-hidden />}
           noun="levels"
           value={levels}
-          onChange={setLevels}
+          onChange={(next) => setParams({ level: next.join(",") })}
           options={eventFacets.levels}
         />
       </FilterField>
@@ -397,7 +434,7 @@ export function AuditScreen({
         id="events-component"
         label="Source"
         active={components.length > 0}
-        onClear={() => setComponents([])}
+        onClear={() => setParams({ source: "" })}
       >
         <MultiSelect
           id="events-component"
@@ -405,7 +442,7 @@ export function AuditScreen({
           icon={<BoxesIcon aria-hidden />}
           noun="sources"
           value={components}
-          onChange={setComponents}
+          onChange={(next) => setParams({ source: next.join(",") })}
           options={eventFacets.components}
         />
       </FilterField>
@@ -442,9 +479,7 @@ export function AuditScreen({
         header: "Target",
         meta: { minWidth: 140 },
         cell: ({ row }) => (
-          <span className="font-mono text-xs">
-            {row.original.target_type}:{row.original.target_id}
-          </span>
+          <span className="font-mono text-xs">{targetText(row.original)}</span>
         ),
       },
       {
@@ -452,13 +487,7 @@ export function AuditScreen({
         header: "Details",
         enableSorting: false,
         meta: { wrap: "truncate", priority: 2, minWidth: 140, grow: 2 },
-        cell: ({ row }) =>
-          detailsCell(
-            detailsText(
-              parseJsonDetails(row.original.details_json),
-              row.original.details_json,
-            ),
-          ),
+        cell: ({ row }) => detailsCell(auditDetails(row.original)),
       },
     ],
     [],
@@ -508,14 +537,7 @@ export function AuditScreen({
         header: "Details",
         enableSorting: false,
         meta: { wrap: "truncate", priority: 2, minWidth: 140, grow: 2 },
-        cell: ({ row }) =>
-          detailsCell(
-            detailsText(
-              parseKeyValueDetails(row.original.detail),
-              row.original.detail,
-              [row.original.method, row.original.ip],
-            ),
-          ),
+        cell: ({ row }) => detailsCell(eventDetails(row.original)),
       },
     ],
     [],
@@ -530,7 +552,7 @@ export function AuditScreen({
             <Segmented<LogView>
               label="Log view"
               value={view}
-              onChange={setView}
+              onChange={(next) => setParams({ view: next })}
               options={[
                 { value: "audit", label: "Audit log" },
                 { value: "events", label: "Daemon & auth events" },
@@ -550,6 +572,7 @@ export function AuditScreen({
       {view === "audit" ? (
         <DataTable
           key="audit"
+          urlState="audit"
           data={filteredAudit}
           columns={auditColumns}
           getRowId={(e) => String(e.id)}
@@ -563,6 +586,7 @@ export function AuditScreen({
           onRowOpen={(entry) => inspect({ kind: "audit", entry })}
           activeRowId={activeAuditId}
           rowLabel={(e) => `Show details of ${e.action} by ${e.actor}`}
+          mobileRow={(entry) => <AuditPhoneRow entry={entry} />}
           filters={auditFilterBar}
           empty={
             activeAuditFilters > 0 ? (
@@ -581,6 +605,7 @@ export function AuditScreen({
       ) : (
         <DataTable
           key="events"
+          urlState="events"
           data={filteredEvents}
           columns={eventColumns}
           getRowId={(e) => e._rowId}
@@ -588,6 +613,7 @@ export function AuditScreen({
           onRowOpen={(event) => inspect({ kind: "event", event })}
           activeRowId={activeEventId}
           rowLabel={(e) => `Show details of ${e.event}`}
+          mobileRow={(event) => <EventPhoneRow event={event} />}
           filters={eventFilterBar}
           empty={
             activeEventFilters > 0 ? (
@@ -674,9 +700,7 @@ function LogDetailsBody({ inspected }: { inspected: Inspected }) {
               )}
             </Definition>
             <Definition label="Target" mono>
-              {audit.target_id
-                ? `${audit.target_type}:${audit.target_id}`
-                : audit.target_type}
+              {targetText(audit)}
             </Definition>
           </>
         ) : event ? (
