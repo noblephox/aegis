@@ -1202,6 +1202,21 @@ textarea:-webkit-autofill:focus {
     }
   }
 }
+/* From the press until the page is there (`ShellNav`) the colours change at
+   once and only the bar grows. The browser is about to build the page, which
+   holds every fade of a colour at its first frame: the menu would seem to answer
+   when the page does. A scale runs beside that work. Not in a layer: the items'
+   own durations are utilities. */
+[data-opening]
+  :is(
+    [data-slot="sidebar-menu-button"],
+    [data-slot="sidebar-menu-sub-button"]
+  ) {
+  transition-duration: 0s;
+  &::before {
+    transition-property: scale;
+  }
+}
 
 @utility row-host {
   position: relative;

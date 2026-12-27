@@ -163,6 +163,7 @@ export function ShellNav({
     <nav
       ref={navRef}
       aria-label="Main navigation"
+      data-opening={openingHref ? "" : undefined}
       className="flex min-w-0 flex-col"
     >
       {groups.map((group, index) => (
