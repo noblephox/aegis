@@ -723,6 +723,19 @@ textarea:-webkit-autofill:focus {
   animation: skeleton-reveal var(--transition-duration-100) var(--ease-out) both;
 }
 
+/* The page that was left, as it stood, until the skeleton shows; then it goes
+   as that comes. Nothing in it starts again for being put back. */
+[data-route-phase="leaving"] > [data-slot="page-ghost"] {
+  animation: skeleton-reveal var(--transition-duration-150) var(--ease-out)
+    var(--skeleton-delay, var(--transition-duration-150)) reverse both;
+  & *,
+  & ::before,
+  & ::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
 /* Route-loading ghost hold + cross-fade coordinated by PageFrame: when
    PageSkeleton unmounts shortly after revealing, PageFrame mounts a static
    sanitized clone in [data-slot="page-ghost"] until min dwell (500ms: 150ms
@@ -1139,9 +1152,9 @@ textarea:-webkit-autofill:focus {
    states. Pointed at it is short and grey; on the open page it has grown to
    60% of the item and is the accent, and the icon takes the accent with it.
    The fill is the same for both. `--menu-edge` is how far the item stands from
-   the edge. `--menu-open` runs on the item, so the icon follows the item's ink
-   without a transition of its own, which would lag behind it. In a layer: an
-   icon's own `text-*` wins. */
+   the edge. Nothing here fades or grows: a press sets the browser to building
+   the next page, which holds up whatever is still moving, and the menu would
+   seem to answer when the page does. In a layer: an icon's own `text-*` wins. */
 @property --menu-open {
   syntax: "<percentage>";
   inherits: true;
@@ -1158,15 +1171,16 @@ textarea:-webkit-autofill:focus {
       inset-block: 0;
       inset-inline-start: calc(-1 * var(--menu-edge, 0.5rem));
       width: 0.25rem;
+      /* Whole pixels, as many above it as below. */
       height: 60%;
+      @supports (height: round(60%, 2px)) {
+        height: round(60%, 2px);
+      }
       margin-block: auto;
       border-start-end-radius: 0.25rem;
       border-end-end-radius: 0.25rem;
       scale: 1 0.55;
       pointer-events: none;
-      transition-property: scale, background-color;
-      transition-duration: var(--transition-duration-150);
-      transition-timing-function: var(--ease-out);
     }
     /* Under forced colours an icon with a colour of its own would keep it. */
     @media not (forced-colors: active) {
@@ -1200,21 +1214,6 @@ textarea:-webkit-autofill:focus {
       scale: 1;
       background-color: var(--primary);
     }
-  }
-}
-/* From the press until the page is there (`ShellNav`) the colours change at
-   once and only the bar grows. The browser is about to build the page, which
-   holds every fade of a colour at its first frame: the menu would seem to answer
-   when the page does. A scale runs beside that work. Not in a layer: the items'
-   own durations are utilities. */
-[data-opening]
-  :is(
-    [data-slot="sidebar-menu-button"],
-    [data-slot="sidebar-menu-sub-button"]
-  ) {
-  transition-duration: 0s;
-  &::before {
-    transition-property: scale;
   }
 }
 
@@ -1834,7 +1833,7 @@ ul.surface > :is(.row-host:first-child, li:first-child > .row-host) [data-row-li
 }
 /* PageHeader -> first content block uses --surface-pad (16px desktop / 12px phone),
    in the page, its skeleton and the copy PageFrame holds. */
-[data-slot="page-body"] > header:first-child,
+:is([data-slot="page-body"], [data-slot="page-ghost"]) > header:first-child,
 [data-slot="page-skeleton"] > [data-slot="skeleton-header"]:first-child,
 [data-slot="page-skeleton-ghost"] > [data-slot="skeleton-header"]:first-child {
   margin-bottom: calc(var(--surface-pad) - var(--page-px));

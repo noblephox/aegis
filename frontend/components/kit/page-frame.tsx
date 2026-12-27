@@ -13,6 +13,7 @@ import {
 
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
 import { DURATION } from "@/lib/motion"
+import { onPageOpening } from "@/lib/page-opening"
 import { cn } from "@/lib/utils"
 
 const MIN_SKELETON_DWELL_MS = 500
@@ -92,7 +93,11 @@ function continueFrom(el: HTMLElement, revealAt: number) {
  * One wait shows one set of placeholders, which appears once:
  *
  * - A page there at once (served whole, or cached): zero animation.
- * - Fast dynamic loads (< 150ms where `PageSkeleton` never painted): applies
+ * - Until a skeleton shows, the page that was left stays in sight: its own
+ *   elements, put into `[data-slot="page-ghost"]` before the next frame. It
+ *   fades as the skeleton appears. Never a blank page in between.
+ * - Fast dynamic loads (< 150ms where `PageSkeleton` never painted): the page
+ *   takes the place of the one left in one frame. Where none was left,
  *   `.animate-page-enter` (100ms opacity fade) once on `[data-slot="page-body"]`.
  * - Slow dynamic loads (>= 150ms where `PageSkeleton` revealed): mounts a
  *   sanitized static ghost clone in `[data-slot="page-ghost"]`, holds until
@@ -132,6 +137,12 @@ export function PageFrame({
   const handOverRef = useRef<{ mountedAt: number; revealAt: number } | null>(
     null
   )
+  /** When the mounted skeleton shows, while it does not yet. */
+  const waitsUntilRef = useRef<number | null>(null)
+  /** Where the page stood as it was left: the shell scrolls the next one up. */
+  const leftAtRef = useRef(0)
+  /** Its charts as they were drawn: Recharts empties its own as it goes. */
+  const chartsRef = useRef(new Map<Element, Node>())
 
   const clearTransitions = useCallback(() => {
     const t = timersRef.current
@@ -151,7 +162,11 @@ export function PageFrame({
       window.cancelAnimationFrame(t.raf)
       t.raf = null
     }
-    ghostRef.current?.replaceChildren()
+    if (ghostRef.current) {
+      ghostRef.current.replaceChildren()
+      ghostRef.current.style.translate = ""
+      ghostRef.current.style.removeProperty("--skeleton-delay")
+    }
     if (frameRef.current) {
       delete frameRef.current.dataset.routePhase
     }
@@ -160,57 +175,121 @@ export function PageFrame({
 
   useEffect(() => clearTransitions, [clearTransitions])
 
-  /** A shown skeleton gave way to its page: hold its copy, then cross-fade. */
-  const holdGhost = useCallback((el: HTMLElement, revealAt: number) => {
+  const isLeaving = () => frameRef.current?.dataset.routePhase === "leaving"
+
+  // React has taken the old page out and put an unseen skeleton in. This runs
+  // before the frame is drawn, so the old page never goes.
+  useIsomorphicLayoutEffect(() => {
     const frame = frameRef.current
+    const body = bodyRef.current
     const ghost = ghostRef.current
-    if (!frame || !ghost || !frame.isConnected) return
-    const fadeOutMs = prefersReducedMotion() ? 0 : ROUTE_CROSSFADE_MS
-    const remaining = Math.max(
-      0,
-      MIN_SKELETON_DWELL_MS - (performance.now() - revealAt)
-    )
-    if (remaining === 0 && fadeOutMs === 0) return
+    if (!frame || !body || !ghost) return
+    const main = frame.closest<HTMLElement>("#main")
+    const stay = () => {
+      if (isLeaving())
+        ghost.style.translate = `0 ${(main?.scrollTop ?? 0) - leftAtRef.current}px`
+    }
+    const stop = onPageOpening(() => {
+      if (isLeaving()) return
+      leftAtRef.current = main?.scrollTop ?? 0
+      chartsRef.current = new Map(
+        Array.from(body.querySelectorAll(".recharts-surface"), (chart) => [
+          chart,
+          chart.cloneNode(true),
+        ])
+      )
+    })
+    const observer = new MutationObserver((records) => {
+      const left = waitsUntilRef.current
+      if (left === null || performance.now() >= left || isLeaving()) return
+      const page = records
+        .flatMap((record) => Array.from(record.removedNodes))
+        .filter(
+          (node) =>
+            node instanceof HTMLElement &&
+            !node.isConnected &&
+            !node.matches("[data-slot=page-skeleton], script, style, template")
+        )
+      const charts = chartsRef.current
+      chartsRef.current = new Map()
+      if (!page.length) return
+      charts.forEach((copy, chart) =>
+        chart.parentNode?.replaceChild(copy, chart)
+      )
+      ghost.replaceChildren(...page)
+      continueFrom(ghost, left)
+      frame.dataset.routePhase = "leaving"
+      stay()
+      timersRef.current.holdTimer = window.setTimeout(
+        clearTransitions,
+        left - performance.now() + DURATION.base + 32
+      )
+    })
+    observer.observe(body, { childList: true })
+    main?.addEventListener("scroll", stay, { passive: true })
+    return () => {
+      stop()
+      observer.disconnect()
+      main?.removeEventListener("scroll", stay)
+    }
+  }, [clearTransitions])
 
-    const clone = el.cloneNode(true) as HTMLElement
-    sanitizeGhostTree(clone)
-    continueFrom(clone, revealAt)
-    ghost.replaceChildren(clone)
-    frame.dataset.routePhase = "holding"
+  /** A shown skeleton gave way to its page: hold its copy, then cross-fade. */
+  const holdGhost = useCallback(
+    (el: HTMLElement, revealAt: number) => {
+      const frame = frameRef.current
+      const ghost = ghostRef.current
+      if (!frame || !ghost || !frame.isConnected) return
+      clearTransitions()
+      const fadeOutMs = prefersReducedMotion() ? 0 : ROUTE_CROSSFADE_MS
+      const remaining = Math.max(
+        0,
+        MIN_SKELETON_DWELL_MS - (performance.now() - revealAt)
+      )
+      if (remaining === 0 && fadeOutMs === 0) return
 
-    const beginExit = () => {
-      timersRef.current.holdTimer = null
-      if (fadeOutMs <= 0) {
-        ghost.replaceChildren()
-        delete frame.dataset.routePhase
-        return
+      const clone = el.cloneNode(true) as HTMLElement
+      sanitizeGhostTree(clone)
+      continueFrom(clone, revealAt)
+      ghost.replaceChildren(clone)
+      frame.dataset.routePhase = "holding"
+
+      const beginExit = () => {
+        timersRef.current.holdTimer = null
+        if (fadeOutMs <= 0) {
+          ghost.replaceChildren()
+          delete frame.dataset.routePhase
+          return
+        }
+        frame.dataset.routePhase = "exiting"
+        // +32ms paint cushion ensures opacity reaches 0.00 before DOM teardown.
+        timersRef.current.exitTimer = window.setTimeout(() => {
+          timersRef.current.exitTimer = null
+          ghost.replaceChildren()
+          delete frame.dataset.routePhase
+        }, fadeOutMs + 32)
       }
-      frame.dataset.routePhase = "exiting"
-      // +32ms paint cushion ensures opacity reaches 0.00 before DOM teardown.
-      timersRef.current.exitTimer = window.setTimeout(() => {
-        timersRef.current.exitTimer = null
-        ghost.replaceChildren()
-        delete frame.dataset.routePhase
-      }, fadeOutMs + 32)
-    }
 
-    if (remaining > 0) {
-      timersRef.current.holdTimer = window.setTimeout(beginExit, remaining)
-    } else {
-      // Ensure at least one painted frame in "holding" so page-body starts at 0
-      // before transitioning to 1 during "exiting".
-      timersRef.current.raf = window.requestAnimationFrame(() => {
-        timersRef.current.raf = null
-        beginExit()
-      })
-    }
-  }, [])
+      if (remaining > 0) {
+        timersRef.current.holdTimer = window.setTimeout(beginExit, remaining)
+      } else {
+        // Ensure at least one painted frame in "holding" so page-body starts at 0
+        // before transitioning to 1 during "exiting".
+        timersRef.current.raf = window.requestAnimationFrame(() => {
+          timersRef.current.raf = null
+          beginExit()
+        })
+      }
+    },
+    [clearTransitions]
+  )
 
   const registerSkeleton = useCallback(
     (el: HTMLElement, delayMs: number) => {
-      clearTransitions()
-      const now = performance.now()
       const before = handOverRef.current
+      // The page that was left stays for the next skeleton of the same wait.
+      if (!before || !isLeaving()) clearTransitions()
+      const now = performance.now()
       handOverRef.current = null
       const mountedAt = before?.mountedAt ?? now
       let revealAt = now + delayMs
@@ -221,22 +300,28 @@ export function PageFrame({
             : Math.max(now, Math.min(before.revealAt, mountedAt + delayMs))
         continueFrom(el, revealAt)
       }
+      waitsUntilRef.current = revealAt
 
       return () => {
+        waitsUntilRef.current = null
         const body = bodyRef.current
         if (!body || !frameRef.current?.isConnected) return
         revealAt = revealTime(el, revealAt)
         const handOver = { mountedAt, revealAt }
         handOverRef.current = handOver
+        const leaving = isLeaving()
+        const revealed = performance.now() >= revealAt
         queueMicrotask(() => {
-          if (handOverRef.current === handOver) handOverRef.current = null
+          if (handOverRef.current !== handOver) return
+          handOverRef.current = null
+          if (leaving && !revealed) clearTransitions()
         })
 
-        if (performance.now() >= revealAt) {
+        if (revealed) {
           holdGhost(el, revealAt)
           return
         }
-        if (prefersReducedMotion()) return
+        if (leaving || prefersReducedMotion()) return
         if (body.classList.contains("animate-page-enter")) {
           body.classList.remove("animate-page-enter")
           // Only force a synchronous reflow when restarting an already-active enter animation.
@@ -300,6 +385,7 @@ export function PageFrame({
           ref={ghostRef}
           data-slot="page-ghost"
           aria-hidden="true"
+          inert
           className={cn(
             "pointer-events-none col-start-1 row-start-1 grid min-w-0 content-start *:min-w-0 empty:hidden",
             contained ? "gap-6" : "gap-[inherit]"

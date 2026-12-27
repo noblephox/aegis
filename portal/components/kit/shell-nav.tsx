@@ -40,7 +40,7 @@ import {
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
 import { num } from "@/lib/format"
 import { showCurrentNavItem } from "@/lib/nav-in-view"
-import { onPageOpening } from "@/lib/page-opening"
+import { onPageOpening, PAGE_TITLE } from "@/lib/page-opening"
 import { dismissShellOverlays } from "@/lib/shortcuts"
 import { cn, normalizePath } from "@/lib/utils"
 
@@ -163,7 +163,6 @@ export function ShellNav({
     <nav
       ref={navRef}
       aria-label="Main navigation"
-      data-opening={openingHref ? "" : undefined}
       className="flex min-w-0 flex-col"
     >
       {groups.map((group, index) => (
@@ -216,7 +215,7 @@ export function ShellNav({
                         </span>
                         <ChevronRightIcon
                           aria-hidden="true"
-                          className="ml-auto size-3.5 shrink-0 text-muted-foreground transition-[color,rotate] duration-200 ease-out group-not-disabled/menu-button:group-not-aria-disabled/menu-button:group-hover/menu-button:text-sidebar-accent-foreground group-data-[collapsible=icon]:hidden group-data-[open]/collapsible:rotate-90 group-data-active/menu-button:text-sidebar-accent-foreground"
+                          className="ml-auto size-3.5 shrink-0 text-muted-foreground transition-[rotate] duration-200 ease-out group-not-disabled/menu-button:group-not-aria-disabled/menu-button:group-hover/menu-button:text-sidebar-accent-foreground group-data-[collapsible=icon]:hidden group-data-[open]/collapsible:rotate-90 group-data-active/menu-button:text-sidebar-accent-foreground"
                         />
                       </CollapsibleTrigger>
                       <CollapsibleContent>
@@ -622,7 +621,7 @@ export function ShellScrollReset() {
       handled.current = pathname
       const active = document.activeElement
       if (active && active !== document.body && main?.contains(active)) return
-      const heading = main?.querySelector<HTMLElement>("h1")
+      const heading = main?.querySelector<HTMLElement>(PAGE_TITLE)
       const target = heading ?? main
       if (!target) return
       if (target === heading && !heading.hasAttribute("tabindex"))
@@ -632,7 +631,7 @@ export function ShellScrollReset() {
       // A loading skeleton has no title yet: hand focus on to the h1 when
       // the page streams in, if the reader hasn't moved on meanwhile.
       observer = new MutationObserver(() => {
-        const h1 = main.querySelector<HTMLElement>("h1")
+        const h1 = main.querySelector<HTMLElement>(PAGE_TITLE)
         if (!h1) return
         observer?.disconnect()
         if (document.activeElement === main) {
@@ -662,7 +661,7 @@ export function SkipLink() {
       type="button"
       onClick={() => {
         const main = document.getElementById("main")
-        const target = main?.querySelector<HTMLElement>("h1") ?? main
+        const target = main?.querySelector<HTMLElement>(PAGE_TITLE) ?? main
         if (!target) return
         if (target !== main && !target.hasAttribute("tabindex"))
           target.setAttribute("tabindex", "-1")

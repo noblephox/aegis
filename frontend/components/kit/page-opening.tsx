@@ -41,7 +41,7 @@ export function PageOpening() {
   // this transition is started inside the router's own, so both end together,
   // also when the page redirects or another one is opened instead.
   const [pending, startTransition] = useTransition()
-  const { phase } = usePendingPhase(pending, {
+  const { phase, show } = usePendingPhase(pending, {
     minVisibleMs: 0,
     fadeOutMs: 200,
   })
@@ -128,7 +128,9 @@ export function PageOpening() {
         {said}
       </span>
       {/* On the bar's own bottom line, so it covers nothing of the page. */}
-      {phase === "idle" ? null : (
+      {/* Not there before it is seen: an element that comes with the press has
+          the browser style the whole page before it draws the press. */}
+      {show ? (
         <span
           aria-hidden
           data-slot="page-opening"
@@ -136,13 +138,11 @@ export function PageOpening() {
           className={cn(
             "pointer-events-none absolute inset-x-0 -bottom-px h-0.5 origin-left bg-muted-foreground forced-colors:bg-[CanvasText]",
             phase === "visible"
-              ? "scale-x-90 opacity-100 [transition:scale_20s_var(--ease-out),opacity_var(--transition-duration-150)_var(--ease-out)] motion-reduce:scale-x-100"
-              : phase === "exiting"
-                ? "scale-x-100 opacity-0 [transition:scale_var(--transition-duration-100)_var(--ease-out),opacity_var(--transition-duration-100)_var(--ease-out)_var(--transition-duration-100)]"
-                : "scale-x-0 opacity-0"
+              ? "scale-x-90 opacity-100 [transition:scale_20s_var(--ease-out),opacity_var(--transition-duration-150)_var(--ease-out)] motion-reduce:scale-x-100 starting:scale-x-0 starting:opacity-0"
+              : "scale-x-100 opacity-0 [transition:scale_var(--transition-duration-100)_var(--ease-out),opacity_var(--transition-duration-100)_var(--ease-out)_var(--transition-duration-100)]"
           )}
         />
-      )}
+      ) : null}
     </>
   )
 }

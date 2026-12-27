@@ -12,6 +12,10 @@ type Listener = (href: string, how: Opening) => void
 
 const listeners = new Set<Listener>()
 
+/** The title of the page that is open; not of the one left, which PageFrame
+ *  still shows until the next one is there. */
+export const PAGE_TITLE = "h1:not([data-slot=page-ghost] *)"
+
 export function onPageOpening(listener: Listener): () => void {
   listeners.add(listener)
   return () => {
