@@ -1,6 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
 
-import { aegisApi, changedMeanwhile, onCaddyWaiting } from "@/lib/aegis-api";
+import {
+  aegisApi,
+  changedMeanwhile,
+  onCaddyWaiting,
+  versionLabel,
+} from "@/lib/aegis-api";
 import { ApiError } from "@/lib/api";
 import { plainReason } from "@/lib/plain-error";
 
@@ -63,4 +68,9 @@ it("reads the answers of a daemon from before 2.2", async () => {
   });
   answer({ ...old, state: "waiting" });
   expect((await aegisApi.ssoGet()).older).toBeUndefined();
+});
+
+it("writes the daemon's version with one v", () => {
+  expect(versionLabel("v2.2.0")).toBe("v2.2.0");
+  expect(versionLabel("2.0.0-dev")).toBe("v2.0.0-dev");
 });

@@ -48,6 +48,7 @@ import {
   type AegisProject,
   type AegisUser,
   type StatusResponse,
+  versionLabel,
 } from "@/lib/aegis-api";
 import {
   isRotating,
@@ -404,7 +405,7 @@ export function OverviewScreen({
     <>
       <PageHeader
         title="Overview"
-        meta={<Tag mono>v{status.version}</Tag>}
+        meta={<Tag mono>{versionLabel(status.version)}</Tag>}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <ActionButton

@@ -90,6 +90,10 @@ export type LogEvent = {
   detail?: string;
 };
 
+/** "v2.2.0": a released daemon says it with the "v" of its tag, others without. */
+export const versionLabel = (version: string) =>
+  `v${version.replace(/^v/, "")}`;
+
 export type StatusResponse = {
   version: string;
   domain: string;
