@@ -59,3 +59,21 @@ function splitLines(text: string): string[] {
   if (lines[lines.length - 1] === "") lines.pop();
   return lines;
 }
+
+/** Only the changes with a few lines around them; null stands for a gap. */
+export function aroundChanges(
+  lines: readonly DiffLine[],
+  around = 3,
+): (DiffLine | null)[] {
+  const near = lines.map((_, i) =>
+    lines
+      .slice(Math.max(0, i - around), i + around + 1)
+      .some((l) => l.kind !== "same"),
+  );
+  const out: (DiffLine | null)[] = [];
+  lines.forEach((line, i) => {
+    if (near[i]) out.push(line);
+    else if (i === 0 || near[i - 1]) out.push(null);
+  });
+  return out;
+}

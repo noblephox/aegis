@@ -12,10 +12,12 @@ import {
   SignalIcon,
 } from "lucide-react";
 
+import { PROJECT_STATUS } from "@/app/(panel)/_components/project-status";
 import { ActionButton } from "@/components/kit/action-button";
 import { DataTable, type Columns } from "@/components/kit/data-table";
 import { FilterBar, FilterField } from "@/components/kit/filter-bar";
 import { MultiSelect } from "@/components/kit/multi-select";
+import { OverflowList } from "@/components/kit/overflow-list";
 import { PageHeader } from "@/components/kit/page-header";
 import { PhoneRow } from "@/components/kit/phone-row";
 import { SearchInput } from "@/components/kit/search-input";
@@ -25,13 +27,16 @@ import { StatusBadge, defineStatuses } from "@/components/kit/status-badge";
 import { Tag } from "@/components/kit/tag";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/toast";
+import { usePoll } from "@/hooks/use-poll";
 import { useSearchState } from "@/hooks/use-search-state";
 import {
   aegisApi,
   type AegisProject,
+  type DomainsResponse,
   type ExternalSite,
 } from "@/lib/aegis-api";
 import { plainReason } from "@/lib/plain-error";
+import { projectState, type ProjectState } from "@/lib/project-state";
 
 const DOMAIN_RE =
   /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
@@ -54,8 +59,6 @@ function domainHref(domain: string): string | undefined {
 }
 
 const STATUS = defineStatuses({
-  enabled: { tone: "ok", label: "Enabled" },
-  disabled: { tone: "neutral", label: "Disabled" },
   external: { tone: "info", label: "Caddyfile" },
 });
 
@@ -68,6 +71,9 @@ const AUTH_OPTIONS = [
 
 const STATUS_OPTIONS = [
   { value: "enabled", label: "Enabled" },
+  { value: "closed", label: "Nobody gets in" },
+  { value: "lost", label: "No DNS" },
+  { value: "unserved", label: "No domains" },
   { value: "disabled", label: "Disabled" },
   { value: "external", label: "External (Caddyfile)" },
 ];
@@ -80,9 +86,10 @@ type ProjectRow = {
   id: string;
   kind: "managed" | "external";
   name: string;
-  domain: string;
+  domains: string[];
   upstream: string;
   project?: AegisProject;
+  state?: ProjectState;
 };
 
 /** On a phone: who gets in, how, and where, in plain words. */
@@ -92,7 +99,7 @@ function ProjectPhoneRow({ row }: { row: ProjectRow }) {
     return (
       <PhoneRow
         mono
-        name={row.domain}
+        name={row.name}
         badge={<StatusBadge look={STATUS.external} />}
         facts={["Unmanaged", ...(row.upstream ? [row.upstream] : [])]}
       />
@@ -107,10 +114,11 @@ function ProjectPhoneRow({ row }: { row: ProjectRow }) {
   return (
     <PhoneRow
       name={p.name}
-      badge={
-        <StatusBadge look={p.enabled ? STATUS.enabled : STATUS.disabled} />
-      }
+      badge={<StatusBadge look={PROJECT_STATUS[row.state ?? "enabled"]} />}
       facts={[
+        p.domains.length > 1
+          ? `${p.domains[0]} +${p.domains.length - 1}`
+          : (p.domains[0] ?? "No domains"),
         ...(p.auth_mode === "public"
           ? ["Public"]
           : [
@@ -121,7 +129,6 @@ function ProjectPhoneRow({ row }: { row: ProjectRow }) {
                   : groups,
               methods || "No sign-in method",
             ]),
-        p.domain,
       ]}
     />
   );
@@ -130,12 +137,17 @@ function ProjectPhoneRow({ row }: { row: ProjectRow }) {
 export function ProjectsScreen({
   initialManaged,
   initialExternal,
+  initialNames,
 }: {
   initialManaged: AegisProject[];
   initialExternal: ExternalSite[];
+  initialNames: DomainsResponse | null;
 }) {
   const [managed, setManaged] = useState(initialManaged);
   const [external, setExternal] = useState(initialExternal);
+  const names =
+    usePoll(() => aegisApi.domainsList(), { every: 60_000 }).data ??
+    initialNames;
   const [prevInitial, setPrevInitial] = useState({
     managed: initialManaged,
     external: initialExternal,
@@ -182,19 +194,20 @@ export function ProjectsScreen({
         id: `m-${p.id}`,
         kind: "managed" as const,
         name: p.name,
-        domain: p.domain,
-        upstream: p.upstream,
+        domains: p.domains,
+        upstream: p.server ? `${p.upstream} on ${p.server}` : p.upstream,
         project: p,
+        state: projectState(p, names),
       })),
       ...external.map((e) => ({
         id: `e-${e.domain}`,
         kind: "external" as const,
         name: e.domain,
-        domain: e.domain,
+        domains: [e.domain],
         upstream: e.upstreams.join(", "),
       })),
     ],
-    [managed, external],
+    [managed, external, names],
   );
 
   const rows = useMemo(() => {
@@ -203,8 +216,8 @@ export function ProjectsScreen({
       const p = r.project;
       if (statusFilter) {
         if (statusFilter === "external" && r.kind !== "external") return false;
-        if (statusFilter === "enabled" && (!p || !p.enabled)) return false;
-        if (statusFilter === "disabled" && (!p || p.enabled)) return false;
+        if (statusFilter !== "external" && r.state !== statusFilter)
+          return false;
       }
       if (authFilters.length > 0) {
         if (!p) return false;
@@ -223,7 +236,7 @@ export function ProjectsScreen({
       if (!q) return true;
       return (
         r.name.toLowerCase().includes(q) ||
-        r.domain.toLowerCase().includes(q) ||
+        r.domains.some((d) => d.toLowerCase().includes(q)) ||
         r.upstream.toLowerCase().includes(q) ||
         (p?.groups.some((g) => g.toLowerCase().includes(q)) ?? false)
       );
@@ -312,29 +325,41 @@ export function ProjectsScreen({
             return <span className="font-medium">{item.name}</span>;
           }
           return (
-            <span className="font-mono text-muted-foreground">
-              {item.domain}
-            </span>
+            <span className="font-mono text-muted-foreground">{item.name}</span>
           );
         },
       },
       {
-        accessorKey: "domain",
-        header: "Domain",
-        meta: { minWidth: 150, grow: 2, priority: 2 },
+        id: "domains",
+        header: "Domains",
+        meta: { minWidth: 220, grow: 3, priority: 2 },
         cell: ({ row }) => {
-          const href = domainHref(row.original.domain);
+          const { domains } = row.original;
+          if (domains.length === 0) return <Tag variant="dashed">None</Tag>;
+          const [first] = domains;
           return (
             <div className="flex min-w-0 items-center gap-1.5 font-mono text-xs">
-              <span className="truncate">{row.original.domain}</span>
-              {href ? (
+              <span className="truncate">{first}</span>
+              {domains.length > 1 ? (
+                <span
+                  className="shrink-0 text-muted-foreground"
+                  title={domains.slice(1).join("\n")}
+                >
+                  +{domains.length - 1}
+                </span>
+              ) : null}
+              {domainHref(first) ? (
                 <Button
                   size="icon-xs"
                   variant="ghost"
                   className="shrink-0"
-                  aria-label={`Open ${row.original.domain}`}
+                  aria-label={`Open ${first}`}
                   render={
-                    <a href={href} target="_blank" rel="noopener noreferrer" />
+                    <a
+                      href={domainHref(first)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    />
                   }
                   nativeButton={false}
                 >
@@ -374,7 +399,7 @@ export function ProjectsScreen({
       },
       {
         id: "groups",
-        meta: { width: "fit" },
+        meta: { minWidth: 170, grow: 2 },
         header: "Allowed groups",
         cell: ({ row }) => {
           const p = row.original.project;
@@ -385,13 +410,13 @@ export function ProjectsScreen({
             return <Tag variant="dashed">None</Tag>;
           }
           return (
-            <div className="flex flex-wrap items-center gap-1">
+            <OverflowList lines={1} noun="groups" texts={p.groups}>
               {p.groups.map((g) => (
                 <Tag key={g} mono>
                   {g}
                 </Tag>
               ))}
-            </div>
+            </OverflowList>
           );
         },
       },
@@ -400,10 +425,11 @@ export function ProjectsScreen({
         header: "Status",
         meta: { width: "fit" },
         cell: ({ row }) => {
-          const p = row.original.project;
-          if (!p) return <StatusBadge look={STATUS.external} />;
+          const { state } = row.original;
           return (
-            <StatusBadge look={p.enabled ? STATUS.enabled : STATUS.disabled} />
+            <StatusBadge
+              look={state ? PROJECT_STATUS[state] : STATUS.external}
+            />
           );
         },
       },
@@ -447,6 +473,8 @@ export function ProjectsScreen({
         rowLabel={(r) => `Open ${r.name}`}
         mobileRow={(r) => <ProjectPhoneRow row={r} />}
         filters={filterBar}
+        steady={false}
+        showPageSize={rows.length > 20}
         empty={
           activeFilters > 0 ? (
             <NoMatches what="projects" />

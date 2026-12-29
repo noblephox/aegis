@@ -17,6 +17,7 @@ import {
 import { Button } from "@/components/ui/button";
 import {
   Card,
+  CardAction,
   CardContent,
   CardDescription,
   CardFooter,
@@ -57,7 +58,8 @@ const STATE = defineStatuses({
   active: { tone: "ok", label: "Active" },
 });
 
-const START = "cd /opt/aegis-sso && sudo docker compose up -d";
+/** Gets the portal, writes its .env and starts it, also once more. */
+const START = "sudo aegis modules install sso";
 
 type Values = { host: string; lifetime: string; port: string };
 type Errors = Partial<Record<keyof Values, string>>;
@@ -136,6 +138,8 @@ export function SettingsSSOCard({
   const [errors, setErrors] = useState<Errors>({});
   const [failure, setFailure] = useState<string | null>(null);
   const [env, setEnv] = useState<string[] | null>(null);
+  // It was moved: the portal has to be told.
+  const [restart, setRestart] = useState(false);
   const [offOpen, setOffOpen] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
   const [nowOpen, setNowOpen] = useState(false);
@@ -185,12 +189,12 @@ export function SettingsSSOCard({
     setSSO(updated);
     setTyped((now) => typedSince(now, sent));
     setFailure(null);
-    if (updated.state !== "active" || moves) setEnv(updated.env);
+    if (moves) setRestart(true);
     toast.add({
       type: "success",
       title:
         was === "off"
-          ? "SSO portal set up. Start it now"
+          ? "SSO portal set up. Now run its command on the server"
           : "Saved the SSO portal settings",
     });
   }
@@ -276,17 +280,16 @@ export function SettingsSSOCard({
   return (
     <Card>
       <CardHeader>
-        <div className="flex items-center justify-between gap-2">
-          <CardTitle as="h2" className="flex items-center gap-2">
-            <GlobeLockIcon className="size-4" aria-hidden />
-            SSO portal
-          </CardTitle>
+        <CardTitle as="h2" className="flex items-center gap-2">
+          <GlobeLockIcon className="size-4" aria-hidden />
+          SSO portal
+        </CardTitle>
+        <CardAction>
           <StatusBadge look={signedOut ? STATE.active : STATE[sso.state]} />
-        </div>
+        </CardAction>
         <CardDescription>
           Optional. A sign-in page of its own: one sign-in counts for every SSO
-          project under {sso.cookie_domain || `.${domain || "domain"}`}. Without
-          it, the browser asks for the password.
+          project. Without it, the browser asks for the password.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex-1">
@@ -365,12 +368,10 @@ export function SettingsSSOCard({
             </CodeBlock>
           ) : null}
           {!signedOut &&
-          (sso.state === "waiting" || (env && sso.state !== "off")) ? (
+          (sso.state === "waiting" || (restart && sso.state !== "off")) ? (
             <CodeBlock size="sm">
               <CodeBlockHeader>
-                <CodeBlockTitle>
-                  {sso.state === "waiting" ? "Start it" : "Restart it"}
-                </CodeBlockTitle>
+                <CodeBlockTitle>Run this on the server</CodeBlockTitle>
                 <CodeBlockCopyButton
                   className="ml-auto"
                   value={START}

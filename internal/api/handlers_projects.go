@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,7 +19,9 @@ import (
 // projectPayload names the fields to set; an edit leaves the others alone.
 type projectPayload struct {
 	Name         *string  `json:"name"`
-	Domain       *string  `json:"domain"`
+	Domain       *string  `json:"domain"`  // from clients that know only one; see mergeDomains
+	Domains      listPart `json:"domains"` // may be empty
+	Server       *string  `json:"server"`  // "" is this machine
 	Upstream     *string  `json:"upstream"`
 	Enabled      *bool    `json:"enabled"`
 	AuthMode     *string  `json:"auth_mode"` // "public" | "protected"
@@ -54,6 +57,7 @@ type projectResponse struct {
 	CaddyfilePreview string   `json:"caddyfile_preview"`
 	Env              []string `json:"env"`
 	LoopbackWarning  bool     `json:"loopback_warning"`
+	NewDomains       []string `json:"new_domains"` // Caddy gets them within a minute; see holdNew
 }
 
 func (s *Server) decorateProject(p store.Project, params caddy.RenderParams, revealSecret bool) projectResponse {
@@ -61,11 +65,31 @@ func (s *Server) decorateProject(p store.Project, params caddy.RenderParams, rev
 		Project:          p,
 		CaddyfilePreview: caddy.RenderProjectPreview(p, params),
 		Env:              caddy.EnvLines(p, revealSecret),
-		LoopbackWarning:  !caddy.IsLoopbackUpstream(p.Upstream),
+		LoopbackWarning:  p.Server == "" && !caddy.IsLoopbackUpstream(p.Upstream),
+		NewDomains:       s.heldOf(p.Domains),
 	}
 }
 
 const noticeAnyGroup = "This project used to ask for all of its groups. From now on one of them is enough."
+
+// namesFit refuses names under none of the domains here. Those that a project
+// has already may stay, unless it uses SSO: the portal can't sign in there.
+func namesFit(ctx context.Context, t *store.Store, had, names []string, sso bool) error {
+	domains, err := t.ListDomains(ctx)
+	if err != nil {
+		return err
+	}
+	if len(domains) == 0 {
+		return nil
+	}
+	for _, h := range names {
+		if store.DomainOf(domains, h) != nil || !sso && slices.Contains(had, h) {
+			continue
+		}
+		return badRequest(fmt.Errorf("%q is under none of the domains here. Add its domain first: sudo aegis domains add <domain>", h))
+	}
+	return nil
+}
 
 // mergeProject puts the named fields over base (the zero value for a new
 // project) and checks the outcome. The notice is something the admin has to
@@ -76,7 +100,7 @@ const noticeAnyGroup = "This project used to ask for all of its groups. From now
 // send groups_match "any" with every save, so that alone means nothing.
 func (s *Server) mergeProject(ctx context.Context, t *store.Store, base store.ProjectInput, body projectPayload) (in store.ProjectInput, notice string, err error) {
 	fail := func(err error) (store.ProjectInput, string, error) { return store.ProjectInput{}, "", err }
-	isNew := base.Domain == ""
+	isNew := base.Name == ""
 	in = base
 
 	if isNew || body.Name != nil {
@@ -85,15 +109,27 @@ func (s *Server) mergeProject(ctx context.Context, t *store.Store, base store.Pr
 			return fail(badRequest(err))
 		}
 	}
-	if isNew || body.Domain != nil {
-		setIf(&in.Domain, body.Domain)
-		if in.Domain, err = caddy.ValidateDomain(in.Domain); err != nil {
-			return fail(badRequest(err))
+	if in.Domains, err = mergeDomains(base.Domains, body); err != nil {
+		return fail(badRequest(err))
+	}
+	if body.Server != nil {
+		in.Server = strings.ToLower(strings.TrimSpace(*body.Server))
+		if in.Server != "" {
+			if _, err := t.GetServer(ctx, in.Server); errors.Is(err, store.ErrNotFound) {
+				return fail(badRequest(fmt.Errorf("there is no server %q; see: aegis servers", in.Server)))
+			} else if err != nil {
+				return fail(err)
+			}
 		}
 	}
-	if isNew || body.Upstream != nil {
+	if isNew || body.Upstream != nil || in.Server != base.Server {
 		setIf(&in.Upstream, body.Upstream)
-		if in.Upstream, err = caddy.ValidateUpstreamSafe(in.Upstream, s.cfg.ListenPort); err != nil {
+		if in.Server == "" {
+			in.Upstream, err = caddy.ValidateUpstreamSafe(in.Upstream, s.cfg.ListenPort)
+		} else { // names mean what they mean over there, and the agent decides what it opens
+			in.Upstream, err = caddy.ValidateUpstream(in.Upstream)
+		}
+		if err != nil {
 			return fail(badRequest(err))
 		}
 	}
@@ -102,8 +138,13 @@ func (s *Server) mergeProject(ctx context.Context, t *store.Store, base store.Pr
 	if err != nil {
 		return fail(err)
 	}
-	if ssoCfg.State != store.SSOOff && in.Domain == ssoCfg.Host {
-		return fail(badRequest(fmt.Errorf("domain %q is reserved for the built-in SSO portal", in.Domain)))
+	if ssoCfg.State != store.SSOOff && slices.Contains(in.Domains, ssoCfg.Host) {
+		return fail(badRequest(fmt.Errorf("domain %q is reserved for the built-in SSO portal", ssoCfg.Host)))
+	}
+
+	sso := body.SSOEnabled != nil && *body.SSOEnabled || body.SSOEnabled == nil && in.SSOEnabled
+	if err := namesFit(ctx, t, base.Domains, in.Domains, sso); err != nil {
+		return fail(err)
 	}
 
 	setIf(&in.AuthMode, body.AuthMode)
@@ -121,15 +162,6 @@ func (s *Server) mergeProject(ctx context.Context, t *store.Store, base store.Pr
 	case store.AuthModeProtected:
 		if !in.MTLSEnabled && !in.SSOEnabled && !in.TokenEnabled {
 			return fail(badRequest(errors.New("protected project must enable at least one auth method (mtls, sso, or token)")))
-		}
-		if in.SSOEnabled {
-			domain, err := t.GetDomain(ctx)
-			if err != nil {
-				return fail(err)
-			}
-			if domain != "" && in.Domain != domain && !strings.HasSuffix(in.Domain, "."+domain) {
-				return fail(badRequest(fmt.Errorf("SSO project domain %q must be under server domain %q", in.Domain, domain)))
-			}
 		}
 		if isNew || body.Groups.named {
 			if in.Groups, err = caddy.NormalizeGroups(body.Groups.items); err != nil {
@@ -163,7 +195,7 @@ func (s *Server) mergeProject(ctx context.Context, t *store.Store, base store.Pr
 	setIf(&in.Note, body.Note)
 	in.Note = strings.TrimSpace(in.Note)
 	if utf8.RuneCountInString(in.Note) > 500 {
-		return fail(badRequest(errors.New("note must be <= 500 characters")))
+		return fail(badRequest(errors.New("note can have at most 500 characters")))
 	}
 	return in, notice, nil
 }
@@ -175,7 +207,7 @@ func sameAccess(a, b store.ProjectInput) bool {
 
 func inputOf(p store.Project) store.ProjectInput {
 	return store.ProjectInput{
-		Name: p.Name, Domain: p.Domain, Upstream: p.Upstream, Enabled: p.Enabled,
+		Name: p.Name, Domains: p.Domains, Server: p.Server, Upstream: p.Upstream, Enabled: p.Enabled,
 		AuthMode: p.AuthMode, MTLSEnabled: p.MTLSEnabled, SSOEnabled: p.SSOEnabled, TokenEnabled: p.TokenEnabled,
 		Groups: p.Groups, GroupsMatch: p.GroupsMatch, ProxySecret: p.ProxySecret,
 		PublicPaths: p.PublicPaths, Note: p.Note,
@@ -186,7 +218,8 @@ func inputOf(p store.Project) store.ProjectInput {
 func projectDiff(a, b store.ProjectInput) map[string]any {
 	return diff(
 		field{"name", a.Name, b.Name},
-		field{"domain", a.Domain, b.Domain},
+		field{"domains", sorted(a.Domains), sorted(b.Domains)},
+		field{"server", a.Server, b.Server},
 		field{"upstream", a.Upstream, b.Upstream},
 		field{"enabled", a.Enabled, b.Enabled},
 		field{"auth", authWords(a), authWords(b)},
@@ -247,7 +280,12 @@ func saveProject(ctx context.Context, t *store.Store, id int64, oldName string, 
 		p, err = t.UpdateProject(ctx, id, in)
 	}
 	if errors.Is(err, store.ErrConflict) {
-		return nil, &apiError{status: http.StatusConflict, detail: fmt.Sprintf("domain %q is already registered", in.Domain)}
+		for _, h := range in.Domains {
+			if other, err := t.GetProjectByDomain(ctx, h); err == nil && other.ID != id {
+				return nil, &apiError{status: http.StatusConflict, detail: fmt.Sprintf("%s is already registered: it is a domain of the project %q", h, other.Name)}
+			}
+		}
+		return nil, &apiError{status: http.StatusConflict, detail: "another project already has one of these domains"}
 	}
 	return p, err
 }
@@ -269,7 +307,9 @@ func (s *Server) handleProjectsList(w http.ResponseWriter, r *http.Request) {
 	managedSet := make(map[string]struct{}, len(projects))
 	for _, p := range projects {
 		managed = append(managed, s.decorateProject(p, params, false))
-		managedSet[p.Domain] = struct{}{}
+		for _, h := range p.Domains {
+			managedSet[h] = struct{}{}
+		}
 	}
 
 	external := []caddy.DiscoveredSite{}
@@ -312,13 +352,20 @@ func (s *Server) handleProjectGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleProjectPreview(w http.ResponseWriter, r *http.Request) {
-	var body projectPayload
+	var body struct {
+		projectPayload
+		ID int64 `json:"id"` // of the project that is edited
+	}
 	if err := decodeJSON(r, &body, 32*1024); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	ctx := r.Context()
-	in, _, err := s.mergeProject(ctx, s.store, store.ProjectInput{ProxySecret: "<project-proxy-secret>"}, body)
+	base := store.ProjectInput{ProxySecret: "<project-proxy-secret>"}
+	if old, err := s.store.GetProjectByID(ctx, body.ID); err == nil {
+		base.Domains = old.Domains // it may keep a name that a new project can't have
+	}
+	in, _, err := s.mergeProject(ctx, s.store, base, body.projectPayload)
 	if err != nil {
 		s.writeFailure(w, err)
 		return
@@ -329,8 +376,10 @@ func (s *Server) handleProjectPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	previewProj := store.Project{
+		ID:           body.ID,
 		Name:         in.Name,
-		Domain:       in.Domain,
+		Domains:      in.Domains,
+		Server:       in.Server,
 		Upstream:     in.Upstream,
 		Enabled:      in.Enabled,
 		AuthMode:     in.AuthMode,
@@ -345,7 +394,7 @@ func (s *Server) handleProjectPreview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"caddyfile_preview": caddy.RenderProjectPreview(previewProj, params),
 		"env":               caddy.EnvLines(previewProj, false),
-		"loopback_warning":  !caddy.IsLoopbackUpstream(in.Upstream),
+		"loopback_warning":  in.Server == "" && !caddy.IsLoopbackUpstream(in.Upstream),
 	})
 }
 
@@ -375,8 +424,8 @@ func (s *Server) handleProjectCreate(w http.ResponseWriter, r *http.Request) {
 		if p, err = saveProject(ctx, t, 0, "", in); err != nil {
 			return err
 		}
-		return t.RecordAudit(ctx, actorFrom(r), "project.create", "project", p.Domain, map[string]any{
-			"name": p.Name, "upstream": p.Upstream, "enabled": p.Enabled, "auth": authWords(in),
+		return t.RecordAudit(ctx, actorFrom(r), "project.create", "project", p.Name, map[string]any{
+			"name": p.Name, "upstream": p.Upstream, "server": p.Server, "domains": p.Domains, "enabled": p.Enabled, "auth": authWords(in),
 			"groups": p.Groups, "public_paths": p.PublicPaths,
 		})
 	})
@@ -390,13 +439,17 @@ func (s *Server) handleProjectCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleProjectUpdate(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
 	var body projectPayload
 	if err := decodeJSON(r, &body, 32*1024); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.updateProject(w, r, func(*store.Store, *store.Project) (projectPayload, error) { return body, nil })
+}
 
+// updateProject applies what edit makes of the project as it is now.
+func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, edit func(*store.Store, *store.Project) (projectPayload, error)) {
+	ctx := r.Context()
 	if !s.lockSync(w) {
 		return
 	}
@@ -407,6 +460,10 @@ func (s *Server) handleProjectUpdate(w http.ResponseWriter, r *http.Request) {
 	ok := s.changeAccess(w, r, func(t *store.Store) (string, error) {
 		var err error
 		if before, err = findProject(ctx, t, r.PathValue("id")); err != nil {
+			return "", err
+		}
+		body, err := edit(t, before)
+		if err != nil {
 			return "", err
 		}
 		if body.Version != nil && *body.Version != before.Version {
@@ -428,7 +485,7 @@ func (s *Server) handleProjectUpdate(w http.ResponseWriter, r *http.Request) {
 		if after, err = saveProject(ctx, t, before.ID, before.Name, in); err != nil {
 			return "", err
 		}
-		if err := t.RecordAudit(ctx, actorFrom(r), "project.update", "project", after.Domain, changes); err != nil {
+		if err := t.RecordAudit(ctx, actorFrom(r), "project.update", "project", after.Name, changes); err != nil {
 			return "", err
 		}
 		return lostHost(ctx, t, *before, *after)
@@ -469,7 +526,7 @@ func (s *Server) handleProjectDelete(w http.ResponseWriter, r *http.Request) {
 		if err := t.DeleteProject(ctx, p.ID); err != nil {
 			return err
 		}
-		return t.RecordAudit(ctx, actorFrom(r), "project.delete", "project", p.Domain, nil)
+		return t.RecordAudit(ctx, actorFrom(r), "project.delete", "project", p.Name, map[string]any{"domains": p.Domains, "upstream": p.Upstream, "groups": p.Groups})
 	}) {
 		w.WriteHeader(http.StatusNoContent)
 	}
@@ -559,7 +616,16 @@ func (s *Server) handleFrontendAdd(w http.ResponseWriter, r *http.Request) {
 				group = store.ReservedSudoGroup
 			}
 		}
-		in.Domain = host
+		switch {
+		case slices.Contains(in.Domains, host):
+		case len(in.Domains) > 1:
+			in.Domains = append(slices.Clone(in.Domains), host)
+		default: // it moves
+			in.Domains = []string{host}
+		}
+		if err := namesFit(ctx, t, before.Domains, in.Domains, false); err != nil {
+			return "", err
+		}
 		if port != 0 {
 			in.Upstream = "127.0.0.1:" + strconv.Itoa(port)
 		}
@@ -582,7 +648,7 @@ func (s *Server) handleFrontendAdd(w http.ResponseWriter, r *http.Request) {
 		if id != 0 {
 			details = projectDiff(before, in)
 		}
-		if err := t.RecordAudit(ctx, actorFrom(r), "frontend.add", "project", saved.Domain, details); err != nil {
+		if err := t.RecordAudit(ctx, actorFrom(r), "frontend.add", "project", saved.Name, details); err != nil {
 			return "", err
 		}
 		return lostHost(ctx, t, was, *saved)
@@ -592,7 +658,7 @@ func (s *Server) handleFrontendAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"project":       saved,
-		"host":          saved.Domain,
+		"host":          host,
 		"port":          upstreamPort(saved.Upstream),
 		"backend_url":   "http://" + s.cfg.ListenAddr + "/api/v1",
 		"backend_token": s.cfg.BackendToken,
@@ -626,7 +692,7 @@ func (s *Server) handleFrontendRemove(w http.ResponseWriter, r *http.Request) {
 		if err := t.DeleteProject(ctx, panel.ID); err != nil {
 			return err
 		}
-		return t.RecordAudit(ctx, actorFrom(r), "frontend.remove", "project", panel.Domain, nil)
+		return t.RecordAudit(ctx, actorFrom(r), "frontend.remove", "project", panel.Name, nil)
 	}) {
 		w.WriteHeader(http.StatusNoContent)
 	}

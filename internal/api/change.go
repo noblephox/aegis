@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -128,13 +129,26 @@ func (s *Server) applyAccess(ctx context.Context, fn accessChange) error {
 	}
 	defer free()
 
+	known, err := hostsInUse(ctx, s.store)
+	if err != nil {
+		return err
+	}
 	var want caddy.Want
 	var lostHost string
+	settle := func(bool) {}
+	saved, adds := false, false
+	defer func() { settle(saved) }()
 	if err := s.store.InTx(ctx, false, func(t *store.Store) error {
 		if lostHost, err = fn(t); err != nil {
 			return err
 		}
-		want, err = s.want(ctx, t)
+		if settle, adds, err = s.holdNew(ctx, t, known); err != nil {
+			settle = func(bool) {}
+			return err
+		}
+		if want, err = s.want(ctx, t); !adds {
+			want.Later = nil // names that others added were asked for then
+		}
 		return err
 	}); err != nil {
 		return err
@@ -163,6 +177,9 @@ func (s *Server) applyAccess(ctx context.Context, fn accessChange) error {
 		return err
 	}
 	applied.Done()
+	saved = true
+	s.dnsSoon()
+	s.tunnelSoon()
 	// Caddy has closed the WebSockets already, but whoever came back before
 	// the database had the change got in once more.
 	if lostHost != "" && watch.asked.Load() {
@@ -178,7 +195,7 @@ type siteWatch struct {
 }
 
 func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
-	if watch := s.watch.Load(); watch != nil && strings.EqualFold(r.Header.Get("X-Forwarded-Host"), watch.host) {
+	if watch := s.watch.Load(); watch != nil && slices.Contains(strings.Split(watch.host, ","), strings.ToLower(r.Header.Get("X-Forwarded-Host"))) {
 		watch.asked.Store(true)
 	}
 	s.verifier.HandleVerify(w, r)
@@ -207,6 +224,16 @@ func (s *Server) want(ctx context.Context, t *store.Store) (caddy.Want, error) {
 	if err != nil {
 		return caddy.Want{}, err
 	}
+	var later []store.Project
+	for i := range projects {
+		if held := s.heldOf(projects[i].Domains); len(held) > 0 {
+			if later == nil {
+				later = slices.Clone(projects)
+			}
+			projects[i].Domains = slices.Clone(projects[i].Domains) // later keeps its own
+			projects[i].Domains = slices.DeleteFunc(projects[i].Domains, func(d string) bool { return slices.Contains(held, d) })
+		}
+	}
 	params, err := s.renderParams(ctx, t)
 	if err != nil {
 		return caddy.Want{}, err
@@ -215,7 +242,7 @@ func (s *Server) want(ctx context.Context, t *store.Store) (caddy.Want, error) {
 	if err != nil {
 		return caddy.Want{}, err
 	}
-	return caddy.Want{Projects: projects, Params: params, CAPem: store.CABundle(keys)}, nil
+	return caddy.Want{Projects: projects, Later: later, Params: params, CAPem: store.CABundle(keys)}, nil
 }
 
 // ---------- Keeping Caddy in step ----------
@@ -376,7 +403,6 @@ func (s *Server) activatePortal(ctx context.Context, seen store.SSOConfig) error
 func (s *Server) ssoConfig(ctx context.Context) (store.SSOConfig, error) {
 	cfg, err := s.store.GetSSOConfig(ctx)
 	if cfg.State == store.SSOWaiting {
-		cfg.Reason = "The portal has not been asked yet."
 		if reason := s.portalReason.Load(); reason != nil && *reason != "" {
 			cfg.Reason = *reason
 		}
@@ -444,7 +470,7 @@ func hasDoor(ctx context.Context, t *store.Store, u *store.User, method string) 
 	return false, nil
 }
 
-// lostHost is before's host if the edit shuts out somebody who had access.
+// lostHost is before's hosts, joined by commas, if the edit shuts out somebody who had access.
 // Sites that go away or move are closed by Caddy itself, and a public one is
 // open to everybody.
 func lostHost(ctx context.Context, t *store.Store, before, after store.Project) (string, error) {
@@ -452,7 +478,7 @@ func lostHost(ctx context.Context, t *store.Store, before, after store.Project) 
 		return "", nil
 	}
 	if before.AuthMode == store.AuthModePublic {
-		return before.Domain, nil
+		return strings.Join(before.Domains, ","), nil
 	}
 	users, err := t.ListUsers(ctx)
 	if err != nil {
@@ -460,7 +486,7 @@ func lostHost(ctx context.Context, t *store.Store, before, after store.Project) 
 	}
 	for i := range users {
 		if lost(doors([]store.Project{before}, &users[i]), doors([]store.Project{after}, &users[i])) {
-			return before.Domain, nil
+			return strings.Join(before.Domains, ","), nil
 		}
 	}
 	return "", nil

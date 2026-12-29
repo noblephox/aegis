@@ -20,6 +20,23 @@ import (
 
 const SessionCookieName = "aegis_session"
 
+// HandoffCookie marks the browser that a sign-in on another domain than the
+// portal's was started in (internal/sso/handoff.go).
+const HandoffCookie = "aegis_handoff"
+
+// SessionCookies are the values that can be sessions. There can be several,
+// as an app on a neighbouring name can add its own; only a few are looked at,
+// because each costs a question to the database.
+func SessionCookies(r *http.Request) []string {
+	var out []string
+	for _, c := range r.CookiesNamed(SessionCookieName) {
+		if len(c.Value) == 43 && len(out) < 5 { // as GenerateSessionToken makes them
+			out = append(out, c.Value)
+		}
+	}
+	return out
+}
+
 // Verifier handles Caddy `forward_auth` `/internal/verify` requests across
 // mTLS, SSO cookie sessions (with HTTP Basic Auth fallback when no SSO portal
 // is configured), and API tokens with live group authorization.
@@ -34,6 +51,7 @@ type Verifier struct {
 	cacheGen    uint64
 	projByHost  map[string]*store.Project
 	ssoCfg      *store.SSOConfig
+	domains     []store.Domain
 	mtlsCache   map[string]*store.User
 	tokenCache  map[string]*store.User
 	sessCache   map[string]*cachedSession
@@ -41,6 +59,7 @@ type Verifier struct {
 }
 
 type cachedSession struct {
+	host      string
 	user      *store.User
 	sessionID int64
 	expiresAt time.Time
@@ -85,6 +104,7 @@ func (v *Verifier) InvalidateCache() {
 	v.cacheGen++
 	v.projByHost = make(map[string]*store.Project)
 	v.ssoCfg = nil
+	v.domains = nil
 	v.mtlsCache = make(map[string]*store.User)
 	v.tokenCache = make(map[string]*store.User)
 	v.sessCache = make(map[string]*cachedSession)
@@ -160,7 +180,12 @@ func (v *Verifier) HandleVerify(w http.ResponseWriter, r *http.Request) {
 	// Browsers send a certificate and a remembered password along with whatever
 	// another site makes them send; neither has a SameSite to stop it. So those
 	// two do not count for such a change.
-	crossSite := isCrossSiteChange(r, host, ssoCfg.CookieDomain)
+	domain := store.DomainOf(v.getDomains(ctx), host)
+	cookieDomain := ""
+	if domain != nil {
+		cookieDomain = domain.Name
+	}
+	crossSite := isCrossSiteChange(r, host, cookieDomain)
 	ignored := ""
 
 	// 1. mTLS client certificate (verified by stock Caddy TLS handshake, passed via SHA-256 fingerprint).
@@ -176,8 +201,11 @@ func (v *Verifier) HandleVerify(w http.ResponseWriter, r *http.Request) {
 
 	// 2. SSO session cookie (active when the optional SSO portal is configured).
 	if authedUser == nil && proj.SSOEnabled && ssoPortalActive {
-		if c, err := r.Cookie(SessionCookieName); err == nil && strings.TrimSpace(c.Value) != "" {
-			found(v.verifySession(ctx, c.Value, now), "sso")
+		// All of them: an app on a neighbouring name can add one of its own.
+		for _, value := range SessionCookies(r) {
+			if found(v.verifySession(ctx, value, host, now), "sso"); authedUser != nil {
+				break
+			}
 		}
 	}
 
@@ -248,6 +276,13 @@ func (v *Verifier) HandleVerify(w http.ResponseWriter, r *http.Request) {
 		})
 		if proj.SSOEnabled && ssoPortalActive && isBrowserNavigation(r) {
 			loginURL := fmt.Sprintf("https://%s/login?next=%s", ssoCfg.Host, url.QueryEscape(originalURL(r, host)))
+			if domain != nil && !domain.Primary { // the portal's cookie does not reach this domain
+				var err error
+				if loginURL, err = handoffURL(w, r, ssoCfg.Host, host); err != nil {
+					refuse(w, r, http.StatusInternalServerError, "Verification backend error.", "Sign-in does not work right now", "Try again in a minute.")
+					return
+				}
+			}
 			http.Redirect(w, r, loginURL, http.StatusFound)
 			return
 		}
@@ -274,7 +309,15 @@ func (v *Verifier) HandleVerify(w http.ResponseWriter, r *http.Request) {
 			Detail:    "insufficient group permissions",
 		})
 		if refusedMethod == "sso" && isPageLoad(r) {
-			http.Redirect(w, r, fmt.Sprintf("https://%s/denied?next=%s", ssoCfg.Host, url.QueryEscape(originalURL(r, host))), http.StatusFound)
+			next := originalURL(r, host)
+			if domain != nil && !domain.Primary { // for whoever signs in there next
+				var err error
+				if next, err = handoffURL(w, r, ssoCfg.Host, host); err != nil {
+					refuse(w, r, http.StatusInternalServerError, "Verification backend error.", "Sign-in does not work right now", "Try again in a minute.")
+					return
+				}
+			}
+			http.Redirect(w, r, fmt.Sprintf("https://%s/denied?next=%s", ssoCfg.Host, url.QueryEscape(next)), http.StatusFound)
 			return
 		}
 		text := []string{"You are signed in as " + refusedUser.Username + ". Ask " + personInCharge + " to let you in."}
@@ -305,11 +348,12 @@ func (v *Verifier) HandleSession(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusForbidden, "Forbidden.")
 		return
 	}
-	if c, err := r.Cookie(SessionCookieName); err == nil && strings.TrimSpace(c.Value) != "" {
-		if u := v.verifySession(r.Context(), c.Value, v.now()); u != nil && u.Enabled {
+	for _, value := range SessionCookies(r) {
+		if u := v.verifySession(r.Context(), value, "", v.now()); u != nil && u.Enabled {
 			w.Header().Set(store.HeaderUser, u.Username)
 			w.Header().Set(store.HeaderGroups, strings.Join(u.Groups, ","))
 			w.Header().Set(store.HeaderAuthMethod, "sso")
+			break
 		}
 	}
 	w.WriteHeader(http.StatusOK)
@@ -334,6 +378,49 @@ func (v *Verifier) getProject(ctx context.Context, host string) (*store.Project,
 	}
 	v.mu.Unlock()
 	return p, nil
+}
+
+// getDomains returns none on an error: then no other name counts as related.
+func (v *Verifier) getDomains(ctx context.Context) []store.Domain {
+	v.mu.RLock()
+	gen, cached := v.cacheGen, v.domains
+	v.mu.RUnlock()
+	if cached != nil {
+		return cached
+	}
+	domains, err := v.store.ListDomains(ctx)
+	if err != nil {
+		return nil
+	}
+	v.mu.Lock()
+	if v.cacheGen == gen {
+		v.domains = domains
+	}
+	v.mu.Unlock()
+	return domains
+}
+
+// handoffURL is where the portal hands its session on to host, which is on
+// another domain.
+func handoffURL(w http.ResponseWriter, r *http.Request, portal, host string) (string, error) {
+	state, err := handoffState(w, r)
+	if err != nil {
+		return "", err
+	}
+	return "https://" + portal + "/_auth/handoff?" + url.Values{"to": {originalURL(r, host)}, "state": {state}}.Encode(), nil
+}
+
+// handoffState marks this browser. Tabs that sign in at the same time share
+// the mark.
+func handoffState(w http.ResponseWriter, r *http.Request) (string, error) {
+	var state string
+	if c, err := r.Cookie(HandoffCookie); err == nil && len(c.Value) == 43 {
+		state = c.Value
+	} else if state, _, err = GenerateSessionToken(); err != nil {
+		return "", err
+	}
+	http.SetCookie(w, &http.Cookie{Name: HandoffCookie, Value: state, Path: "/", MaxAge: 900, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
+	return state, nil
 }
 
 func (v *Verifier) getSSOConfig(ctx context.Context) (store.SSOConfig, error) {
@@ -430,7 +517,8 @@ func (v *Verifier) verifyToken(ctx context.Context, rawToken string, now time.Ti
 	return u
 }
 
-func (v *Verifier) verifySession(ctx context.Context, rawCookie string, now time.Time) *store.User {
+// verifySession takes a session that is good everywhere, or for host.
+func (v *Verifier) verifySession(ctx context.Context, rawCookie, host string, now time.Time) *store.User {
 	if rawCookie == "" || len(rawCookie) > 256 {
 		return nil
 	}
@@ -441,7 +529,7 @@ func (v *Verifier) verifySession(ctx context.Context, rawCookie string, now time
 	cached, ok := v.sessCache[hashHex]
 	v.mu.RUnlock()
 	if ok {
-		if cached == nil || cached.user == nil || !cached.user.Enabled || cached.user.SSO == nil || !cached.expiresAt.After(now) {
+		if cached == nil || cached.host != "" && cached.host != host || cached.user == nil || !cached.user.Enabled || cached.user.SSO == nil || !cached.expiresAt.After(now) {
 			return nil
 		}
 		v.touchThrottled(fmt.Sprintf("sess:%d", cached.sessionID), now, func() {
@@ -451,12 +539,12 @@ func (v *Verifier) verifySession(ctx context.Context, rawCookie string, now time
 	}
 
 	u, sess, err := v.store.FindUserBySessionHash(ctx, hashHex, now)
-	if err != nil || u == nil || !u.Enabled || u.SSO == nil || sess == nil {
+	if err != nil || u == nil || !u.Enabled || u.SSO == nil || sess == nil || sess.Host != "" && sess.Host != host {
 		return nil
 	}
 	v.mu.Lock()
 	if v.cacheGen == gen && len(v.sessCache) < 4096 {
-		v.sessCache[hashHex] = &cachedSession{user: u, sessionID: sess.ID, expiresAt: sess.ExpiresAt}
+		v.sessCache[hashHex] = &cachedSession{user: u, sessionID: sess.ID, host: sess.Host, expiresAt: sess.ExpiresAt}
 	}
 	v.mu.Unlock()
 	v.touchThrottled(fmt.Sprintf("sess:%d", sess.ID), now, func() {

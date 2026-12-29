@@ -257,7 +257,7 @@ func TestVerifyRefusalsAndPasswordPrompt(t *testing.T) {
 	}
 	for name, group := range map[string]string{"wiki": "ops", "vault": "secret"} {
 		if _, err := st.CreateProject(ctx, store.ProjectInput{
-			Name: name, Domain: name + ".example.com", Upstream: "127.0.0.1:3000", Enabled: true,
+			Name: name, Domains: []string{name + ".example.com"}, Upstream: "127.0.0.1:3000", Enabled: true,
 			AuthMode: store.AuthModeProtected, SSOEnabled: true, Groups: []string{group}, GroupsMatch: store.MatchAny,
 		}); err != nil {
 			t.Fatal(err)
@@ -394,7 +394,7 @@ func TestVerifyTriesEveryMethod(t *testing.T) {
 		groups []string
 	}{{"any.example.com", store.MatchAny, []string{"ops"}}, {"all.example.com", store.MatchAll, []string{"ops", "guests"}}} {
 		if _, err := st.CreateProject(ctx, store.ProjectInput{
-			Name: p.domain, Domain: p.domain, Upstream: "127.0.0.1:3000", Enabled: true, AuthMode: store.AuthModeProtected,
+			Name: p.domain, Domains: []string{p.domain}, Upstream: "127.0.0.1:3000", Enabled: true, AuthMode: store.AuthModeProtected,
 			MTLSEnabled: true, SSOEnabled: true, TokenEnabled: true, Groups: p.groups, GroupsMatch: p.match,
 		}); err != nil {
 			t.Fatal(err)

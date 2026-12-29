@@ -5,10 +5,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/noblephox/aegis/internal/caddy"
 	"github.com/noblephox/aegis/internal/daemon"
@@ -20,6 +22,7 @@ type projectItemResp struct {
 	CaddyfilePreview string   `json:"caddyfile_preview"`
 	Env              []string `json:"env"`
 	LoopbackWarning  bool     `json:"loopback_warning"`
+	NewDomains       []string `json:"new_domains"`
 }
 
 func newProjectsCmd(f *appFlags) *cobra.Command {
@@ -27,12 +30,12 @@ func newProjectsCmd(f *appFlags) *cobra.Command {
 		Use:     "projects <name-or-domain>",
 		Aliases: []string{"project"},
 		Short:   "Manage the sites Caddy serves and who can reach them",
-		Long: `A project is one site (domain) that Caddy proxies to a local upstream.
-Its access policy is public, or any of mtls, sso and token; protected projects
+		Long: `A project is an app that Caddy serves at the project's domains: any number of
+them, in no order. With none it stays set up but nobody can reach it. Its access policy is public, or any of mtls, sso and token; protected projects
 only allow users belonging to the project's configured group(s).
 
 In a terminal, 'aegis projects' and 'aegis projects grafana' open a menu.
-Projects go by domain, name or first label (grafana for grafana.example.com).`,
+Projects go by name, or by any of their domains.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
 				if canMenu(f) {
@@ -43,14 +46,14 @@ Projects go by domain, name or first label (grafana for grafana.example.com).`,
 			if len(cmd.SuggestionsFor(args[0])) > 0 {
 				return groupRunE(cmd, args)
 			}
-			domain, err := resolveProject(cmd, f, args[0])
+			ref, err := resolveProject(cmd, f, args[0])
 			if err != nil {
 				return err
 			}
 			if canMenu(f) {
-				return projectMenu(cmd, f, domain)
+				return projectMenu(cmd, f, ref)
 			}
-			return showProject(cmd, f, domain)
+			return showProject(cmd, f, ref)
 		},
 	}
 
@@ -73,12 +76,12 @@ Projects go by domain, name or first label (grafana for grafana.example.com).`,
 				return nil
 			}
 			tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-			fmt.Fprintln(tw, "DOMAIN\tUPSTREAM\tAUTH\tGROUPS\tSTATUS")
+			fmt.Fprintln(tw, "PROJECT\tDOMAINS\tUPSTREAM\tAUTH\tGROUPS\tSTATUS")
 			for _, p := range resp.Managed {
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", p.Domain, p.Upstream, describeAuth(p.Project), describeGroups(p.Project), enabledWord(p.Enabled))
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, listOr(p.Domains, "none"), describeUpstream(p.Project), describeAuth(p.Project), describeGroups(p.Project), enabledWord(p.Enabled))
 			}
 			for _, ext := range resp.External {
-				fmt.Fprintf(tw, "%s\t%s\t-\t-\texternal\n", ext.Domain, orDash(strings.Join(ext.Upstreams, ",")))
+				fmt.Fprintf(tw, "-\t%s\t%s\t-\t-\texternal\n", ext.Domain, orDash(strings.Join(ext.Upstreams, ",")))
 			}
 			if err := tw.Flush(); err != nil {
 				return err
@@ -114,7 +117,7 @@ Ashy apps; other apps can ignore it.`,
 				return err
 			}
 			if f.asJSON {
-				return printJSON(map[string]any{"domain": resp.Project.Domain, "env": resp.Project.Env})
+				return printJSON(map[string]any{"project": resp.Project.Name, "domains": resp.Project.Domains, "env": resp.Project.Env})
 			}
 			for _, line := range resp.Project.Env {
 				fmt.Println(line)
@@ -124,18 +127,18 @@ Ashy apps; other apps can ignore it.`,
 	})
 
 	// add
-	var addHost, addUpstream, addAuth, addNote string
-	var addGroups, addPubPaths []string
+	var addServer, addUpstream, addAuth, addNote string
+	var addDomains, addGroups, addPubPaths []string
 	addCmd := &cobra.Command{
 		Use:     "add [name]",
 		Aliases: []string{"new"},
 		Short:   "Add a project and reload Caddy (asks for what is not given)",
 		Args:    cobra.MaximumNArgs(1),
-		Example: `  sudo aegis projects add grafana --host grafana.example.com --upstream 127.0.0.1:3000 --auth sso --groups ops
-  sudo aegis projects add status --host status.example.com --upstream 127.0.0.1:5000 --auth public
-  sudo aegis projects add console --host ops.example.com --upstream 127.0.0.1:3200 --auth mtls,sso`,
+		Example: `  sudo aegis projects add grafana --domains grafana.example.com --upstream 127.0.0.1:3000 --auth sso --groups ops
+  sudo aegis projects add status --domains status.example.com,status.example.org --upstream 127.0.0.1:5000 --auth public
+  sudo aegis projects add console --domains ops.example.com --upstream 127.0.0.1:3200 --auth mtls,sso`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name, err := completeNewProject(cmd, f, args, &addHost, &addUpstream, &addAuth, &addGroups)
+			name, err := completeNewProject(cmd, f, args, &addDomains, &addUpstream, &addAuth, &addGroups)
 			if err != nil {
 				return err
 			}
@@ -148,7 +151,8 @@ Ashy apps; other apps can ignore it.`,
 			}
 			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPost, "/api/v1/projects", map[string]any{
 				"name":          name,
-				"domain":        addHost,
+				"domains":       splitCSV(addDomains),
+				"server":        addServer,
 				"upstream":      addUpstream,
 				"auth_mode":     authMode,
 				"mtls_enabled":  mtls,
@@ -165,19 +169,21 @@ Ashy apps; other apps can ignore it.`,
 				return printJSON(resp)
 			}
 			p := resp.Project
-			fmt.Printf("Added project %s: https://%s -> %s (auth: %s)\n", p.Name, p.Domain, p.Upstream, describeAuth(p.Project))
+			fmt.Printf("Added project %s: %s -> %s (auth: %s)\n", p.Name, listOr(p.Domains, "no domains"), describeUpstream(p.Project), describeAuth(p.Project))
 			warnNotLoopback(p)
 			if len(p.Env) > 0 {
 				fmt.Println("\nAdd these lines to the app's .env:")
 				fmt.Println(strings.Join(p.Env, "\n"))
 			}
 			warnUnreachable(cmd, f, p.Project)
-			warnNotServed(cmd, p.Project)
+			warnNotServed(cmd, p.Project, p.NewDomains...)
 			return nil
 		},
 	}
-	addCmd.Flags().StringVar(&addHost, "host", "", "Project domain (e.g. grafana.example.com)")
-	addCmd.Flags().StringVar(&addUpstream, "upstream", "", "Local address to proxy to (e.g. 127.0.0.1:3000)")
+	addCmd.Flags().StringSliceVar(&addDomains, "domains", nil, "Comma-separated domains it is served at (e.g. grafana.example.com); may be none")
+	addCmd.Flags().SetNormalizeFunc(hostIsDomains)
+	addCmd.Flags().StringVar(&addServer, "server", "", "Server that the app runs on (default: this one)")
+	addCmd.Flags().StringVar(&addUpstream, "upstream", "", "Address of the app on its server (e.g. 127.0.0.1:3000)")
 	addCmd.Flags().StringVar(&addAuth, "auth", "mtls", "public, or any of mtls,sso,token (comma-separated)")
 	addCmd.Flags().StringSliceVarP(&addGroups, "groups", "g", nil, "Comma-separated groups allowed in (empty denies everyone on protected projects)")
 	addCmd.Flags().StringSliceVar(&addPubPaths, "public-path", nil, "Path pattern that skips auth (e.g. /webhook/*); repeatable")
@@ -185,18 +191,20 @@ Ashy apps; other apps can ignore it.`,
 	projCmd.AddCommand(addCmd)
 
 	// edit
-	var edName, edHost, edUpstream, edAuth, edNote string
-	var edGroups, edPubPaths []string
+	var edName, edServer, edUpstream, edAuth, edNote string
+	var edDomains, edMore, edFewer, edGroups, edPubPaths []string
 	editCmd := &cobra.Command{
 		Use:   "edit <name-or-domain>",
 		Short: "Change a project and reload Caddy",
-		Example: `  sudo aegis projects edit grafana.example.com --auth mtls,sso --groups ops,dev
+		Example: `  sudo aegis projects edit grafana --auth mtls,sso --groups ops,dev
+  sudo aegis projects edit grafana --domains grafana.example.com,grafana.example.org
+  sudo aegis projects edit grafana --add-domain g.example.org --remove-domain grafana.example.com
   sudo aegis projects edit grafana --upstream 127.0.0.1:3001
   sudo aegis projects edit grafana            # choose what to change`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ask := cmd.Flags().NFlag() == countGlobalFlags(cmd)
 			if ask && !canPrompt(f) {
-				return fmt.Errorf("nothing to change: pass at least one of --name, --host, --upstream, --auth, --groups, --public-path, --note")
+				return fmt.Errorf("nothing to change: pass at least one of --name, --domains, --add-domain, --remove-domain, --server, --upstream, --auth, --groups, --public-path, --note")
 			}
 			c := NewClient(f.socket)
 			var cur struct {
@@ -220,8 +228,18 @@ Ashy apps; other apps can ignore it.`,
 			if cmd.Flags().Changed("name") {
 				payload["name"] = edName
 			}
-			if cmd.Flags().Changed("host") {
-				payload["domain"] = edHost
+			if cmd.Flags().Changed("domains") {
+				payload["domains"] = splitCSV(edDomains)
+			}
+			if len(edMore)+len(edFewer) > 0 {
+				next, err := changedDomains(p.Project, edMore, edFewer)
+				if err != nil {
+					return err
+				}
+				payload["domains"], payload["version"] = next, p.Version
+			}
+			if cmd.Flags().Changed("server") {
+				payload["server"] = edServer
 			}
 			if cmd.Flags().Changed("upstream") {
 				payload["upstream"] = edUpstream
@@ -257,12 +275,18 @@ Ashy apps; other apps can ignore it.`,
 			updated.printNotice()
 			warnNotLoopback(updated.Project)
 			warnUnreachable(cmd, f, updated.Project.Project)
-			warnNotServed(cmd, updated.Project.Project)
+			warnNotServed(cmd, updated.Project.Project, updated.Project.NewDomains...)
 			return nil
 		},
 	}
 	editCmd.Flags().StringVar(&edName, "name", "", "Project name")
-	editCmd.Flags().StringVar(&edHost, "host", "", "Project domain")
+	editCmd.Flags().StringSliceVar(&edDomains, "domains", nil, "Comma-separated domains it is served at; replaces the list (\"\" for none)")
+	editCmd.Flags().StringSliceVar(&edMore, "add-domain", nil, "Serve it at this domain too; repeatable")
+	editCmd.Flags().StringSliceVar(&edFewer, "remove-domain", nil, "Stop serving it at this domain; repeatable")
+	editCmd.MarkFlagsMutuallyExclusive("domains", "add-domain")
+	editCmd.MarkFlagsMutuallyExclusive("domains", "remove-domain")
+	editCmd.Flags().SetNormalizeFunc(hostIsDomains)
+	editCmd.Flags().StringVar(&edServer, "server", "", "Server that the app runs on (empty: this one)")
 	editCmd.Flags().StringVar(&edUpstream, "upstream", "", "Local address to proxy to (e.g. 127.0.0.1:3000)")
 	editCmd.Flags().StringVar(&edAuth, "auth", "", "public, or any of mtls,sso,token (comma-separated)")
 	editCmd.Flags().StringSliceVarP(&edGroups, "groups", "g", nil, "Comma-separated groups allowed in; replaces the list")
@@ -290,9 +314,9 @@ Ashy apps; other apps can ignore it.`,
 				if f.asJSON {
 					return printJSON(updated)
 				}
-				fmt.Printf("%s project %s\n", capitalize(enabledWord(updated.Project.Enabled)), updated.Project.Domain)
+				fmt.Printf("%s project %s\n", capitalize(enabledWord(updated.Project.Enabled)), updated.Project.Name)
 				updated.printNotice()
-				warnNotServed(cmd, updated.Project.Project)
+				warnNotServed(cmd, updated.Project.Project, updated.Project.NewDomains...)
 				return nil
 			},
 		})
@@ -341,10 +365,42 @@ func warnNotLoopback(p projectItemResp) {
 	}
 }
 
-// warnNotServed says so when Caddy took the new config but does not serve the
-// project: then its Caddyfile does not import the files Aegis writes.
-func warnNotServed(cmd *cobra.Command, p store.Project) {
+// hostIsDomains keeps the former name of --domains working.
+func hostIsDomains(_ *pflag.FlagSet, name string) pflag.NormalizedName {
+	if name == "host" {
+		name = "domains"
+	}
+	return pflag.NormalizedName(name)
+}
+
+// changedDomains is the list of p with some more and some fewer.
+func changedDomains(p store.Project, more, fewer []string) ([]string, error) {
+	next := append(slices.Clone(p.Domains), splitCSV(more)...)
+	for _, d := range splitCSV(fewer) {
+		d = caddy.NormalizeDomain(d)
+		if !slices.Contains(p.Domains, d) {
+			return nil, fmt.Errorf("%s is not a domain of %s (domains: %s)", d, p.Name, listOr(p.Domains, "none"))
+		}
+		next = slices.DeleteFunc(next, func(have string) bool { return have == d })
+	}
+	return next, nil
+}
+
+// warnNotServed says so when nobody can reach the project: it has no domains,
+// or Caddy took the new config but does not serve it, because its Caddyfile
+// does not import the files Aegis writes.
+func warnNotServed(cmd *cobra.Command, p store.Project, fresh ...string) {
 	if !p.Enabled {
+		return
+	}
+	if len(p.Domains) == 0 {
+		fmt.Fprintf(os.Stderr, "Note: %s has no domains, so Caddy does not serve it. Give it one: sudo aegis projects edit %s --add-domain <domain>\n", p.Name, shellArg(p.Name))
+		return
+	}
+	if len(fresh) > 0 {
+		fmt.Fprintf(os.Stderr, "Note: the DNS record of %s is new. It works as soon as Cloudflare's name servers know it, within a minute.\n", strings.Join(fresh, ", "))
+	}
+	if len(fresh) == len(p.Domains) {
 		return
 	}
 	sites, err := caddy.NewClient(envOr("AEGIS_CADDY_ADMIN_SOCK", daemon.DefaultCaddyAdminSock)).DiscoverSites(cmd.Context())
@@ -353,12 +409,12 @@ func warnNotServed(cmd *cobra.Command, p store.Project) {
 		return // another admin socket, or Caddy is down: nothing to compare with
 	}
 	for _, s := range sites {
-		if s.Domain == p.Domain {
+		if slices.Contains(p.Domains, s.Domain) {
 			return
 		}
 	}
 	fmt.Fprintf(os.Stderr, "Warning: Caddy does not serve %s. Add this line to the end of %s, then run: sudo systemctl reload caddy\n  import %s/*.caddy\n",
-		p.Domain, daemon.DefaultCaddyfilePath, daemon.DefaultCaddyManaged)
+		p.Name, daemon.DefaultCaddyfilePath, daemon.DefaultCaddyManaged)
 }
 
 func showProject(cmd *cobra.Command, f *appFlags, name string) error {
@@ -372,9 +428,10 @@ func showProject(cmd *cobra.Command, f *appFlags, name string) error {
 		return printJSON(resp)
 	}
 	p := resp.Project
-	fmt.Printf("Project %s (https://%s)\n", p.Name, p.Domain)
+	fmt.Printf("Project %s\n", p.Name)
 	fmt.Printf("  Status:       %s\n", enabledWord(p.Enabled))
-	fmt.Printf("  Upstream:     %s\n", p.Upstream)
+	fmt.Printf("  Domains:      %s\n", listOr(p.Domains, "none (Caddy does not serve it)"))
+	fmt.Printf("  Upstream:     %s\n", describeUpstream(p.Project))
 	fmt.Printf("  Auth:         %s\n", describeAuth(p.Project))
 	if p.AuthMode != store.AuthModePublic {
 		need := "any"
@@ -390,7 +447,7 @@ func showProject(cmd *cobra.Command, f *appFlags, name string) error {
 	if len(p.PublicPaths) > 0 {
 		fmt.Printf("  Public paths: %s\n", strings.Join(p.PublicPaths, ", "))
 	}
-	fmt.Printf("  App env:      sudo aegis projects env %s\n", p.Domain)
+	fmt.Printf("  App env:      sudo aegis projects env %s\n", shellArg(p.Name))
 	if p.Note != "" {
 		fmt.Printf("  Note:         %s\n", p.Note)
 	}
@@ -400,7 +457,7 @@ func showProject(cmd *cobra.Command, f *appFlags, name string) error {
 
 // completeNewProject fills in what `aegis projects add` was not given: asked
 // for in a terminal, reported as missing otherwise.
-func completeNewProject(cmd *cobra.Command, f *appFlags, args []string, host, upstream, authSpec *string, groups *[]string) (string, error) {
+func completeNewProject(cmd *cobra.Command, f *appFlags, args []string, domains *[]string, upstream, authSpec *string, groups *[]string) (string, error) {
 	name := ""
 	if len(args) == 1 {
 		name = args[0]
@@ -409,10 +466,8 @@ func completeNewProject(cmd *cobra.Command, f *appFlags, args []string, host, up
 		if name == "" {
 			return "", fmt.Errorf("missing <name>; see '%s --help'", cmd.CommandPath())
 		}
-		for _, r := range []struct{ flag, val string }{{"host", *host}, {"upstream", *upstream}} {
-			if r.val == "" {
-				return "", fmt.Errorf("--%s is required; see '%s --help'", r.flag, cmd.CommandPath())
-			}
+		if *upstream == "" {
+			return "", fmt.Errorf("--upstream is required; see '%s --help'", cmd.CommandPath())
 		}
 		return name, nil
 	}
@@ -422,16 +477,19 @@ func completeNewProject(cmd *cobra.Command, f *appFlags, args []string, host, up
 			return "", err
 		}
 	}
-	// With the address given on the command line, only what is missing is asked.
-	full := *host == "" || *upstream == ""
-	if *host == "" {
+	// With these given on the command line, only what is missing is asked.
+	askDomains := !cmd.Flags().Changed("domains")
+	full := askDomains || *upstream == ""
+	if askDomains {
 		def := ""
 		if s, err := fetchStatus(cmd, f); err == nil && s.Domain != "" {
 			def = strings.ToLower(strings.ReplaceAll(name, " ", "-")) + "." + s.Domain
 		}
-		if *host, err = promptText("Domain", "", def, true); err != nil {
+		typed, err := promptText("Domains", "Comma-separated; none is fine too.", def, false)
+		if err != nil {
 			return "", err
 		}
+		*domains = []string{typed}
 	}
 	if *upstream == "" {
 		if *upstream, err = promptText("Upstream", "Local address the app listens on.", "127.0.0.1:3000", true); err != nil {
@@ -460,17 +518,17 @@ func printProjectChange(before, after store.Project) {
 		}
 	}
 	add("Name", before.Name, after.Name)
-	add("Domain", before.Domain, after.Domain)
-	add("Upstream", before.Upstream, after.Upstream)
+	add("Domains", listOr(before.Domains, "none"), listOr(after.Domains, "none"))
+	add("Upstream", describeUpstream(before), describeUpstream(after))
 	add("Auth", describeAuth(before), describeAuth(after))
 	add("Groups", describeGroups(before), describeGroups(after))
 	add("Public paths", listOr(before.PublicPaths, "none"), listOr(after.PublicPaths, "none"))
 	add("Note", orDash(before.Note), orDash(after.Note))
 	if len(changes) == 0 {
-		fmt.Printf("No change: %s already had these settings (auth: %s, groups: %s)\n", after.Domain, describeAuth(after), describeGroups(after))
+		fmt.Printf("No change: %s already had these settings (auth: %s, groups: %s)\n", after.Name, describeAuth(after), describeGroups(after))
 		return
 	}
-	fmt.Printf("Updated project %s (%s)\n%s\n", after.Name, after.Domain, strings.Join(changes, "\n"))
+	fmt.Printf("Updated project %s\n%s\n", after.Name, strings.Join(changes, "\n"))
 }
 
 func parseAuthSpec(raw string) (authMode string, mtls, ssoOn, tok bool, err error) {
@@ -496,6 +554,13 @@ func parseAuthSpec(raw string) (authMode string, mtls, ssoOn, tok bool, err erro
 		}
 	}
 	return store.AuthModeProtected, mtls, ssoOn, tok, nil
+}
+
+func describeUpstream(p store.Project) string {
+	if p.Server != "" {
+		return p.Upstream + " on " + p.Server
+	}
+	return p.Upstream
 }
 
 func describeAuth(p store.Project) string {

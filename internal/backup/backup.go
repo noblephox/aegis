@@ -361,6 +361,8 @@ func prepareDB(dbPath, dir string, keyFiles map[string][]byte) ([]byte, error) {
 	if _, err := st.DeleteAllSSOSessions(ctx); err != nil {
 		return nil, err
 	}
+	// The address of the server that made the backup, which may be another one.
+	_ = st.SetSetting(ctx, store.SettingPublicIPv4, "")
 	if err := st.RecordAudit(ctx, store.ReservedRootActor, "backup.restore", "backup", "restore", nil); err != nil {
 		return nil, err
 	}

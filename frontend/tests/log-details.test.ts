@@ -12,7 +12,7 @@ describe("parseJsonDetails", () => {
       parseJsonDetails('{"name":"web","enabled":true,"port":8080}'),
     ).toEqual([
       { key: "name", value: "web", multiline: false },
-      { key: "enabled", value: "true", multiline: false },
+      { key: "enabled", value: "yes", multiline: false },
       { key: "port", value: "8080", multiline: false },
     ]);
   });
@@ -53,7 +53,7 @@ describe("parseKeyValueDetails", () => {
     ).toEqual([
       { key: "version", value: "2.0.0-dev", multiline: false },
       { key: "listen", value: "127.0.0.1:18081", multiline: false },
-      { key: "log_dir", value: "/x/y", multiline: false },
+      { key: "log dir", value: "/x/y", multiline: false },
     ]);
   });
 
@@ -106,7 +106,7 @@ describe("changed fields", () => {
     const [enabled, note, groups] = parseJsonDetails(
       '{"enabled":{"from":true,"to":false},"note":{"from":"","to":"x"},"groups":{"from":["a","b"],"to":null}}',
     );
-    expect(enabled.value).toBe("true → false");
+    expect(enabled.value).toBe("yes → no");
     expect(note.value).toBe("(empty) → x");
     expect(groups.value).toBe("a, b → (empty)");
   });

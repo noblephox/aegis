@@ -1,27 +1,23 @@
 "use client";
 
-import { useState } from "react";
-import Link from "next/link";
+import { useRef, useState } from "react";
 import {
+  AtSignIcon,
   CircleCheckIcon,
-  DownloadIcon,
   FolderLockIcon,
   FolderXIcon,
   GlobeIcon,
   KeyRoundIcon,
-  PlusIcon,
   RefreshCwIcon,
+  ServerOffIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
-  UserXIcon,
   type LucideIcon,
 } from "lucide-react";
 
-import { LockoutNote } from "@/app/(panel)/_components/lockout-note";
+import { DOMAIN_STATUS } from "@/app/(panel)/_components/domain-status";
 import { ActionButton } from "@/components/kit/action-button";
 import { useNow } from "@/components/kit/ashy-context";
-import { ConfirmDialog } from "@/components/kit/confirm-dialog";
-import { CopyButton } from "@/components/kit/copy-button";
 import { Facts } from "@/components/kit/facts";
 import { CardStack } from "@/components/kit/layout";
 import { PageHeader } from "@/components/kit/page-header";
@@ -32,31 +28,25 @@ import {
   type StatusLook,
 } from "@/components/kit/status-badge";
 import { Tag } from "@/components/kit/tag";
-import { Time } from "@/components/kit/time";
 import { ItemList } from "@/components/widgets/item-list";
 import { KpiCard, KpiCardGrid } from "@/components/widgets/kpi-card";
-import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
+  CardDescription,
 } from "@/components/ui/card";
 import {
   aegisApi,
   type AegisProject,
+  type AegisServer,
+  type DomainsResponse,
   type AegisUser,
   type StatusResponse,
   versionLabel,
 } from "@/lib/aegis-api";
-import {
-  isRotating,
-  losersOnEmergency,
-  losersOnFinish,
-  nameLosers,
-  type CertLosers,
-} from "@/lib/ca-rotation";
+import { isRotating, losersOnFinish, nameLosers } from "@/lib/ca-rotation";
 import {
   CA_WARN_DAYS,
   daysLeft,
@@ -66,9 +56,10 @@ import {
   needsRenewal,
   shortLeft,
 } from "@/lib/expiry";
-import { day, num, plural } from "@/lib/format";
-import type { OperatorContext } from "@/lib/lockout";
-import { caddyWaitReason, plainReason, plainThrow } from "@/lib/plain-error";
+import { day, num } from "@/lib/format";
+import { usePoll } from "@/hooks/use-poll";
+import { domainHref, domainState, leadsAway } from "@/lib/names";
+import { caddyWaitReason, plainReason } from "@/lib/plain-error";
 import { toast } from "@/components/ui/toast";
 
 const HEALTH = defineStatuses({
@@ -82,12 +73,23 @@ const HEALTH = defineStatuses({
 });
 
 const ATTENTION = defineStatuses({
-  disabled: { tone: "neutral", label: "Disabled" },
   lockout: { tone: "danger", label: "Blocks everyone" },
   open: { tone: "danger", label: "Open to everyone" },
   unfinished: { tone: "warn", label: "Not finished" },
   waiting: { tone: "warn", label: "Waiting" },
+  unserved: { tone: "neutral", label: "Not served" },
+  offline: { tone: "danger", label: "Offline" },
+  silent: { tone: "danger", label: "No answer" },
+  unknown: { tone: "warn", label: "Not known" },
+  dns: { tone: "danger", label: "DNS" },
 });
+
+type Outside = {
+  servers: AegisServer[];
+  names: DomainsResponse | null;
+  /** What could not be looked up. */
+  unknown: string[];
+};
 
 type AttentionItem = {
   key: string;
@@ -99,6 +101,9 @@ type AttentionItem = {
   /** Sort: danger first, then warn, then neutral; sooner expiry first. */
   rank: number;
 };
+
+/** With these Aegis can no longer change the DNS records. */
+const BAD_TOKEN = new Set(["refused", "readonly", "pending"]);
 
 const TONE_RANK = { danger: 0, warn: 1, info: 2, ok: 3, neutral: 4 } as const;
 
@@ -128,13 +133,14 @@ function attentionItems(
   status: StatusResponse,
   users: AegisUser[],
   projects: AegisProject[],
+  outside: Outside,
   now: string | null,
 ): AttentionItem[] {
   const items: AttentionItem[] = [];
   const rank = (look: StatusLook, days: number | null = null) =>
     TONE_RANK[look.tone] * 100_000 + (days ?? 50_000);
 
-  const panel = projects.find((p) => p.domain === status.panel_domain);
+  const panel = projects.find((p) => p.id === status.panel_project_id);
   if (status.panel_auth_mode === "public" && panel?.enabled) {
     items.push({
       key: "panel-public",
@@ -146,6 +152,94 @@ function attentionItems(
       rank: -1,
     });
   }
+
+  const projectHref = (name: string) => {
+    const p = projects.find((x) => x.name === name);
+    return p ? `/projects/${p.id}` : "/projects";
+  };
+  for (const s of outside.servers) {
+    const on = s.projects.map((p) => p.name).join(", ");
+    if (s.state === "offline" && on)
+      items.push({
+        key: `server-${s.name}`,
+        icon: ServerOffIcon,
+        title: s.name,
+        detail: `Server is not connected: ${on} can't be reached`,
+        look: ATTENTION.offline,
+        href: "/servers",
+        rank: rank(ATTENTION.offline),
+      });
+    else if (s.state !== "connected" && on)
+      items.push({
+        key: `server-${s.name}`,
+        icon: ServerOffIcon,
+        title: s.name,
+        detail: `Server has not connected yet: ${on} can't be reached`,
+        look: ATTENTION.waiting,
+        href: "/servers",
+        rank: rank(ATTENTION.waiting),
+      });
+    else
+      for (const p of s.projects.filter((x) => x.error))
+        items.push({
+          key: `app-${p.name}`,
+          icon: ServerOffIcon,
+          title: p.name,
+          detail: `The app on ${s.name} does not answer`,
+          look: ATTENTION.silent,
+          href: projectHref(p.name),
+          rank: rank(ATTENTION.silent),
+        });
+  }
+  const dns = outside.names;
+  for (const d of dns?.domains ?? []) {
+    const away = d.hosts.filter(leadsAway);
+    // One row per domain: what is wrong with it is one thing to do.
+    if (d.cloudflare && BAD_TOKEN.has(d.cloudflare.state)) {
+      const look = DOMAIN_STATUS[domainState(d)];
+      items.push({
+        key: `token-${d.name}`,
+        icon: AtSignIcon,
+        title: d.name,
+        detail: d.cloudflare.detail ?? "Its Cloudflare token does not work",
+        look,
+        href: domainHref(d.name),
+        rank: rank(look),
+      });
+    } else if (away.length > 0)
+      items.push({
+        key: `names-${d.name}`,
+        icon: AtSignIcon,
+        title: away.length === 1 ? away[0].project || "SSO portal" : d.name,
+        detail:
+          away.length === 1
+            ? `${away[0].host} does not lead to this server`
+            : `${away.length} names do not lead to this server`,
+        look: ATTENTION.dns,
+        href: domainHref(d.name),
+        rank: rank(ATTENTION.dns),
+      });
+  }
+  for (const h of dns?.other_hosts.filter(leadsAway) ?? [])
+    items.push({
+      key: `name-${h.host}`,
+      icon: AtSignIcon,
+      title: h.project || "SSO portal",
+      detail: `${h.host} does not lead to this server`,
+      look: ATTENTION.dns,
+      href: "/domains",
+      rank: rank(ATTENTION.dns),
+    });
+  for (const what of outside.unknown)
+    items.push({
+      key: `unknown-${what}`,
+      icon: ServerOffIcon,
+      title: what,
+      detail: "Could not be checked. Refresh to try again",
+      look: ATTENTION.unknown,
+      href: what === "DNS" ? "/domains" : "/servers",
+      rank: rank(ATTENTION.unknown),
+    });
 
   if (status.caddy_sync?.state === "waiting") {
     items.push({
@@ -169,7 +263,9 @@ function attentionItems(
         ? `Still on the old certificate: ${nameLosers(left)}`
         : "Everyone has a new certificate. You can finish it",
       look: ATTENTION.unfinished,
-      href: left.names.length ? "/users?credential=old-ca" : "#root-ca",
+      href: left.names.length
+        ? "/users?credential=old-ca"
+        : "/settings#root-ca",
       rank: rank(ATTENTION.unfinished),
     });
   }
@@ -184,26 +280,15 @@ function attentionItems(
       title: `${k.role === "retiring" ? "Retiring" : "Active"} Root CA ${state === "expired" ? "has expired" : "expires soon"}`,
       detail: `${sentence(expiryPhrase(k.not_after, now))} (${day(k.not_after, now ?? undefined)}) · serial ${k.serial.slice(0, 16)}`,
       look,
-      href: "#root-ca",
+      href: "/settings#root-ca",
       rank: rank(look, daysLeft(k.not_after, now)),
     });
   }
 
   for (const u of users) {
     const href = `/users/${encodeURIComponent(u.username)}`;
-    if (!u.enabled) {
-      items.push({
-        key: `user-${u.id}-disabled`,
-        icon: UserXIcon,
-        title: u.username,
-        detail: "User is disabled: every credential is refused",
-        look: ATTENTION.disabled,
-        href,
-        rank: rank(ATTENTION.disabled),
-      });
-      // A disabled user's expiring credentials let nobody in either way.
-      continue;
-    }
+    // Expiring credentials of a disabled user let nobody in either way.
+    if (!u.enabled) continue;
     const creds: [string, string, string | null | undefined][] = [
       ["mtls", "mTLS certificate", u.mtls?.not_after],
       ["token", "API token", u.token?.expires_at],
@@ -225,17 +310,17 @@ function attentionItems(
 
   for (const p of projects) {
     const href = `/projects/${p.id}`;
-    if (!p.enabled) {
+    if (!p.enabled) continue;
+    if (p.domains.length === 0) {
       items.push({
-        key: `project-${p.id}-disabled`,
+        key: `project-${p.id}-domains`,
         icon: FolderXIcon,
         title: p.name,
-        detail: `Project is disabled · ${p.domain}`,
-        look: ATTENTION.disabled,
+        detail: "No domains: Caddy does not serve it",
+        look: ATTENTION.unserved,
         href,
-        rank: rank(ATTENTION.disabled),
+        rank: rank(ATTENTION.unserved),
       });
-      continue;
     }
     if (p.auth_mode !== "protected") continue;
     const noGroups = p.groups.length === 0;
@@ -251,7 +336,7 @@ function attentionItems(
           : noGroups
             ? "no groups"
             : "no sign-in methods"
-      } · ${p.domain}`,
+      }`,
       look: ATTENTION.lockout,
       href,
       rank: rank(ATTENTION.lockout),
@@ -263,13 +348,25 @@ function attentionItems(
   );
 }
 
-function NeedsAttention({ items }: { items: AttentionItem[] }) {
+function NeedsAttention({
+  items,
+  looking,
+}: {
+  items: AttentionItem[];
+  /** The servers or the DNS have not answered yet. */
+  looking: boolean;
+}) {
+  if (items.length === 0 && looking)
+    return (
+      <p className="text-sm text-muted-foreground" role="status">
+        Checking servers and DNS…
+      </p>
+    );
   if (items.length === 0) {
     return (
       <p className="flex items-center gap-2 text-sm text-muted-foreground">
         <CircleCheckIcon className="size-4 shrink-0 text-ok-icon" aria-hidden />
-        All clear: no credentials or CA near expiry, no disabled projects or
-        users, no locked-out projects.
+        All clear.
       </p>
     );
   }
@@ -281,6 +378,11 @@ function NeedsAttention({ items }: { items: AttentionItem[] }) {
           Needs attention
           <Tag>{num(items.length)}</Tag>
         </CardTitle>
+        {looking ? (
+          <CardDescription role="status">
+            Checking servers and DNS…
+          </CardDescription>
+        ) : null}
       </CardHeader>
       <CardContent>
         <ItemList
@@ -303,13 +405,10 @@ export function OverviewScreen({
   initial,
   initialUsers,
   initialProjects,
-  operator,
 }: {
   initial: StatusResponse;
   initialUsers: AegisUser[];
   initialProjects: AegisProject[];
-  /** The signed-in operator: finishing a rotation can cost them the panel. */
-  operator: OperatorContext | null;
 }) {
   const now = useNow();
   const [status, setStatus] = useState<StatusResponse>(initial);
@@ -334,18 +433,25 @@ export function OverviewScreen({
     setUsers(initialUsers);
     setProjects(initialProjects);
   }
-  const [rotateMode, setRotateMode] = useState<
-    "grace" | "finish" | "immediate" | null
-  >(null);
-
-  const losers: CertLosers =
-    rotateMode === "finish"
-      ? losersOnFinish(users, status.ca_keys, operator?.username)
-      : rotateMode === "immediate"
-        ? losersOnEmergency(users, operator?.username)
-        : { names: [], self: false };
-
-  const hasRetiringCA = isRotating(status.ca_keys);
+  // Looked up after the page is there: the DNS can take seconds.
+  const servers = usePoll(() => aegisApi.serversList(), { every: 30_000 });
+  const anew = useRef(false);
+  const names = usePoll(
+    () => {
+      const check = anew.current;
+      anew.current = false;
+      return aegisApi.domainsList(check);
+    },
+    { every: 60_000 },
+  );
+  const outside: Outside = {
+    servers: servers.data?.servers ?? [],
+    names: names.data ?? null,
+    unknown: [
+      ...(servers.error && !servers.data ? ["Servers"] : []),
+      ...(names.error && !names.data ? ["DNS"] : []),
+    ],
+  };
 
   async function reloadData() {
     const [fresh, u, p] = await Promise.all([
@@ -359,45 +465,13 @@ export function OverviewScreen({
   }
 
   async function refresh() {
+    anew.current = true;
+    names.reload();
+    servers.reload();
     try {
       await reloadData();
     } catch (err) {
       toast.add({ type: "error", title: plainReason(err) });
-    }
-  }
-
-  /** The dialog names people, so it opens on what is true now. */
-  async function askRotate(mode: "finish" | "immediate") {
-    try {
-      await reloadData();
-      setRotateMode(mode);
-    } catch (err) {
-      toast.add({ type: "error", title: plainReason(err) });
-    }
-  }
-
-  async function confirmRotate() {
-    if (!rotateMode) return;
-    const mode = rotateMode;
-    try {
-      const res = await aegisApi.caRotate(mode);
-      setStatus((prev) => ({ ...prev, ca_keys: res.ca_keys }));
-    } catch (err) {
-      // It may be refused because someone else rotated: show that behind it.
-      void reloadData().catch(() => {});
-      throw plainThrow(err);
-    }
-    toast.add({
-      type: "success",
-      title:
-        mode === "grace"
-          ? "Rotation started. Give everyone a new certificate, then finish it"
-          : mode === "finish"
-            ? "Rotation finished. The old Root CA is gone"
-            : "Root CA replaced. Old certificates and sessions no longer work",
-    });
-    if (mode !== "immediate") {
-      void reloadData().catch(() => {});
     }
   }
 
@@ -415,10 +489,6 @@ export function OverviewScreen({
             >
               Refresh
             </ActionButton>
-            <Button render={<Link href="/projects/new" />} nativeButton={false}>
-              <PlusIcon aria-hidden />
-              New project
-            </Button>
           </div>
         }
       />
@@ -454,6 +524,13 @@ export function OverviewScreen({
             caption={`${num(status.counts.active_sso_users)} SSO ${status.counts.active_sso_users === 1 ? "user" : "users"}`}
           />
         </KpiCardGrid>
+
+        <NeedsAttention
+          items={attentionItems(status, users, projects, outside, now)}
+          looking={
+            (!servers.data && !servers.error) || (!names.data && !names.error)
+          }
+        />
 
         <Facts
           items={[
@@ -501,147 +578,7 @@ export function OverviewScreen({
             },
           ]}
         />
-        <Card id="root-ca" className="scroll-mt-6">
-          <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-4">
-            <div className="space-y-1">
-              <CardTitle as="h2" className="flex items-center gap-2">
-                <ShieldCheckIcon className="size-4" aria-hidden />
-                Server Root CA
-              </CardTitle>
-              <CardDescription>
-                Signs every client certificate. It is stored only on this
-                server; Caddy checks certificates against its public part,
-                ca.pem.
-              </CardDescription>
-            </div>
-            <div className="flex max-w-full flex-wrap items-center gap-2">
-              <Button
-                variant="outline"
-                render={<a href="/api/ca/cert" download="ca.pem" />}
-                nativeButton={false}
-              >
-                <DownloadIcon aria-hidden />
-                Download ca.pem
-              </Button>
-              {hasRetiringCA ? (
-                <ActionButton
-                  variant="outline"
-                  onAction={() => askRotate("finish")}
-                >
-                  Finish rotation
-                </ActionButton>
-              ) : (
-                <Button
-                  variant="outline"
-                  onClick={() => setRotateMode("grace")}
-                >
-                  Start rotation
-                </Button>
-              )}
-              <ActionButton
-                variant="destructive"
-                icon={<ShieldAlertIcon aria-hidden />}
-                onAction={() => askRotate("immediate")}
-              >
-                Emergency rotation
-              </ActionButton>
-            </div>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            {status.ca_keys.map((k) => (
-              <div
-                key={k.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-3"
-              >
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <StatusBadge
-                      look={
-                        k.role === "active" ? HEALTH.active : HEALTH.retiring
-                      }
-                    />
-                    <Tag mono>{k.serial.slice(0, 16)}</Tag>
-                  </div>
-                  <div className="flex max-w-full min-w-0 items-center gap-2 text-xs text-muted-foreground">
-                    <span className="truncate font-mono">{k.fingerprint}</span>
-                    <CopyButton value={k.fingerprint} label="CA fingerprint" />
-                  </div>
-                </div>
-                <div className="text-right text-xs text-muted-foreground">
-                  <div>
-                    Expires <Time iso={k.not_after} mode="day" />
-                  </div>
-                  <div>
-                    Created <Time iso={k.created_at} mode="ago" />
-                  </div>
-                </div>
-              </div>
-            ))}
-          </CardContent>
-        </Card>
-
-        <NeedsAttention items={attentionItems(status, users, projects, now)} />
       </CardStack>
-
-      <ConfirmDialog
-        open={rotateMode !== null}
-        onOpenChange={(open) => {
-          if (!open) setRotateMode(null);
-        }}
-        destructive={rotateMode === "immediate" || rotateMode === "finish"}
-        typeToConfirm={
-          rotateMode === "immediate" || losers.names.length > 0
-            ? status.domain || "rotate"
-            : undefined
-        }
-        title={
-          rotateMode === "grace"
-            ? "Start Root CA rotation?"
-            : rotateMode === "finish"
-              ? "Finish Root CA rotation?"
-              : "Emergency Root CA rotation"
-        }
-        description={
-          rotateMode === "grace" ? (
-            "A new Root CA signs certificates from now on. The old one keeps working until you finish the rotation, so there is time to give everyone a new certificate."
-          ) : (
-            <LockoutNote
-              reasons={
-                losers.self && operator?.method === "mtls"
-                  ? [
-                      rotateMode === "finish"
-                        ? "You signed in with a certificate of the old Root CA. Rotate your own certificate first."
-                        : "You signed in with a certificate, and it stops working too.",
-                    ]
-                  : rotateMode === "immediate" && operator?.method === "sso"
-                    ? ["Your own session ends with the others."]
-                    : []
-              }
-              title={
-                rotateMode === "immediate" && operator?.method === "sso"
-                  ? "This signs you out"
-                  : undefined
-              }
-              undo={operator?.method === "mtls"}
-            >
-              {rotateMode === "finish"
-                ? "The old Root CA is removed for good. "
-                : "The Root CA is replaced at once, and everyone signed in through the SSO portal is signed out. "}
-              {losers.names.length > 0
-                ? `${plural(losers.names.length, "certificate")} ${losers.names.length === 1 ? "stops" : "stop"} working: ${nameLosers(losers)}.`
-                : "Nobody loses a certificate."}
-            </LockoutNote>
-          )
-        }
-        action={
-          rotateMode === "grace"
-            ? "Start rotation"
-            : rotateMode === "finish"
-              ? "Finish rotation"
-              : "Replace the Root CA"
-        }
-        onConfirm={confirmRotate}
-      />
     </>
   );
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/noblephox/aegis/internal/ca"
 	"github.com/noblephox/aegis/internal/caddy"
 	"github.com/noblephox/aegis/internal/logging"
+	"github.com/noblephox/aegis/internal/peercred"
 	"github.com/noblephox/aegis/internal/store"
 )
 
@@ -41,6 +42,7 @@ type Config struct {
 	ListenPort     int    // blocked from being targeted as an upstream
 	InternalSecret string
 	BackendToken   string
+	TunnelDir      string // the runtime directory of aegis-tunnel
 	// AllowNonRootSocketUID permits non-zero peer UIDs on the Unix socket (ONLY for unit tests).
 	AllowNonRootSocketUID bool
 }
@@ -59,6 +61,8 @@ type Server struct {
 	syncAsked    chan struct{}
 	portalReason atomic.Pointer[string]
 	watch        atomic.Pointer[siteWatch]
+	dns          dnsBoard
+	tunnel       tunnelBoard
 }
 
 // SetLogger attaches the daemon's rotating structured event logger.
@@ -70,6 +74,8 @@ func (s *Server) SetLogger(l *logging.Logger) {
 type ssoHandler interface {
 	HandleLogin(w http.ResponseWriter, r *http.Request)
 	HandleLogout(w http.ResponseWriter, r *http.Request)
+	HandleHandoff(w http.ResponseWriter, r *http.Request)
+	HandleCallback(w http.ResponseWriter, r *http.Request)
 }
 
 func NewServer(cfg Config, st *store.Store, caddyClient *caddy.Client, syncer *caddy.Syncer, verifier *auth.Verifier, ssoH ssoHandler) *Server {
@@ -85,12 +91,14 @@ func NewServer(cfg Config, st *store.Store, caddyClient *caddy.Client, syncer *c
 		sso:      ssoH,
 
 		syncAsked: make(chan struct{}, 1),
+		dns:       dnsBoard{asked: make(chan struct{}, 1)},
+		tunnel:    tunnelBoard{asked: make(chan struct{}, 1)},
 	}
 }
 
 // ConnContext attaches peer UID to request context for Unix socket connections.
 func ConnContext(ctx context.Context, c net.Conn) context.Context {
-	if uid, err := peerUIDFromConn(c); err == nil {
+	if uid, err := peercred.UID(c); err == nil {
 		return context.WithValue(ctx, ctxKeyPeerUID, uid)
 	}
 	return ctx
@@ -135,6 +143,8 @@ func (s *Server) LoopbackHandler() http.Handler {
 	if s.sso != nil {
 		mux.HandleFunc("/_auth/login", s.sso.HandleLogin)
 		mux.HandleFunc("/_auth/logout", s.sso.HandleLogout)
+		mux.HandleFunc("/_auth/handoff", s.sso.HandleHandoff)
+		mux.HandleFunc("/_auth/callback", s.sso.HandleCallback)
 	}
 
 	mgmt := s.managementHandler()
@@ -227,6 +237,19 @@ func (s *Server) managementMux() *http.ServeMux {
 	mux.HandleFunc("PUT /api/v1/projects/{id}", s.handleProjectUpdate)
 	mux.HandleFunc("DELETE /api/v1/projects/{id}", s.handleProjectDelete)
 
+	mux.HandleFunc("GET /api/v1/domains", s.handleDomainsList)
+	mux.HandleFunc("GET /api/v1/domains/{name}", s.handleDomainGet)
+	mux.HandleFunc("PUT /api/v1/domains/{name}", s.handleDomainPut)
+	mux.HandleFunc("DELETE /api/v1/domains/{name}", s.handleDomainDelete)
+
+	mux.HandleFunc("GET /api/v1/tunnel", s.handleTunnelGet)
+	mux.HandleFunc("PUT /api/v1/tunnel", s.requireUnixRoot(s.handleTunnelPut))
+	mux.HandleFunc("DELETE /api/v1/tunnel", s.requireUnixRoot(s.handleTunnelDelete))
+	mux.HandleFunc("GET /api/v1/servers", s.handleServersList)
+	mux.HandleFunc("POST /api/v1/servers", s.handleServerAdd)
+	mux.HandleFunc("POST /api/v1/servers/{name}/token", s.handleServerToken)
+	mux.HandleFunc("DELETE /api/v1/servers/{name}", s.handleServerDelete)
+
 	mux.HandleFunc("POST /api/v1/frontend", s.requireUnixRoot(s.handleFrontendAdd))
 	mux.HandleFunc("DELETE /api/v1/frontend", s.requireUnixRoot(s.handleFrontendRemove))
 
@@ -301,6 +324,7 @@ func (s *Server) renderParams(ctx context.Context, t *store.Store) (caddy.Render
 		SSO:            ssoCfg,
 		LogDir:         logDir,
 		LogPolicy:      logPolicy,
+		TunnelDir:      s.cfg.TunnelDir,
 	}, nil
 }
 
@@ -336,9 +360,10 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	var protectedProjects, publicProjects int
 	var panelDomain, panelAuthMode, panelAuth string
 	var panelEnabled bool
+	var panelID int64
 	var panelGroup string
 	if panelProj, err := s.store.GetPanelProject(ctx); err == nil && panelProj != nil {
-		panelDomain = panelProj.Domain
+		panelID, panelDomain = panelProj.ID, panelProj.Domain
 		panelEnabled = panelProj.Enabled
 		panelAuthMode = panelProj.AuthMode
 		if panelProj.AuthMode == store.AuthModePublic {
@@ -363,7 +388,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	managedSet := make(map[string]struct{}, len(projects))
 	for _, p := range projects {
-		managedSet[p.Domain] = struct{}{}
+		for _, h := range p.Domains {
+			managedSet[h] = struct{}{}
+		}
 		if p.AuthMode == store.AuthModePublic {
 			publicProjects++
 		} else {
@@ -386,18 +413,19 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":         s.cfg.Version,
-		"domain":          domain,
-		"actor":           actorFrom(r),
-		"caddy_reachable": caddyOK,
-		"caddy_sync":      s.syncer.State(),
-		"panel_domain":    panelDomain,
-		"panel_enabled":   panelEnabled,
-		"panel_auth_mode": panelAuthMode,
-		"panel_auth":      panelAuth,
-		"panel_group":     panelGroup,
-		"sso":             ssoCfg,
-		"ca_keys":         caKeys,
+		"version":          s.cfg.Version,
+		"domain":           domain,
+		"actor":            actorFrom(r),
+		"caddy_reachable":  caddyOK,
+		"caddy_sync":       s.syncer.State(),
+		"panel_project_id": panelID, // 0: not set up
+		"panel_domain":     panelDomain,
+		"panel_enabled":    panelEnabled,
+		"panel_auth_mode":  panelAuthMode,
+		"panel_auth":       panelAuth,
+		"panel_group":      panelGroup,
+		"sso":              ssoCfg,
+		"ca_keys":          caKeys,
 		"counts": map[string]int{
 			"users":              len(users),
 			"groups":             len(groups),
@@ -733,10 +761,11 @@ func (s *Server) handleSSODelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAuditList(w http.ResponseWriter, r *http.Request) {
-	actorFilter := r.URL.Query().Get("actor")
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
-	entries, err := s.store.ListAuditBefore(r.Context(), actorFilter, before, limit)
+	q := r.URL.Query()
+	filter := store.AuditFilter{Actor: q.Get("actor"), TargetType: q.Get("target_type"), TargetID: q.Get("target_id")}
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
+	entries, err := s.store.ListAuditBefore(r.Context(), filter, before, limit)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

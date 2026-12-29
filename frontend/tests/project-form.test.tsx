@@ -8,7 +8,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ProjectFormScreen } from "@/app/(panel)/_components/project-form-screen";
-import type { AegisProject } from "@/lib/aegis-api";
+import type { AegisProject, DomainsResponse, UsedName } from "@/lib/aegis-api";
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/projects/2",
@@ -25,7 +25,8 @@ vi.mock("next/navigation", () => ({
 const wiki: AegisProject = {
   id: 2,
   name: "wiki",
-  domain: "wiki.example.com",
+  domains: ["wiki.example.com", "docs.example.org"],
+  server: "",
   upstream: "127.0.0.1:3000",
   enabled: true,
   auth_mode: "protected",
@@ -44,18 +45,50 @@ const wiki: AegisProject = {
   loopback_warning: false,
 };
 
+const names: DomainsResponse = {
+  domains: [
+    {
+      name: "example.com",
+      primary: true,
+      dns: "manual",
+      hosts: [
+        { host: "wiki.example.com", project: "wiki", state: "ok" },
+        { host: "shop.example.com", project: "shop", state: "ok" },
+      ],
+    },
+    {
+      name: "example.org",
+      primary: false,
+      dns: "manual",
+      hosts: [{ host: "docs.example.org", project: "wiki", state: "ok" }],
+    },
+  ],
+  other_hosts: [],
+  server_ips: [],
+};
+
 let sent: { method: string; body: unknown }[] = [];
+let away: UsedName[] = [];
 let answer: (method: string) => { status?: number; body: unknown };
 
 beforeEach(() => {
   // jsdom has none.
   Element.prototype.scrollIntoView = vi.fn();
   sent = [];
+  away = [];
   answer = () => ({ body: { project: wiki } });
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (_: string, init?: RequestInit) => {
+    vi.fn(async (path: string, init?: RequestInit) => {
       const method = init?.method ?? "GET";
+      if (path.endsWith("/domains"))
+        return Response.json({
+          domains: [],
+          other_hosts: away,
+          server_ips: [],
+        });
+      if (path.endsWith("/servers"))
+        return Response.json({ tunnel: {}, servers: [] });
       if (init?.body)
         sent.push({ method, body: JSON.parse(String(init.body)) });
       const { status = 200, body } = answer(method);
@@ -68,11 +101,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const show = (initial = wiki, panelDomain = "aegis.example.com") =>
+const show = (initial = wiki, panelId = 1) =>
   render(
     <ProjectFormScreen
       serverDomain="example.com"
-      panelDomain={panelDomain}
+      panelId={panelId}
+      servers={["home"]}
+      names={names}
       ssoEnabled
       availableGroups={[]}
       operator={null}
@@ -81,6 +116,11 @@ const show = (initial = wiki, panelDomain = "aegis.example.com") =>
   );
 const type = (label: string, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const pickDomain = (name: string) => {
+  if (!screen.queryByRole("listbox"))
+    fireEvent.click(screen.getByLabelText("Domains"));
+  fireEvent.click(screen.getByRole("option", { name }));
+};
 const press = (name: string) =>
   fireEvent.click(screen.getByRole("button", { name }));
 
@@ -91,6 +131,96 @@ describe("the project form", () => {
     press("Save");
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0].body).toEqual({ note: "hello", version: 3 });
+  });
+
+  it("ticks domains in a list", async () => {
+    show();
+    pickDomain("docs.example.org");
+    pickDomain("docs.example.org");
+    expect(screen.getByText("No changes yet")).toBeTruthy();
+    fireEvent.change(screen.getByRole("searchbox"), {
+      target: { value: "w" },
+    });
+    pickDomain("w.example.com");
+    pickDomain("wiki.example.com");
+    press("Save");
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0].body).toEqual({
+      domains: ["docs.example.org", "w.example.com"],
+      version: 3,
+    });
+  });
+
+  it("offers no name that another project has", () => {
+    show();
+    fireEvent.click(screen.getByLabelText("Domains"));
+    fireEvent.change(screen.getByRole("searchbox"), {
+      target: { value: "shop" },
+    });
+    const taken = screen.getByRole<HTMLButtonElement>("option", {
+      name: /shop.example.com/,
+    });
+    expect(taken.disabled).toBe(true);
+    expect(taken.textContent).toContain("Used by shop");
+  });
+
+  it("says why it offers no name, and adds a domain over the form", async () => {
+    show();
+    type("Note", "typed");
+    fireEvent.click(screen.getByLabelText("Domains"));
+    fireEvent.change(screen.getByRole("searchbox"), {
+      target: { value: "wiki.example.net" },
+    });
+    screen.getByText("wiki.example.net is under none of your domains");
+    fireEvent.click(screen.getByRole("option", { name: "Add another domain" }));
+    await screen.findByRole("dialog", { name: "Add a domain" });
+    expect(screen.getByLabelText<HTMLInputElement>("Domain").value).toBe(
+      "example.net",
+    );
+    expect(screen.getByLabelText<HTMLInputElement>("Note").value).toBe("typed");
+  });
+
+  it("can do without domains", async () => {
+    show();
+    pickDomain("docs.example.org");
+    pickDomain("wiki.example.com");
+    screen.getByText("None: Caddy does not serve it");
+    press("Save");
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0].body).toEqual({ domains: [], version: 3 });
+  });
+
+  it("says why people cannot open the site", async () => {
+    away = [{ host: "docs.example.org", project: "wiki", state: "missing" }];
+    show();
+    await screen.findByText("Not every domain works");
+    cleanup();
+    show({ ...wiki, domains: [], groups: [] });
+    screen.getByText("People can't open it now");
+    screen.getByText(/It has no domains/);
+    screen.getByText("No group is allowed in, so nobody gets in.");
+    screen.getByText("No domains");
+  });
+
+  it("shows a refused domain at its field", async () => {
+    answer = () => ({
+      status: 400,
+      body: {
+        detail:
+          '"new.example.org" is under none of the domains here. Add its domain first: sudo aegis domains add <domain>',
+      },
+    });
+    show();
+    fireEvent.click(screen.getByLabelText("Domains"));
+    fireEvent.change(screen.getByRole("searchbox"), {
+      target: { value: "new.example.org" },
+    });
+    pickDomain("new.example.org");
+    press("Save");
+    await screen.findByText(/Add the domain of new.example.org under Domains/);
+    expect(screen.getByLabelText("Domains").getAttribute("aria-invalid")).toBe(
+      "true",
+    );
   });
 
   it("disables with nothing else", async () => {
@@ -135,7 +265,7 @@ describe("the project form", () => {
   });
 
   it("knows the panel's own project though nobody is signed in", async () => {
-    show(wiki, wiki.domain);
+    show(wiki, wiki.id);
     type("Upstream", "127.0.0.1:3999");
     press("Save");
     await screen.findByText("Type this to confirm:");

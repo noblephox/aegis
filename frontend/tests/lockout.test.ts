@@ -15,12 +15,10 @@ const op: OperatorContext = {
   username: "alice",
   groups: ["ops", "sudo"],
   method: "mtls",
-  panelDomain: "aegis.example.com",
   panelGroups: ["sudo"],
 };
 
 const panel: ProjectDraft = {
-  domain: "aegis.example.com",
   enabled: true,
   auth_mode: "protected",
   mtls_enabled: true,
@@ -67,13 +65,10 @@ describe("projectLockout", () => {
       ),
     ).toEqual([]);
   });
-  it("ignores groups and methods for a public panel but still flags a move", () => {
+  it("ignores groups and methods for a public panel", () => {
     expect(
       projectLockout(op, { ...panel, auth_mode: "public", groups: [] }),
     ).toEqual([]);
-    expect(
-      projectLockout(op, { ...panel, domain: "x.example.com" }),
-    ).toHaveLength(1);
   });
   it("does nothing without an operator", () => {
     expect(projectLockout(null, { ...panel, enabled: false })).toEqual([]);

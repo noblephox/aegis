@@ -77,7 +77,16 @@ func (c *Client) ReloadCaddyfile(ctx context.Context, caddyfile []byte) error {
 }
 
 func (c *Client) loadCaddyfile(ctx context.Context, caddyfile []byte, force bool) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix/load", bytes.NewReader(caddyfile))
+	return c.post(ctx, "/load", caddyfile, force)
+}
+
+// Adapt has Caddy read a Caddyfile, with what it imports, and change nothing.
+func (c *Client) Adapt(ctx context.Context, caddyfile []byte) error {
+	return c.post(ctx, "/adapt", caddyfile, false)
+}
+
+func (c *Client) post(ctx context.Context, path string, caddyfile []byte, force bool) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix"+path, bytes.NewReader(caddyfile))
 	if err != nil {
 		return err
 	}

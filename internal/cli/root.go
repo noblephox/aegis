@@ -48,17 +48,17 @@ their credentials (client certificate, API token, SSO password), the sites
 themselves, and the server's own certificate authority.
 
 Set up, in this order; the last two are optional and independent:
-  aegis init            the server: domain, database, CA
-  aegis init webpanel   a web panel offering everything the CLI does
-  aegis init sso        an SSO portal for projects using --auth sso
+  aegis init                    the server: domain, database, CA
+  aegis modules install panel   a web panel offering everything the CLI does
+  aegis modules install sso     an SSO portal for projects using --auth sso
 
-Run it with sudo. In a terminal, 'sudo aegis' opens a menu, and any command
-that is missing a name or a value asks for it.`,
-		Example: `  sudo aegis                                  # menu
+Run it with sudo. In a terminal, 'sudo aegis' opens the full-screen app, and
+most commands that are missing a name or a value ask for it.`,
+		Example: `  sudo aegis                                  # full-screen app
   sudo aegis init
   sudo aegis users new
   sudo aegis users alice --auth sso
-  sudo aegis projects add grafana --host grafana.example.com --upstream 127.0.0.1:3000 --auth sso`,
+  sudo aegis projects add grafana --domains grafana.example.com --upstream 127.0.0.1:3000 --auth sso`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
 				return groupRunE(cmd, args)
@@ -67,6 +67,11 @@ that is missing a name or a value asks for it.`,
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if canMenu(flags) {
+				if ui := findUI(); ui != "" && !wantsPlain() {
+					if err := openUI(flags, ui); err != nil {
+						fmt.Fprintf(os.Stderr, "%s does not start (%v), so here are the plain menus.\n", ui, err)
+					}
+				}
 				err := mainMenu(cmd, flags)
 				if err == nil {
 					return nil
@@ -90,6 +95,12 @@ that is missing a name or a value asks for it.`,
 		newCACmd(flags),
 		newSSOCmd(flags),
 		newWebpanelCmd(flags),
+		newDomainsCmd(flags),
+		newServersCmd(flags),
+		newAgentCmd(flags),
+		newTunnelCmd(),
+		newModulesCmd(flags),
+		newMenuCmd(flags),
 		newProjectsCmd(flags),
 		newUsersCmd(flags),
 		newGroupsCmd(flags),
@@ -147,6 +158,7 @@ func newServeCmd(f *appFlags) *cobra.Command {
 	cmd.Flags().StringVar(&opts.CaddyfilePath, "caddyfile", envOr("AEGIS_CADDYFILE", daemon.DefaultCaddyfilePath), "Root Caddyfile")
 	cmd.Flags().StringVar(&opts.CaddyManaged, "caddy-dir", envOr("AEGIS_CADDY_DIR", daemon.DefaultCaddyManaged), "Directory for the Caddy snippets Aegis writes")
 	cmd.Flags().StringVar(&opts.CaddyAdminSock, "caddy-admin-sock", envOr("AEGIS_CADDY_ADMIN_SOCK", daemon.DefaultCaddyAdminSock), "Caddy admin API socket")
+	cmd.Flags().StringVar(&opts.TunnelDir, "tunnel-dir", envOr("AEGIS_TUNNEL_DIR", daemon.DefaultTunnelDir), "Runtime directory of aegis-tunnel")
 	cmd.Flags().StringVar(&opts.Domain, "domain", envOr("AEGIS_DOMAIN", ""), "Server base domain (e.g. example.com)")
 	cmd.Flags().BoolVar(&opts.SkipCaddy, "skip-caddy", false, "Don't reload Caddy (local development)")
 	cmd.Annotations[annoNoDaemon] = "1"
@@ -208,7 +220,7 @@ func newStatusCmd(f *appFlags) *cobra.Command {
 				}
 				fmt.Printf("  Web panel:       https://%s (%s)\n", panel, detail)
 			} else {
-				fmt.Printf("  Web panel:       not set up (aegis init webpanel)\n")
+				fmt.Printf("  Web panel:       not set up (aegis modules install panel)\n")
 			}
 			fmt.Printf("  SSO portal:      %s\n", portalLine(status.SSO))
 			if counts, ok := resp["counts"].(map[string]any); ok {

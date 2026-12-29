@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import {
   ActivityIcon,
+  AtSignIcon,
   GlobeIcon,
   LayersIcon,
   LayoutDashboardIcon,
@@ -11,6 +12,7 @@ import {
 } from "lucide-react";
 
 import { CaddyWaiting } from "@/app/(panel)/_components/caddy-waiting";
+import { PanelCommands } from "@/app/(panel)/_components/panel-commands";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { AppShell, type NavGroup } from "@/components/kit/app-shell";
 import { AshyProvider } from "@/components/kit/ashy-context";
@@ -26,18 +28,37 @@ export const dynamic = "force-dynamic";
 
 const NAV: NavGroup[] = [
   {
-    label: "Control Plane",
     items: [
       {
         href: "/",
         label: "Overview",
         icon: <LayoutDashboardIcon aria-hidden />,
       },
+    ],
+  },
+  {
+    label: "Sites",
+    items: [
       {
         href: "/projects",
         label: "Projects",
         icon: <GlobeIcon aria-hidden />,
       },
+      {
+        href: "/domains",
+        label: "Domains",
+        icon: <AtSignIcon aria-hidden />,
+      },
+      {
+        href: "/servers",
+        label: "Servers",
+        icon: <ServerIcon aria-hidden />,
+      },
+    ],
+  },
+  {
+    label: "Access",
+    items: [
       {
         href: "/users",
         label: "Users",
@@ -51,7 +72,7 @@ const NAV: NavGroup[] = [
     ],
   },
   {
-    label: "Operations",
+    label: "System",
     items: [
       {
         href: "/audit",
@@ -69,6 +90,8 @@ const NAV: NavGroup[] = [
 
 const CRUMBS: Record<string, string> = {
   projects: "Projects",
+  domains: "Domains",
+  servers: "Servers",
   users: "Users",
   groups: "Groups",
   audit: "Logs",
@@ -142,6 +165,7 @@ export default async function PanelLayout({
         ) : null}
         {children}
         <CaddyWaiting />
+        <PanelCommands />
       </AppShell>
     </AshyProvider>
   );

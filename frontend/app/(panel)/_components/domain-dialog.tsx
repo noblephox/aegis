@@ -1,0 +1,252 @@
+"use client";
+
+import { useRef, useState } from "react";
+import { ExternalLinkIcon } from "lucide-react";
+
+import { ActionButton } from "@/components/kit/action-button";
+import { DialogError } from "@/components/kit/form-errors";
+import { LeaveGuardDialog, useCloseGuard } from "@/components/kit/leave-guard";
+import { Segmented } from "@/components/kit/segmented";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogBody,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { toast } from "@/components/ui/toast";
+import {
+  aegisApi,
+  type AegisDomain,
+  type DomainsResponse,
+} from "@/lib/aegis-api";
+import { plainSaveReason } from "@/lib/plain-error";
+import { isDomain } from "@/lib/project-check";
+
+type Dns = AegisDomain["dns"];
+
+const TOKENS = "https://dash.cloudflare.com/profile/api-tokens";
+
+/** A new domain (`name` is typed), or the Cloudflare token of one that is here. */
+export type Editing = {
+  domain: AegisDomain | null;
+  /** What a new one may be called. */
+  name?: string;
+};
+
+/** Adds a domain, or gives one that is here a Cloudflare token. */
+export function DomainDialog({
+  editing,
+  known,
+  ips,
+  returnFocus,
+  onClose,
+  onSaved,
+}: {
+  editing: Editing | null;
+  /** The domains that are here. */
+  known: string[];
+  ips: string[];
+  /** The id of the field to go back to, when no button opened it. */
+  returnFocus?: string;
+  onClose: () => void;
+  onSaved: (data: DomainsResponse, name: string) => void;
+}) {
+  const domain = editing?.domain ?? null;
+  const [name, setName] = useState("");
+  const [dns, setDns] = useState<Dns>("manual");
+  const [token, setToken] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+
+  // It opens on what is there now.
+  const [shown, setShown] = useState<Editing | null>(null);
+  if (editing && editing !== shown) {
+    setShown(editing);
+    setName(editing.name ?? "");
+    setDns(editing.domain ? "cloudflare" : "manual");
+    setToken("");
+    setError(null);
+  }
+  const title = !shown?.domain
+    ? "Add a domain"
+    : shown.domain.dns === "cloudflare"
+      ? "Change the Cloudflare token"
+      : `Connect ${shown.domain.name} to Cloudflare`;
+  const changes = [
+    ...(name.trim() !== (shown?.name ?? "") ? ["Domain"] : []),
+    ...(!shown?.domain && dns !== "manual" ? ["DNS records"] : []),
+    ...(token.trim() ? ["API token"] : []),
+  ];
+  const guard = useCloseGuard({
+    open: editing !== null,
+    onOpenChange: (open) => {
+      if (!open) onClose();
+    },
+    dirty: changes.length > 0,
+  });
+
+  async function save() {
+    if (busyRef.current) return;
+    const target = domain?.name ?? name.trim().toLowerCase().replace(/\.$/, "");
+    if (!isDomain(target)) {
+      setError("Enter the domain alone, like example.org");
+      return;
+    }
+    if (!domain && known.includes(target)) {
+      setError(`${target} is here already`);
+      return;
+    }
+    if (dns === "cloudflare" && !token.trim()) {
+      setError("Paste a Cloudflare API token");
+      return;
+    }
+    busyRef.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      const saved = await aegisApi.domainSet(target, {
+        dns,
+        new: domain === null,
+        ...(dns === "cloudflare" ? { token: token.trim() } : {}),
+      });
+      toast.add({
+        type: "success",
+        title: domain ? `The token works for ${target}` : `Added ${target}`,
+      });
+      setToken("");
+      onClose();
+      onSaved(saved, target);
+    } catch (err) {
+      setError(plainSaveReason(err));
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog
+      open={editing !== null}
+      onOpenChange={(open) => {
+        if (!open && busy) return;
+        guard.onOpenChange(open);
+      }}
+    >
+      <DialogContent
+        finalFocus={
+          returnFocus
+            ? () => document.getElementById(returnFocus) ?? true
+            : undefined
+        }
+      >
+        <form
+          className="contents"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void save();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>{title}</DialogTitle>
+          </DialogHeader>
+          <DialogBody>
+            <DialogError message={error} />
+            {shown?.domain ? null : (
+              <Field>
+                <FieldLabel htmlFor="domain-name">Domain</FieldLabel>
+                <Input
+                  id="domain-name"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="example.org"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                />
+              </Field>
+            )}
+            {shown?.domain ? null : (
+              <Field>
+                <FieldLabel id="domain-dns-label">DNS records</FieldLabel>
+                <Segmented<Dns>
+                  label="DNS records"
+                  labelledBy="domain-dns-label"
+                  value={dns}
+                  onChange={(v) => {
+                    setDns(v);
+                    setError(null);
+                  }}
+                  options={[
+                    { value: "manual", label: "I make them" },
+                    { value: "cloudflare", label: "Aegis, at Cloudflare" },
+                  ]}
+                />
+                <FieldDescription>
+                  {dns === "cloudflare"
+                    ? "Aegis makes a record for every name that a project uses, and removes only those it made."
+                    : `Point each name to ${ips[0] ?? "this server's public address"}, or all at once with one record for *.${name.trim() || "example.org"}.`}
+                </FieldDescription>
+              </Field>
+            )}
+            {dns === "cloudflare" ? (
+              <Field>
+                <FieldLabel htmlFor="domain-token">
+                  Cloudflare API token
+                </FieldLabel>
+                <Input
+                  id="domain-token"
+                  type="password"
+                  autoComplete="off"
+                  data-1p-ignore
+                  data-lpignore="true"
+                  data-bwignore
+                  value={token}
+                  onChange={(e) => setToken(e.target.value)}
+                />
+                <FieldDescription>
+                  Make one at Cloudflare under My Profile, API Tokens, with the
+                  permission Zone / DNS / Edit for this domain.
+                </FieldDescription>
+                <div>
+                  <Button
+                    variant="outline"
+                    render={
+                      <a
+                        href={TOKENS}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      />
+                    }
+                    nativeButton={false}
+                  >
+                    <ExternalLinkIcon aria-hidden />
+                    Open Cloudflare
+                  </Button>
+                </div>
+              </Field>
+            ) : null}
+          </DialogBody>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              onClick={guard.close}
+            >
+              Cancel
+            </Button>
+            <ActionButton type="submit" busy={busy}>
+              {shown?.domain ? "Check and save" : "Add domain"}
+            </ActionButton>
+          </DialogFooter>
+        </form>
+        <LeaveGuardDialog guard={guard} changes={changes} />
+      </DialogContent>
+    </Dialog>
+  );
+}

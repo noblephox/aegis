@@ -21,9 +21,11 @@ import { aegisApi, type AegisGroup } from "@/lib/aegis-api";
 import { plural } from "@/lib/format";
 
 type Members = {
+  /** The disabled ones: "u:" and a username, "p:" and a project. */
+  off: ReadonlySet<string>;
   name: string;
   users: string[];
-  projects: { domain: string; id: number | null }[];
+  projects: { name: string; id: number | null }[];
 };
 
 /** Who is in a group and which projects it opens, as `aegis groups <name>`. */
@@ -46,19 +48,27 @@ export function GroupMembersDialog({
     let gone = false;
     void (async () => {
       try {
-        const [detail, projects] = await Promise.all([
+        const [detail, projects, all] = await Promise.all([
           aegisApi.groupGet(name),
           aegisApi.projectsList(),
+          aegisApi.usersList(),
         ]);
         if (gone) return;
-        const ids = new Map(projects.managed.map((p) => [p.domain, p.id]));
+        const ids = new Map(projects.managed.map((p) => [p.name, p.id]));
+        const off = new Set([
+          ...all.users.filter((u) => !u.enabled).map((u) => `u:${u.username}`),
+          ...projects.managed
+            .filter((p) => !p.enabled)
+            .map((p) => `p:${p.name}`),
+        ]);
         setError(null);
         setMembers({
           name,
           users: detail.group.users,
-          projects: detail.group.projects.map((domain) => ({
-            domain,
-            id: ids.get(domain) ?? null,
+          off,
+          projects: detail.group.projects.map((project) => ({
+            name: project,
+            id: ids.get(project) ?? null,
           })),
         });
       } catch (err) {
@@ -114,6 +124,7 @@ export function GroupMembersDialog({
                         mono
                       >
                         {user}
+                        {ready.off.has(`u:${user}`) ? " (disabled)" : ""}
                       </EntityChip>
                     ))}
                   </OverflowList>
@@ -131,22 +142,23 @@ export function GroupMembersDialog({
                   <OverflowList
                     noun="projects"
                     lines={4}
-                    texts={ready.projects.map((p) => p.domain)}
+                    texts={ready.projects.map((p) => p.name)}
                     empty={<None />}
                   >
-                    {ready.projects.map(({ domain, id }) =>
+                    {ready.projects.map(({ name, id }) =>
                       id === null ? (
-                        <Tag key={domain} mono>
-                          {domain}
+                        <Tag key={name} mono>
+                          {name}
                         </Tag>
                       ) : (
                         <EntityChip
-                          key={domain}
+                          key={name}
                           icon={GlobeIcon}
                           href={`/projects/${id}`}
                           mono
                         >
-                          {domain}
+                          {name}
+                          {ready.off.has(`p:${name}`) ? " (disabled)" : ""}
                         </EntityChip>
                       ),
                     )}

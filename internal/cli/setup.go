@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -40,14 +41,16 @@ func newInitCmd(f *appFlags) *cobra.Command {
 	var noStart bool
 	cmd := &cobra.Command{
 		Use:   "init",
-		Short: "Set up this server: domain, database, CA (then: init webpanel, init sso)",
+		Short: "Set up this server: domain, database, CA",
 		Long: `Sets up Aegis on this server: stores the base domain, creates the database
 and the server's certificate authority, and starts aegis.service. Safe to run
 again; an existing setup is kept.
 
 The optional parts are set up separately, in any order:
-  aegis init webpanel   the web panel, for managing Aegis in a browser
-  aegis init sso        the SSO portal, for projects that use --auth sso`,
+  aegis modules install panel   the web panel, for managing Aegis in a browser
+  aegis modules install sso     the SSO portal, for projects that use --auth sso
+(aegis init webpanel and aegis init sso only register them, for running the
+containers yourself.)`,
 		Example: `  sudo aegis init
   sudo aegis init --domain example.com`,
 		Annotations: map[string]string{annoNoDaemon: "1"},
@@ -104,9 +107,9 @@ The optional parts are set up separately, in any order:
 				fmt.Println("  Service:        aegis.service running")
 			}
 			fmt.Println("\nNext, any of:")
-			fmt.Println("  sudo aegis users new            add a user")
-			fmt.Println("  sudo aegis init webpanel        manage Aegis in a browser")
-			fmt.Println("  sudo aegis init sso             SSO portal for your apps")
+			fmt.Println("  sudo aegis users new              add a user")
+			fmt.Println("  sudo aegis modules install panel  manage Aegis in a browser")
+			fmt.Println("  sudo aegis modules install sso    SSO portal for your apps")
 			return nil
 		},
 	}
@@ -255,7 +258,7 @@ func writeEnvOrPrint(path string, lines []string, keys []string, service string)
 // currentPanel returns the panel's project, or nil when it has not been set up.
 func currentPanel(cmd *cobra.Command, f *appFlags) (*projectItemResp, error) {
 	s, err := fetchStatus(cmd, f)
-	if err != nil || s.PanelDomain == "" {
+	if err != nil || s.PanelID == 0 {
 		return nil, err
 	}
 	projects, err := fetchProjects(cmd, f)
@@ -263,7 +266,7 @@ func currentPanel(cmd *cobra.Command, f *appFlags) (*projectItemResp, error) {
 		return nil, err
 	}
 	for i := range projects {
-		if projects[i].Domain == s.PanelDomain {
+		if projects[i].ID == s.PanelID {
 			return &projects[i], nil
 		}
 	}
@@ -283,7 +286,11 @@ func upstreamPort(upstream string, def int) int {
 	return def
 }
 
-func newInitWebpanelCmd(f *appFlags) *cobra.Command {
+func newInitWebpanelCmd(f *appFlags) *cobra.Command { return newSetupPanelCmd(f, nil) }
+
+// newSetupPanelCmd registers the panel; with an installer it also gets and
+// starts it (`aegis modules install panel`).
+func newSetupPanelCmd(f *appFlags, in *installer) *cobra.Command {
 	var sub, group, envPath string
 	var port int
 	cmd := &cobra.Command{
@@ -304,6 +311,12 @@ stays as it is. --group then replaces all of the panel's groups.`,
 				return err
 			}
 			target := envTarget(cmd, envPath, defaultPanelEnv)
+			if in != nil {
+				target = in.envFile()
+				if err := in.check(cmd.Context()); err != nil {
+					return err
+				}
+			}
 			if err := checkTarget(target); err != nil {
 				return err
 			}
@@ -314,7 +327,7 @@ stays as it is. --group then replaces all of the panel's groups.`,
 			}
 			defSub, defPort := "aegis", 3100
 			if cur != nil {
-				defSub, defPort = cur.Domain, upstreamPort(cur.Upstream, defPort)
+				defSub, defPort = cmp.Or(cur.Domain, defSub), upstreamPort(cur.Upstream, defPort)
 			}
 			if sub, err = askIfUnset(cmd, "subdomain", sub, "Panel subdomain", defSub); err != nil {
 				return err
@@ -324,6 +337,11 @@ stays as it is. --group then replaces all of the panel's groups.`,
 			}
 			if cur == nil {
 				if group, err = askIfUnset(cmd, "group", group, "Group allowed to use the panel", store.ReservedSudoGroup); err != nil {
+					return err
+				}
+			}
+			if in != nil {
+				if err := in.fetch(cmd.Context()); err != nil {
 					return err
 				}
 			}
@@ -355,6 +373,14 @@ stays as it is. --group then replaces all of the panel's groups.`,
 				"BACKEND_TOKEN=" + resp.BackendToken,
 				"PROXY_SECRET=" + resp.ProxySecret,
 			}
+			if in != nil { // it needs its .env to start
+				if err := upsertEnvFile(target, envMap(lines), panelEnvKeys); err != nil {
+					return err
+				}
+				if err := in.start(cmd.Context(), resp.Port); err != nil {
+					return err
+				}
+			}
 			if f.asJSON {
 				if target != "" {
 					if err := upsertEnvFile(target, envMap(lines), panelEnvKeys); err != nil {
@@ -377,24 +403,32 @@ stays as it is. --group then replaces all of the panel's groups.`,
 				fmt.Printf("  Access:       %s + any of the groups %s\n", describeAuth(p.Project), strings.Join(p.Groups, ", "))
 			}
 			if !p.Enabled {
-				fmt.Printf("  Status:       disabled, as before (turn on: sudo aegis projects enable %s)\n", p.Domain)
+				fmt.Printf("  Status:       disabled, as before (turn on: sudo aegis projects enable %s)\n", shellArg(p.Name))
 			}
 			if err := writeEnvOrPrint(target, lines, panelEnvKeys, "panel"); err != nil {
 				return err
 			}
-			fmt.Println("\nStart it: cd /opt/aegis-frontend && sudo docker compose up -d")
-			warnNotServed(cmd, p.Project)
+			if in == nil {
+				fmt.Println("\nStart it: cd /opt/aegis-frontend && sudo docker compose up -d")
+			}
+			warnNotServed(cmd, p.Project, p.NewDomains...)
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&sub, "subdomain", "", "Subdomain or full host (default aegis)")
 	cmd.Flags().IntVar(&port, "port", 0, "Local port the panel listens on (default 3100)")
 	cmd.Flags().StringVar(&group, "group", "", "Group allowed to use the panel (default sudo)")
-	cmd.Flags().StringVar(&envPath, "env", defaultPanelEnv, "The panel's .env file to write the secrets into")
+	if in == nil {
+		cmd.Flags().StringVar(&envPath, "env", defaultPanelEnv, "The panel's .env file to write the secrets into")
+	}
 	return cmd
 }
 
-func newInitSSOCmd(f *appFlags) *cobra.Command {
+func newInitSSOCmd(f *appFlags) *cobra.Command { return newSetupSSOCmd(f, nil) }
+
+// newSetupSSOCmd registers the portal; with an installer it also gets and
+// starts it (`aegis modules install sso`).
+func newSetupSSOCmd(f *appFlags, in *installer) *cobra.Command {
 	var sub, envPath string
 	var port int
 	var ttl time.Duration
@@ -419,6 +453,12 @@ password prompt, so nobody is locked out before it runs.`,
 				return err
 			}
 			target := envTarget(cmd, envPath, defaultSSOEnv)
+			if in != nil {
+				target = in.envFile()
+				if err := in.check(cmd.Context()); err != nil {
+					return err
+				}
+			}
 			if err := checkTarget(target); err != nil {
 				return err
 			}
@@ -440,6 +480,11 @@ password prompt, so nobody is locked out before it runs.`,
 			if port, err = askIntIfUnset(cmd, "port", port, "Portal port on 127.0.0.1", defPort); err != nil {
 				return err
 			}
+			if in != nil {
+				if err := in.fetch(cmd.Context()); err != nil {
+					return err
+				}
+			}
 			var resp struct {
 				Host          string   `json:"host"`
 				CookieDomain  string   `json:"cookie_domain"`
@@ -453,6 +498,14 @@ password prompt, so nobody is locked out before it runs.`,
 				"host": hostFor(sub, domain), "portal_port": port, "session_ttl_sec": int(ttl.Seconds()), "activate": noWait,
 			}, &resp); err != nil {
 				return err
+			}
+			if in != nil { // it needs its .env to start
+				if err := upsertEnvFile(target, envMap(resp.Env), ssoEnvKeys); err != nil {
+					return err
+				}
+				if err := in.start(cmd.Context(), resp.PortalPort); err != nil {
+					return err
+				}
 			}
 			if f.asJSON {
 				if target != "" {
@@ -468,15 +521,17 @@ password prompt, so nobody is locked out before it runs.`,
 			if err := writeEnvOrPrint(target, resp.Env, ssoEnvKeys, "portal"); err != nil {
 				return err
 			}
-			if resp.State == store.SSOWaiting {
-				fmt.Println("  Status:       waiting for the portal to answer")
-			}
-			fmt.Println("\nStart it: cd /opt/aegis-sso && sudo docker compose up -d")
-			if resp.State == store.SSOWaiting {
-				fmt.Println("Until it answers, people sign in at the browser's password prompt. The portal then takes over by itself.")
+			if in == nil {
+				if resp.State == store.SSOWaiting {
+					fmt.Println("  Status:       waiting for the portal to answer")
+				}
+				fmt.Println("\nStart it: cd /opt/aegis-sso && sudo docker compose up -d")
+				if resp.State == store.SSOWaiting {
+					fmt.Println("Until it answers, people sign in at the browser's password prompt. The portal then takes over by itself.")
+				}
 			}
 			fmt.Println("Then give users a password: sudo aegis users <name> --auth sso")
-			warnNotServed(cmd, store.Project{Domain: resp.Host, Enabled: true})
+			warnNotServed(cmd, store.Project{Name: "the SSO portal", Domains: []string{resp.Host}, Enabled: true})
 			return nil
 		},
 	}
@@ -484,7 +539,9 @@ password prompt, so nobody is locked out before it runs.`,
 	cmd.Flags().IntVar(&port, "port", 0, "Local port the portal listens on (default 3200)")
 	cmd.Flags().DurationVar(&ttl, "ttl", time.Duration(store.DefaultSSOSessionTTL)*time.Second, "Session lifetime (5m to 2160h)")
 	cmd.Flags().BoolVar(&noWait, "no-wait", false, "Use the portal at once, without waiting for its answer (for a portal of your own that does not send X-Aegis-Portal)")
-	cmd.Flags().StringVar(&envPath, "env", defaultSSOEnv, "The portal's .env file to write the secrets into")
+	if in == nil {
+		cmd.Flags().StringVar(&envPath, "env", defaultSSOEnv, "The portal's .env file to write the secrets into")
+	}
 	return cmd
 }
 
@@ -529,7 +586,7 @@ func newWebpanelCmd(f *appFlags) *cobra.Command {
 				})
 			}
 			if panel == "" {
-				fmt.Println("Web panel: not set up (sudo aegis init webpanel)")
+				fmt.Println("Web panel: not set up (sudo aegis modules install panel)")
 				return nil
 			}
 			statusStr := "enabled"
@@ -579,7 +636,7 @@ func portalLine(s store.SSOConfig) string {
 	case s.Enabled:
 		return fmt.Sprintf("https://%s (cookie scope %s)", s.Host, s.CookieDomain)
 	}
-	return "not set up; SSO sites use the browser's password prompt (aegis init sso)"
+	return "not set up; SSO sites use the browser's password prompt (aegis modules install sso)"
 }
 
 func newSSOCmd(f *appFlags) *cobra.Command {
@@ -596,11 +653,16 @@ func newSSOCmd(f *appFlags) *cobra.Command {
 				return printJSON(cfg)
 			}
 			if !cfg.Enabled && cfg.State != store.SSOWaiting {
-				fmt.Println("SSO portal: not set up (SSO projects use the browser's password prompt; run: sudo aegis init sso)")
+				fmt.Println("SSO portal: not set up (SSO projects use the browser's password prompt; run: sudo aegis modules install sso)")
 				return nil
 			}
 			if cfg.State == store.SSOWaiting {
-				fmt.Println("SSO portal: set up, but it does not answer yet")
+				answers := strings.HasPrefix(cfg.Reason, "The portal answers")
+				if answers {
+					fmt.Println("SSO portal: set up, but not in use yet")
+				} else {
+					fmt.Println("SSO portal: set up, but it does not answer yet")
+				}
 				if cfg.Reason != "" {
 					fmt.Printf("  Reason:           %s\n", cfg.Reason)
 				}
@@ -608,7 +670,11 @@ func newSSOCmd(f *appFlags) *cobra.Command {
 				if strings.Contains(cfg.Reason, "does not say that it is the portal") {
 					fmt.Println("  Your own portal?  use it without this check: sudo aegis init sso --no-wait")
 				}
-				fmt.Println("  Next step:        cd /opt/aegis-sso && sudo docker compose up -d (it then takes over by itself)")
+				if answers {
+					fmt.Println("  Next step:        sudo systemctl restart caddy (the portal then takes over by itself)")
+				} else {
+					fmt.Println("  Next step:        cd /opt/aegis-sso && sudo docker compose up -d (it then takes over by itself)")
+				}
 			} else {
 				fmt.Println("SSO portal: enabled")
 			}

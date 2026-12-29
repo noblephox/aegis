@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import { FileTextIcon, Trash2Icon } from "lucide-react";
 
 import { ActionButton } from "@/components/kit/action-button";
+import { ConfirmDialog } from "@/components/kit/confirm-dialog";
+import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -27,7 +29,7 @@ import {
   type LogPolicyResponse,
 } from "@/lib/aegis-api";
 import { bytes, num, plural } from "@/lib/format";
-import { plainReason, plainSaveReason } from "@/lib/plain-error";
+import { plainSaveReason, plainThrow } from "@/lib/plain-error";
 import { typedSince } from "@/lib/typed-since";
 
 type NumberKey = Exclude<keyof LogPolicy, "caddy_access_logs">;
@@ -76,6 +78,29 @@ const FIELDS: {
   },
 ];
 
+/** What is deleted as soon as shorter limits are saved. */
+function losses(was: LogPolicy, textOf: (key: NumberKey) => string) {
+  const less = (key: NumberKey) => {
+    const next = Number(textOf(key));
+    return next !== was[key] && next > 0 && (was[key] === 0 || next < was[key]);
+  };
+  return [
+    ...(less("audit_ttl_days")
+      ? [
+          `Audit entries older than ${plural(Number(textOf("audit_ttl_days")), "day")} are deleted.`,
+        ]
+      : []),
+    ...(less("audit_max_mb")
+      ? [
+          `The oldest audit entries past ${textOf("audit_max_mb")} MB are deleted.`,
+        ]
+      : []),
+    ...(less("log_ttl_days") || less("log_max_total_mb")
+      ? ["Older log files go too."]
+      : []),
+  ];
+}
+
 export function SettingsLogsCard({
   initial,
   onEdits,
@@ -94,6 +119,7 @@ export function SettingsLogsCard({
   const [access, setAccess] = useState<boolean | null>(null);
   const [errors, setErrors] = useState<Partial<Record<NumberKey, string>>>({});
   const [failure, setFailure] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
 
   const policy = logs.policy;
   const accessLogs = access ?? policy.caddy_access_logs;
@@ -109,7 +135,7 @@ export function SettingsLogsCard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [labelsKey]);
 
-  async function save() {
+  async function save(confirmed = false) {
     if (labels.length === 0) return;
     const found: typeof errors = {};
     for (const { key, min, max } of FIELDS) {
@@ -125,6 +151,10 @@ export function SettingsLogsCard({
       found.log_max_total_mb = "Must not be smaller than one file";
     setErrors(found);
     if (Object.keys(found).length > 0) return;
+    if (!confirmed && losses(policy, textOf).length > 0) {
+      setAsking(true);
+      return;
+    }
     const patch: Partial<LogPolicy> = Object.fromEntries(
       edited.map((f) => [f.key, Number(textOf(f.key))]),
     );
@@ -134,16 +164,25 @@ export function SettingsLogsCard({
       FIELDS.map((f) => [f.key, textOf(f.key)]),
     ) as Record<NumberKey, string>;
     try {
-      setLogs(await aegisApi.logsPolicyUpdate(patch));
+      const res = await aegisApi.logsPolicyUpdate(patch);
+      setLogs(res);
       setTyped((now) => typedSince(now, sent));
       setAccess((now) => (now === accessLogs ? null : now));
       setFailure(null);
-      toast.add({ type: "success", title: "Saved the log settings" });
+      toast.add({
+        type: "success",
+        title: "Saved the log settings",
+        description: res.audit_deleted
+          ? `Deleted ${plural(res.audit_deleted, "audit entry", "audit entries")}`
+          : undefined,
+      });
     } catch (err) {
       setFailure(plainSaveReason(err));
+      if (confirmed) throw plainThrow(err);
     }
   }
 
+  const [pruning, setPruning] = useState(false);
   async function prune() {
     try {
       const res = await aegisApi.logsPrune();
@@ -153,7 +192,7 @@ export function SettingsLogsCard({
         title: `Deleted ${plural(res.audit_deleted ?? 0, "audit entry", "audit entries")} and ${plural(res.files_removed ?? 0, "log file")}`,
       });
     } catch (err) {
-      toast.add({ type: "error", title: plainReason(err) });
+      throw plainThrow(err);
     }
   }
 
@@ -178,13 +217,10 @@ export function SettingsLogsCard({
           </CardDescription>
         </div>
         <div>
-          <ActionButton
-            variant="outline"
-            icon={<Trash2Icon aria-hidden />}
-            onAction={prune}
-          >
+          <Button variant="outline" onClick={() => setPruning(true)}>
+            <Trash2Icon aria-hidden />
             Delete old logs now
-          </ActionButton>
+          </Button>
         </div>
       </CardHeader>
       <CardContent className="flex-1">
@@ -255,10 +291,26 @@ export function SettingsLogsCard({
         </form>
       </CardContent>
       <CardFooter className="gap-2">
-        <ActionButton onAction={save} disabled={labels.length === 0}>
+        <ActionButton onAction={() => save()} disabled={labels.length === 0}>
           Save
         </ActionButton>
       </CardFooter>
+      <ConfirmDialog
+        open={asking}
+        onOpenChange={setAsking}
+        title="Delete old entries now?"
+        description={`${losses(policy, textOf).join(" ")} This can't be undone.`}
+        action="Save and delete"
+        onConfirm={() => save(true)}
+      />
+      <ConfirmDialog
+        open={pruning}
+        onOpenChange={setPruning}
+        title="Delete old logs now?"
+        description="Aegis deletes what is past the saved limits by itself, a little later. This does it now, and it can't be undone."
+        action="Delete old logs"
+        onConfirm={prune}
+      />
     </Card>
   );
 }

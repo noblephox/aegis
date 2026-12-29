@@ -100,9 +100,11 @@ On a new server, install Aegis and restore; no init is needed before it.`,
 			} else {
 				fmt.Println("\nStart it: sudo systemctl enable --now aegis")
 			}
-			fmt.Println("\nOn a new server, write the .env of the parts you use again:")
-			fmt.Println("  sudo aegis init webpanel")
-			fmt.Println("  sudo aegis init sso")
+			fmt.Println("\nOn a new server, install the modules you use again:")
+			fmt.Println("  sudo aegis modules install panel")
+			fmt.Println("  sudo aegis modules install sso")
+			fmt.Println("  sudo aegis modules install tunnel --endpoint <address of this server>")
+			fmt.Println("Servers that dialled the former address need a new command: sudo aegis servers token <server>")
 			return nil
 		},
 	}

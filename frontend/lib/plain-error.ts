@@ -44,6 +44,14 @@ const WORDS: [RegExp, string][] = [
     /must enable at least one auth method/i,
     "Turn on at least one sign-in method",
   ],
+  [
+    /"([^"]+)" is under none of the domains here/i,
+    "Add the domain of $1 under Domains first",
+  ],
+  [
+    /SSO project domain "([^"]+)" must be under/i,
+    "SSO works only under this server's domains. Add the domain of $1 under Domains first",
+  ],
   [/connect to caddy|caddy admin socket/i, "Caddy does not answer"],
 ];
 
@@ -60,7 +68,11 @@ export function plainReason(error: unknown): string {
   if (refused)
     return `Caddy refused this, so nothing was changed: ${caddyWords(refused[1])}`;
   const known = WORDS.find(([match]) => match.test(text));
-  const plain = known ? known[1] : text;
+  const plain = known
+    ? known[1].replace("$1", known[0].exec(text)?.[1] ?? "")
+    : text;
+  // A name stays as it is: "wiki.example.com is already registered".
+  if (/^\S+\.\S/.test(plain)) return plain;
   return plain.charAt(0).toUpperCase() + plain.slice(1);
 }
 

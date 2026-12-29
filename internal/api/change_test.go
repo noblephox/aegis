@@ -88,6 +88,10 @@ func (l *lab) caddyUp() {
 		l.t.Fatal(err)
 	}
 	l.caddy = &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/adapt" && l.refuse.Load() {
+			http.Error(w, "ambiguous site definition: x", http.StatusBadRequest)
+			return
+		}
 		if r.URL.Path != "/load" {
 			return
 		}
@@ -353,7 +357,7 @@ func TestProjectAuditNamesEveryChange(t *testing.T) {
 	l := newLab(t)
 	l.do(201, "POST", "/projects", appPublic)
 	l.do(200, "PUT", "/projects/App", `{"domain":"b.example.com","upstream":"127.0.0.1:3001","auth_mode":"protected","token_enabled":true,"groups":["ops"],"public_paths":["/api/*"]}`)
-	want := `project.update {"auth":{"from":"public","to":"token"},"domain":{"from":"app.example.com","to":"b.example.com"},` +
+	want := `project.update {"auth":{"from":"public","to":"token"},"domains":{"from":["app.example.com"],"to":["b.example.com"]},` +
 		`"groups":{"from":[],"to":["ops"]},"public_paths":{"from":[],"to":["/api/*"]},"upstream":{"from":"127.0.0.1:3000","to":"127.0.0.1:3001"}}`
 	if a := l.lastAudit(); a != want {
 		t.Fatalf("audit\n%s\nwant\n%s", a, want)
@@ -366,11 +370,11 @@ func TestProjectNamesAreUnique(t *testing.T) {
 	l.do(201, "POST", "/projects", appPublic)
 	l.do(409, "POST", "/projects", `{"name":"app","domain":"z.example.com","upstream":"127.0.0.1:3000","auth_mode":"public"}`)
 	// From before names had to be unique.
-	if _, err := l.store.CreateProject(ctx, store.ProjectInput{Name: "App", Domain: "a.example.com", Upstream: "127.0.0.1:1", AuthMode: "public"}); err != nil {
+	if _, err := l.store.CreateProject(ctx, store.ProjectInput{Name: "App", Domains: []string{"a.example.com"}, Upstream: "127.0.0.1:1", AuthMode: "public"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, m := range []string{"GET", "PUT", "DELETE"} {
-		if r := l.do(409, m, "/projects/App", `{}`); !strings.Contains(r["detail"].(string), "Use the domain: a.example.com, app.example.com") {
+		if r := l.do(409, m, "/projects/App", `{}`); !strings.Contains(r["detail"].(string), "Use a domain or the ID: 1, 2") {
 			t.Fatalf("%s: %v", m, r)
 		}
 	}
@@ -609,5 +613,22 @@ func TestWaitingTooLongForOthersSavesNothing(t *testing.T) {
 	l.syncMu.Unlock()
 	if p, _ := l.store.ListProjects(context.Background()); len(p) != 0 {
 		t.Fatal("saved all the same")
+	}
+}
+
+func TestAuditOfOneTarget(t *testing.T) {
+	l := newLab(t)
+	for _, name := range []string{"zed", "zedd"} {
+		l.do(201, "POST", "/users", `{"username":"`+name+`"}`)
+		l.do(200, "PUT", "/users/"+name, `{"note":"about zed"}`)
+	}
+	list := l.do(200, "GET", "/audit?target_type=user&target_id=zed", "")["entries"].([]any)
+	if len(list) != 2 {
+		t.Fatalf("%d entries: %v", len(list), list)
+	}
+	for _, e := range list {
+		if e.(map[string]any)["target_id"] != "zed" {
+			t.Fatal(e)
+		}
 	}
 }

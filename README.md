@@ -30,46 +30,72 @@ sudo aegis init            # asks for your base domain, e.g. example.com
 
 ### 2. Groups, users and projects
 
-`sudo aegis` opens a menu for all of this: pick a user or project, then what to change. Any command that is missing a name or a value asks for it, for example `sudo aegis projects edit`. In scripts nothing asks; pass everything as below.
+`sudo aegis` opens a full-screen app for all of this (`sudo aegis menu` has plain menus instead). Most commands that are missing a name or a value ask for it, for example `sudo aegis projects edit`. In scripts nothing asks; pass everything as below.
 
 ```sh
 sudo aegis groups new ops                # create a group (fresh server starts with none)
 sudo aegis users new                     # asks for the name and groups (optional)
 sudo aegis users alice --auth mtls -o .  # client certificate (alice.p12)
-sudo aegis users alice --auth sso        # SSO password (works via HTTP Basic Auth, or portal in step 4)
+sudo aegis users alice --auth sso        # SSO password (works via HTTP Basic Auth, or the portal in step 3)
 sudo aegis users alice --auth token      # API token
 
 # An app on 127.0.0.1:3000, for SSO users in the ops group.
 # Prints the app's .env lines (AUTH_MODE, PROXY_SECRET).
-sudo aegis projects add grafana --host grafana.example.com --upstream 127.0.0.1:3000 --auth sso --groups ops
+sudo aegis projects add grafana --domains grafana.example.com --upstream 127.0.0.1:3000 --auth sso --groups ops
 
 # Change how people sign in. --auth replaces the list, so this turns SSO off.
 sudo aegis projects edit grafana --auth mtls
 ```
 
-### 3. Optional: web panel (`/opt/aegis-frontend`)
+### 3. Optional modules
+
+The core needs none of these. Each one is independent. The panel and the portal run as Docker containers next to Aegis, at the same version; the tunnel is a service of the `aegis` program itself.
 
 ```sh
-sudo mkdir -p /opt/aegis-frontend && cd /opt/aegis-frontend
-sudo curl -fsSL https://github.com/noblephox/aegis/releases/latest/download/webpanel-docker-compose.yml -o docker-compose.yml
-sudo curl -fsSL https://github.com/noblephox/aegis/releases/latest/download/webpanel.env.example -o .env
-sudo aegis init webpanel                 # asks for subdomain, port and the group allowed in (default sudo)
-sudo docker compose up -d
+sudo aegis modules                       # what there is, and whether it runs
+sudo aegis modules install panel         # the web panel; asks for subdomain, port and the group allowed in (default sudo)
+sudo aegis modules install sso           # the SSO portal; asks for subdomain (default auth) and port
+sudo aegis modules install tunnel        # connects other servers; see below
+sudo aegis modules update                # bring them to the version of Aegis
+sudo aegis modules remove panel
 ```
 
-### 4. Optional: SSO portal (`/opt/aegis-sso`)
+Their files are in `/opt/aegis-frontend` and `/opt/aegis-sso`. Your own changes to a `docker-compose.yml` there stay.
+
+People keep the browser's password prompt until the portal answers for the first time. It then takes over by itself. Any web app of your own that follows the backend contract can replace it.
+
+**Running the containers yourself?** `aegis init webpanel` and `aegis init sso` only register the module and write its `.env`. Each release has the compose files (`webpanel-docker-compose.yml`, `sso-docker-compose.yml`).
+
+### Several domains
+
+A server can have any number of domains, and every project has its own list of names under them: those Caddy serves it at. The list has no order and can be empty; then the project stays set up, but Caddy does not serve it. The domain from `aegis init` is the primary one: the SSO portal is there, and it always stays.
 
 ```sh
-sudo mkdir -p /opt/aegis-sso && cd /opt/aegis-sso
-sudo curl -fsSL https://github.com/noblephox/aegis/releases/latest/download/sso-docker-compose.yml -o docker-compose.yml
-sudo curl -fsSL https://github.com/noblephox/aegis/releases/latest/download/sso.env.example -o .env
-sudo aegis init sso                      # asks for subdomain (default auth) and port
-sudo docker compose up -d
+sudo aegis domains                                    # every name in use, and whether it leads here
+sudo aegis domains show example.org                   # its Cloudflare token, names in use and all DNS records
+sudo aegis domains add example.org                    # you make the DNS records; Aegis says which
+sudo aegis domains add example.org --cloudflare       # Aegis makes them, with an API token (Zone / DNS / Edit)
+sudo aegis projects edit grafana --add-domain grafana.example.org
+sudo aegis projects edit grafana --remove-domain grafana.example.com
+sudo aegis projects edit grafana --domains grafana.example.org,stats.example.com   # the whole list; "" for none
 ```
 
-People keep the browser's password prompt until the portal answers for the first time. It then takes over by itself.
+Caddy gets the certificates by itself. People sign in once for all domains, and signing out ends it on all. At Cloudflare, Aegis touches only the records it made, and leaves its proxy (the orange cloud) off: behind that, client certificates never arrive.
 
-The panel and the portal are completely optional and independent: core Aegis (including `--auth sso` via HTTP Basic Auth fallback) works without either, and any custom web app implementing the backend contract can replace `aegis-sso`. `aegis webpanel status|remove` and `aegis sso status|remove` show or undo them; `aegis sso env` prints the portal's `.env` lines again.
+### Apps on other servers
+
+An app on another machine can be a project here. That machine dials out to this server, so it needs no public address, no open port and no Caddy: a box at home works. Visitors, certificates and sign-in stay on this server.
+
+```sh
+sudo aegis modules install tunnel        # once; then open its UDP port (51821) in the firewall
+sudo aegis servers add home              # prints a command to run on that machine, which works once
+sudo aegis servers                       # connected?
+sudo aegis projects add nas --domains nas.example.com --server home --upstream 127.0.0.1:5000 --auth sso --groups family
+```
+
+The other machine opens only its own addresses (127.0.0.1) for the main server. To let it reach more of its network, say so there: `sudo aegis agent allow 192.168.1.5:8080`. To update the agent, run its installer again without a token.
+
+The connection is AmneziaWG, a WireGuard that does not look like one. All traffic goes through this server, and if it is down, so are the projects on the others.
 
 ### Behind Cloudflare or a load balancer
 
@@ -100,11 +126,10 @@ curl -fsSL https://github.com/noblephox/aegis/releases/latest/download/install.s
 If you use the web panel or the SSO portal, update them too:
 
 ```sh
-cd /opt/aegis-frontend && sudo docker compose pull && sudo docker compose up -d
-cd /opt/aegis-sso && sudo docker compose pull && sudo docker compose up -d
+sudo aegis modules update
 ```
 
-To go back to an older version, name it. The installer then prints how to bring the panel and the portal to the same one; a newer panel does not work with an older server.
+To go back to an older version, name it. The installer then prints how to bring the panel and the portal to the same one; a newer panel does not work with an older server. Versions before 2.3 know one domain for each project and no other servers: projects on other servers, and all domains of a project but the first, are not reachable until you update again.
 
 ```sh
 curl -fsSL https://github.com/noblephox/aegis/releases/latest/download/install.sh | sudo bash -s -- --version v2.1.1
@@ -137,8 +162,8 @@ This starts Aegis again. The data from before is kept in a dated folder, `/var/l
    sudo aegis restore aegis-backup.enc
    ```
 
-3. If you use the web panel or the SSO portal, do steps 3 and 4 from above again. `aegis init webpanel` and `aegis init sso` keep the restored settings and write the new `.env`.
-4. Start your apps, then point the domains to the new server.
+3. If you use the web panel or the SSO portal, install them again: `sudo aegis modules install panel`, `sudo aegis modules install sso`. They keep the restored settings. With other servers, also `sudo aegis modules install tunnel --endpoint <address of the new server>`; if its address is not the former one, give each of them a new command: `sudo aegis servers token <server>`.
+4. Start your apps, then point the domains to the new server. Do not run both servers at once: with a domain at Cloudflare, both would change its records.
 
 Client certificates, passwords and API tokens go on working.
 

@@ -74,6 +74,7 @@ type SSOSession struct {
 	CreatedAt  time.Time `json:"created_at"`
 	ExpiresAt  time.Time `json:"expires_at"`
 	LastSeenAt time.Time `json:"last_seen_at"`
+	Host       string    `json:"-"` // the only site it is good for, or "": see CreateLinkedSSOSession
 }
 
 // User represents a unified Aegis identity with groups and 0..1 of each auth method.
@@ -145,7 +146,10 @@ type AuditStats struct {
 type Project struct {
 	ID           int64     `json:"id"`
 	Name         string    `json:"name"`
-	Domain       string    `json:"domain"`
+	Domain       string    `json:"domain"`  // for clients that know only one: the first of Domains, or ""
+	Domains      []string  `json:"domains"` // what Caddy serves it at, sorted; none: it is not served
+	Server       string    `json:"server"`  // where Upstream is; "" is this machine
+	ServerID     int64     `json:"-"`
 	Upstream     string    `json:"upstream"`
 	Enabled      bool      `json:"enabled"`
 	AuthMode     string    `json:"auth_mode"` // "public" | "protected"
@@ -196,7 +200,8 @@ type AuditEntry struct {
 // ProjectInput is used to create or update a managed project.
 type ProjectInput struct {
 	Name         string
-	Domain       string
+	Domains      []string // in any order; may be empty
+	Server       string   // name; "" is this machine
 	Upstream     string
 	Enabled      bool
 	AuthMode     string

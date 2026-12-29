@@ -16,11 +16,16 @@ Single-server zero-trust reverse-proxy CA and Caddy access control (`aegis` Go d
 - `internal/api/` — Unified `/api/v1/*` management API served over `/run/aegis/aegis.sock` (`SO_PEERCRED uid == 0`, actor `root`) and loopback HTTP (`BACKEND_TOKEN` + panel project's live access policy, including public mode when configured).
 - `internal/backup/` — Argon2id + XChaCha20-Poly1305 encrypted backup and restore.
 - `internal/daemon/` — Idempotent bootstrap (used by `aegis init`) and systemd daemon runner (`aegis serve`, with periodic session/audit/log pruning).
-- `internal/cli/` — Thin Cobra CLI over `/run/aegis/aegis.sock` (`--json` everywhere): setup is `aegis init`, `aegis init webpanel` (creates `sudo` or `--group` override and registers the panel as a normal editable project), `aegis init sso`; management via `aegis groups`, `aegis users`, `aegis projects`, `aegis audit`, `aegis logs`.
+- `internal/cli/` — Thin Cobra CLI over `/run/aegis/aegis.sock` (`--json` everywhere): setup is `aegis init`, `aegis init webpanel` (creates `sudo` or `--group` override and registers the panel as a normal editable project), `aegis init sso`; management via `aegis groups`, `aegis users`, `aegis projects`, `aegis audit`, `aegis logs`. Optional modules (`panel`, `sso`, `tunnel`) are installed with `aegis modules` (`modules.go`), as root through Docker; the daemon never touches Docker.
+- `tui/` — `aegis-ui`, the full-screen app that `sudo aegis` opens (Rust, ratcn): same socket and API as the CLI, and `aegis modules ... --json` for modules.
+- `internal/dns/` — Where names lead, and the records of domains managed at Cloudflare (only those Aegis made).
+- `internal/tunnel/` — Tunnel to other servers: hub (`aegis tunnel run`, own service and user), agent (`aegis agent`), AmneziaWG in user space.
+- `scripts/install-agent.sh` — Installs or updates the agent on another server.
+- `deploy.go` — Embeds the modules' compose files into the CLI.
 - `frontend/` — Optional Ashy Next.js 16 web panel + `frontend/deploy/docker-compose.yml` (`/opt/aegis-frontend`, `network_mode: host`).
 - `portal/` — Optional SSO portal: a slim Ashy Next.js 16 app (login screen, signed-in card, theme) + `portal/deploy/docker-compose.yml` (`/opt/aegis-sso`). Served on `auth.<domain>` behind `/internal/session`; it never calls the daemon (the browser posts to `/_auth/*`).
 - `scripts/install.sh` — One-line SHA-256-verified installer for `aegis` + stock Caddy (2.10 or newer; a server's own Caddy is checked, never changed) + systemd units (`--domain` optional; otherwise `sudo aegis init` asks).
-- `.github/workflows/` — CI (`ci.yml`) and Release (`release.yml`: Linux `aegis` tarballs, `install.sh`, `SHA256SUMS`, and GHCR `aegis-frontend` + `aegis-sso` images).
+- `.github/workflows/` — CI (`ci.yml`) and Release (`release.yml`: Linux tarballs with `aegis` and `aegis-ui`, `install.sh`, `install-agent.sh`, `SHA256SUMS`, and GHCR `aegis-frontend` + `aegis-sso` images).
 
 ## Rules
 
@@ -29,3 +34,11 @@ Single-server zero-trust reverse-proxy CA and Caddy access control (`aegis` Go d
 - Never run `aegis serve` as `root`; keep `/var/lib/aegis/ca.key` `0600 aegis:aegis` and `/run/aegis/aegis.sock` `0600 aegis:aegis` gated by `SO_PEERCRED uid == 0`.
 - Never commit `.db`, `.key`, `.pem`, `.p12`, `.enc`, `.env`, or machine-specific paths/hosts into this public repository.
 - Keep `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md` at the repo root identical (three real files, no symlinks).
+
+## UI (`frontend/`, `portal/`)
+
+Built with Ashy. Before building: read `frontend/VISION.md` (what the owner wants) and
+`frontend/.agents/skills/ashy/SKILL.md` (which parts to use). Before calling a new or changed screen
+done: go through `frontend/.agents/skills/ashy-align/SKILL.md` until a reviewer that did not build it
+says ready. Without that say "not aligned yet", not "done". `frontend/.ashy-version.json` names the kit
+version the panel has; the kit's files (`components/{kit,ui,widgets}`, `app/kit.css`, ...) are not patched here.

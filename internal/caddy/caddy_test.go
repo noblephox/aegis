@@ -100,7 +100,7 @@ func TestRenderStockCaddySnippets(t *testing.T) {
 	// Hybrid mTLS + SSO + token project with a public webhook path.
 	p := store.Project{
 		Name:         "Grafana",
-		Domain:       "grafana.example.com",
+		Domains:      []string{"grafana.example.com"},
 		Upstream:     "127.0.0.1:3000",
 		Enabled:      true,
 		AuthMode:     store.AuthModeProtected,
@@ -119,7 +119,7 @@ func TestRenderStockCaddySnippets(t *testing.T) {
 		"request_header -X-Auth-Method",
 		"request_header -X-Proxy-Secret",
 		"request_header -X-Aegis-*",
-		"handle /_auth/logout",
+		"@auth_api path /_auth/logout /_auth/callback",
 		"path /webhook/*",
 		"not vars_regexp {http.request.uri} `" + unclearPath + "`",
 		"header ?Strict-Transport-Security max-age=31536000",
@@ -155,7 +155,7 @@ func TestRenderStockCaddySnippets(t *testing.T) {
 
 	// mTLS-only: certificate required at the handshake, no logout route, Authorization untouched.
 	panel := store.Project{
-		Name: "Aegis Panel", Domain: "aegis.example.com", Upstream: "127.0.0.1:3100",
+		Name: "Aegis Panel", Domains: []string{"aegis.example.com"}, Upstream: "127.0.0.1:3100",
 		Enabled: true, AuthMode: store.AuthModeProtected,
 		MTLSEnabled: true, ProxySecret: "panelsecret",
 	}
@@ -167,7 +167,7 @@ func TestRenderStockCaddySnippets(t *testing.T) {
 
 	// mTLS-only with public paths must use verify_if_given so public routes can complete TLS handshake.
 	mtlsPub := store.Project{
-		Name: "Hook App", Domain: "hooks.example.com", Upstream: "127.0.0.1:3101",
+		Name: "Hook App", Domains: []string{"hooks.example.com"}, Upstream: "127.0.0.1:3101",
 		Enabled: true, AuthMode: store.AuthModeProtected,
 		MTLSEnabled: true, PublicPaths: []string{"/webhook/*"}, ProxySecret: "hooksecret",
 	}
@@ -177,7 +177,7 @@ func TestRenderStockCaddySnippets(t *testing.T) {
 	}
 
 	// Public project: stripped, but still gets the proxy secret.
-	public := store.Project{Name: "Status", Domain: "status.example.com", Upstream: "127.0.0.1:5000", Enabled: true, AuthMode: store.AuthModePublic, ProxySecret: "pubsecret"}
+	public := store.Project{Name: "Status", Domains: []string{"status.example.com"}, Upstream: "127.0.0.1:5000", Enabled: true, AuthMode: store.AuthModePublic, ProxySecret: "pubsecret"}
 	pubBlock := RenderProjectBlock(public, params, false)
 	if !strings.Contains(pubBlock, "request_header -X-Forwarded-User") || !strings.Contains(pubBlock, "header_up X-Proxy-Secret pubsecret") || strings.Contains(pubBlock, "forward_auth") {
 		t.Fatalf("unexpected public block:\n%s", pubBlock)
@@ -212,7 +212,7 @@ func TestRenderStockCaddySnippets(t *testing.T) {
 	noPortalParams := params
 	noPortalParams.SSO.Enabled = false
 	ssoOnly := store.Project{
-		Name: "Grafana", Domain: "grafana.example.com", Upstream: "127.0.0.1:3000",
+		Name: "Grafana", Domains: []string{"grafana.example.com"}, Upstream: "127.0.0.1:3000",
 		Enabled: true, AuthMode: store.AuthModeProtected,
 		SSOEnabled: true, ProxySecret: "projsecret",
 	}
@@ -334,11 +334,11 @@ exit 1
 		t.Fatal(err)
 	}
 	s := NewSyncer(caddyfile, filepath.Join(dir, "aegis"), NewClient(filepath.Join(dir, "none.sock")), false)
-	want := Want{Projects: []store.Project{{Name: "Blog", Domain: "blog.example.com", Upstream: "127.0.0.1:1", Enabled: true, AuthMode: store.AuthModePublic}}}
+	want := Want{Projects: []store.Project{{Name: "Blog", Domains: []string{"blog.example.com"}, Upstream: "127.0.0.1:1", Enabled: true, AuthMode: store.AuthModePublic}}}
 	if err := s.Sync(context.Background(), want); err == nil {
 		t.Fatal("synced without Caddy")
 	}
-	if r := s.State().Reason; !strings.Contains(r, "The site blog.example.com is in Aegis and also") || !strings.Contains(r, "projects remove blog.example.com") {
+	if r := s.State().Reason; !strings.Contains(r, "The site blog.example.com is in Aegis and also") || !strings.Contains(r, "projects edit blog.example.com --remove-domain blog.example.com") {
 		t.Fatalf("reason: %s", r)
 	}
 	want.Params.SSO = store.SSOConfig{Host: "blog.example.com"}
@@ -381,7 +381,7 @@ func TestHangingCaddyIsAskedShortlyTheSecondTime(t *testing.T) {
 		t.Fatalf("reason: %s", r)
 	}
 	var unchecked *UncheckedSiteError
-	_, err = s.Apply(context.Background(), Want{Projects: []store.Project{{Domain: "a.example.com", Enabled: true, AuthMode: store.AuthModePublic}}})
+	_, err = s.Apply(context.Background(), Want{Projects: []store.Project{{Domains: []string{"a.example.com"}, Enabled: true, AuthMode: store.AuthModePublic}}})
 	if !errors.As(err, &unchecked) || !unchecked.Hangs {
 		t.Fatalf("new site: %v", err)
 	}

@@ -4,6 +4,8 @@
  * a `key=value key2="value two"` string (`detail`). Pure functions, no React.
  */
 
+import { fullStamp } from "@/lib/format";
+
 export type DetailField = {
   key: string;
   value: string;
@@ -11,12 +13,20 @@ export type DetailField = {
   multiline: boolean;
 };
 
+/** A time as the daemon writes it. */
+const STAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/;
+
 function fieldValue(value: unknown): { value: string; multiline: boolean } {
   if (value === null || value === undefined)
     return { value: "", multiline: false };
   if (typeof value === "string")
-    return { value, multiline: value.includes("\n") };
-  if (typeof value === "number" || typeof value === "boolean")
+    return {
+      value: STAMP.test(value) ? fullStamp(value) : value,
+      multiline: value.includes("\n"),
+    };
+  if (typeof value === "boolean")
+    return { value: value ? "yes" : "no", multiline: false };
+  if (typeof value === "number")
     return { value: String(value), multiline: false };
   if (
     Array.isArray(value) &&
@@ -61,7 +71,7 @@ export function parseJsonDetails(
     return [];
   return Object.entries(parsed as Record<string, unknown>).map(
     ([key, value]) => ({
-      key,
+      key: key.replaceAll("_", " "),
       ...fieldValue(value),
     }),
   );
@@ -111,7 +121,11 @@ export function parseKeyValueDetails(
       while (i < n && !/\s/.test(raw[i])) i++;
       value = raw.slice(valueStart, i);
     }
-    fields.push({ key, value, multiline: value.includes("\n") });
+    fields.push({
+      key: key.replaceAll("_", " "),
+      value,
+      multiline: value.includes("\n"),
+    });
   }
   return fields;
 }

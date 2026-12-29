@@ -1,0 +1,19 @@
+[package]
+name = "aegis-ui"
+version = "2.3.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Full-screen terminal app for the Aegis daemon"
+license = "MIT"
+publish = false
+
+[dependencies]
+ratatui = { version = "0.30.2", default-features = false, features = ["layout-cache", "std"] }
+ratcn = { version = "0.2.0", features = ["termina"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

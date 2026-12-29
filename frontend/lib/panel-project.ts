@@ -6,6 +6,9 @@ import {
 
 /** The panel's own project, as far as a change to it can cost the panel. */
 export type PanelProject = ProjectDraft & {
+  domains: readonly string[];
+  /** "" is this server. */
+  server: string;
   upstream: string;
   public_paths: readonly string[];
 };
@@ -46,24 +49,24 @@ export function panelRisk(
   const opened =
     next.auth_mode === "public" && saved.auth_mode !== "public"
       ? [
-          `Everyone who can reach ${next.domain || "the panel"} can change users, projects and certificates, without signing in.`,
+          `Everyone who can reach the panel can change users, projects and certificates, without signing in.`,
         ]
       : [];
 
-  const sure =
-    next.auth_mode === "public"
-      ? []
-      : projectLockout(op, { ...next, domain: op?.panelDomain ?? next.domain });
+  const sure = next.auth_mode === "public" ? [] : projectLockout(op, next);
 
   const maybe: string[] = [];
-  if (next.domain !== saved.domain) {
+  const gone = saved.domains.filter((d) => !next.domains.includes(d));
+  if (gone.length > 0) {
     maybe.push(
-      `The panel moves to ${next.domain || "a new domain"}: this page stops working and you have to open the new address.`,
+      next.domains.length === 0
+        ? "The panel has no domain left, so Caddy stops serving it."
+        : `The panel no longer opens at ${gone.join(", ")}, only at ${next.domains.join(", ")}.`,
     );
   }
-  if (next.upstream !== saved.upstream) {
+  if (next.upstream !== saved.upstream || next.server !== saved.server) {
     maybe.push(
-      `Caddy looks for the panel at ${next.upstream || "a new address"}. If it does not run there, it no longer opens.`,
+      `Caddy looks for the panel at ${next.upstream || "a new address"}${next.server ? ` on ${next.server}` : ""}. If it does not run there, it no longer opens.`,
     );
   }
   if (next.auth_mode === "protected") {

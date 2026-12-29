@@ -26,11 +26,26 @@ jobs:
           CGO_ENABLED=0 go build -o /tmp/aegis ./cmd/aegis
           /tmp/aegis --help >/dev/null
       - name: Check installer syntax
-        run: bash -n scripts/install.sh
+        run: bash -n scripts/install.sh && bash -n scripts/install-agent.sh
       - name: Run govulncheck
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           govulncheck ./...
+
+  tui:
+    name: Full-screen app (fmt, clippy & tests)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tui
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Format, lint & test
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy --component rustfmt
+          cargo +stable fmt --check
+          cargo +stable clippy --locked --all-targets -- -D warnings
+          cargo +stable test --locked
 
   frontend:
     name: Optional Web Panel (typecheck, lint & next build)

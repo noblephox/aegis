@@ -295,7 +295,7 @@ func TestCLIProjectFlows(t *testing.T) {
 	mustFail(t, aegis(t, sock, "", "project", "add", "x", "--host", "x.example.com", "--upstream", "127.0.0.1:1", "--ashy"), "unknown flag: --ashy")
 	r = aegis(t, sock, "", "project", "disable", "zz-cli-test.example.com")
 	mustOK(t, r)
-	if strings.TrimSpace(r.stdout) != "Disabled project zz-cli-test.example.com" {
+	if strings.TrimSpace(r.stdout) != "Disabled project zz-cli-test" {
 		t.Fatalf("disable output: %q", r.stdout)
 	}
 	mustFail(t, aegis(t, sock, "", "project", "show", "nope.example.com"), "project nope.example.com not found")
@@ -428,7 +428,7 @@ func TestCLIProjectNamesAndChanges(t *testing.T) {
 
 	// What `projects add` needs is named when it can't be asked for.
 	mustFail(t, aegis(t, sock, "", "projects", "add"), "missing <name>")
-	mustFail(t, aegis(t, sock, "", "projects", "add", "x"), "--host is required")
+	mustFail(t, aegis(t, sock, "", "projects", "add", "x"), "--upstream is required")
 	r := aegis(t, sock, "", "projects", "add", "My Grafana", "--host", "grafana.example.com", "--upstream", "127.0.0.1:3000", "--auth", "mtls", "--groups", "ops")
 	mustOK(t, r)
 	if !strings.Contains(r.stderr, "nobody in ops has a credential") {
@@ -440,7 +440,7 @@ func TestCLIProjectNamesAndChanges(t *testing.T) {
 		mustOK(t, aegis(t, sock, "", "projects", "show", name))
 	}
 	mustOK(t, aegis(t, sock, "", "projects", "grafana"))
-	mustFail(t, aegis(t, sock, "", "projects", "edit", "nope", "--auth", "sso"), "project nope not found (projects: grafana.example.com)")
+	mustFail(t, aegis(t, sock, "", "projects", "edit", "nope", "--auth", "sso"), "project nope not found (projects: My Grafana)")
 	mustFail(t, aegis(t, sock, "", "projects", "edit", "grafana", "--auth"), "--auth needs a value: public, or any of mtls,sso,token")
 
 	// Enabling --auth sso works even without setting up the optional SSO portal (HTTP Basic Auth fallback).
@@ -453,6 +453,30 @@ func TestCLIProjectNamesAndChanges(t *testing.T) {
 	mustOK(t, r)
 	if !strings.HasPrefix(r.stdout, "No change:") {
 		t.Fatalf("repeated edit: %q", r.stdout)
+	}
+	// The domains are a list in no order, which can be empty.
+	for _, step := range []struct{ flags, want string }{
+		{"--add-domain g.example.com,grafana.example.com", "grafana.example.com -> g.example.com,grafana.example.com"},
+		{"--domains grafana.example.com,g.example.com", "No change"},
+		{"--add-domain h.example.com --remove-domain grafana.example.com", "-> g.example.com,h.example.com"},
+		{"--domains=", "g.example.com,h.example.com -> none"},
+		{"--host grafana.example.com", "none -> grafana.example.com"}, // as it was called
+	} {
+		r = aegis(t, sock, "", append([]string{"projects", "edit", "my grafana"}, strings.Fields(step.flags)...)...)
+		mustOK(t, r)
+		if !strings.Contains(strings.ReplaceAll(r.stdout, ", ", ","), step.want) {
+			t.Fatalf("%s: %q", step.flags, r.stdout)
+		}
+		if none := strings.Contains(r.stderr, "has no domains"); none != (step.flags == "--domains=") {
+			t.Fatalf("%s: %q", step.flags, r.stderr)
+		}
+	}
+	mustFail(t, aegis(t, sock, "", "projects", "edit", "grafana", "--remove-domain", "x.example.com"), "x.example.com is not a domain of My Grafana")
+	mustOK(t, aegis(t, sock, "", "projects", "add", "idle", "--upstream", "127.0.0.1:3001", "--auth", "public"))
+	r = aegis(t, sock, "", "projects", "list")
+	mustOK(t, r)
+	if !strings.Contains(r.stdout, "idle") || !strings.Contains(r.stdout, "none") {
+		t.Fatalf("list: %q", r.stdout)
 	}
 	// Adding and later removing the optional SSO portal succeeds even while grafana uses sso.
 	mustOK(t, aegis(t, sock, "", "init", "sso", "--env", filepath.Join(t.TempDir(), "sso.env")))
@@ -481,16 +505,27 @@ func TestCLISetupKeepsLaterEdits(t *testing.T) {
 	}
 }
 
-func TestFindProjectAmbiguousLabel(t *testing.T) {
+func TestFindProject(t *testing.T) {
 	projects := []projectItemResp{
-		{Project: store.Project{Name: "one", Domain: "app.example.com"}},
-		{Project: store.Project{Name: "two", Domain: "app.example.org"}},
+		{Project: store.Project{ID: 1, Name: "one", Domains: []string{"app.example.com", "uno.example.org"}}},
+		{Project: store.Project{ID: 2, Name: "two", Domains: []string{"app.example.org"}}},
+		{Project: store.Project{ID: 3, Name: "none"}},
+		{Project: store.Project{ID: 4, Name: "404"}},
+		{Project: store.Project{ID: 5, Name: "twin"}},
+		{Project: store.Project{ID: 6, Name: "Twin", Domains: []string{"twin.example.org"}}},
 	}
-	if d, ok := findProject(projects, "app"); ok {
-		t.Fatalf("ambiguous label picked %s", d)
+	for typed, want := range map[string]string{
+		"uno.example.org": "one", "APP.example.org": "two", "TWO": "two", "uno": "one", "none": "none", "3": "none",
+		"404": "4", "twin.example.org": "6",
+	} {
+		if got, ok := findProject(projects, typed); !ok || got != want {
+			t.Errorf("%s: %q %v, want %q", typed, got, ok, want)
+		}
 	}
-	if d, _ := findProject(projects, "TWO"); d != "app.example.org" {
-		t.Fatalf("name lookup: %q", d)
+	for _, typed := range []string{"app", "twin", "nope", ""} {
+		if got, ok := findProject(projects, typed); ok {
+			t.Errorf("%q picked %s", typed, got)
+		}
 	}
 }
 

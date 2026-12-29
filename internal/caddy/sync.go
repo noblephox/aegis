@@ -38,6 +38,10 @@ type Want struct {
 	Params   RenderParams
 	CAPem    []byte // content of Params.CAPemPath; nil leaves that file alone
 	Close    bool   // close all open WebSockets, whatever else changes
+
+	// Later are the projects with names that Caddy gets only later, or nil.
+	// It is asked now whether it will take them.
+	Later []store.Project
 }
 
 // Syncer writes the files Aegis manages for Caddy and makes Caddy load them.
@@ -259,6 +263,11 @@ func (s *Syncer) Apply(ctx context.Context, w Want) (*Applied, error) {
 			return nil, fmt.Errorf("read %s: %w", s.caddyfilePath, err)
 		}
 	}
+	if w.Later != nil && !s.skipReload {
+		if err := s.checkLater(ctx, w); err != nil {
+			return nil, err
+		}
+	}
 	files, err := s.stage(w)
 	if err != nil {
 		return nil, err
@@ -293,6 +302,37 @@ func (s *Syncer) Apply(ctx context.Context, w Want) (*Applied, error) {
 	}
 	s.setState(err)
 	return &Applied{s: s, files: files}, nil
+}
+
+// checkLater has Caddy read the files with w.Later in them, without running
+// them, and puts the former ones back.
+func (s *Syncer) checkLater(ctx context.Context, w Want) error {
+	w.Projects = w.Later
+	w.CAPem = nil
+	files, err := s.stage(w)
+	if err != nil {
+		return err
+	}
+	defer files.clean()
+	sites := files.newSites()
+	if err = files.swapIn(); err == nil {
+		var caddyfile []byte
+		if caddyfile, err = os.ReadFile(s.caddyfilePath); err == nil {
+			adaptCtx, cancel := context.WithTimeout(ctx, loadWait)
+			defer cancel()
+			err = s.client.Adapt(adaptCtx, caddyfile)
+		}
+	}
+	if backErr := files.swapBack(); backErr != nil {
+		s.setState(fmt.Errorf("the files of a check could not be put back: %w", backErr))
+		return errors.Join(err, backErr)
+	}
+	var refused *RefusedError
+	var unreachable *url.Error
+	if !errors.As(err, &refused) && errors.As(err, &unreachable) {
+		return &UncheckedSiteError{Sites: sites, Hangs: timedOut(err)}
+	}
+	return err
 }
 
 // Sync writes the files the database asks for and makes Caddy load them anew,
@@ -386,14 +426,14 @@ func (fs fileSet) newSites() []string {
 	return out
 }
 
-// siteNames reads the names from the "<name> {" lines of a rendered file;
+// siteNames reads the names from the "<name>[, <name>] {" lines of a rendered file;
 // "(name) {" is a snippet.
 func siteNames(file []byte) []string {
 	var out []string
 	for line := range strings.Lines(string(file)) {
 		name, ok := strings.CutSuffix(strings.TrimRight(line, "\n"), " {")
-		if ok && !strings.ContainsAny(name, " \t#(") {
-			out = append(out, name)
+		if ok && !strings.HasPrefix(name, " ") && !strings.ContainsAny(name, "\t#(") {
+			out = append(out, strings.Split(name, ", ")...)
 		}
 	}
 	return out
@@ -429,7 +469,7 @@ func (s *Syncer) explain(ctx context.Context, w Want, err error) error {
 	}
 	if m := clashRe.FindStringSubmatch(fault); m != nil {
 		site := m[1]
-		remove := "sudo aegis projects remove " + site
+		remove := "sudo aegis projects edit " + site + " --remove-domain " + site
 		if site == w.Params.SSO.Host {
 			remove = "sudo aegis sso remove"
 		}

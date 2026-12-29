@@ -23,8 +23,6 @@ export type OperatorContext = {
   groups: readonly string[];
   /** How they signed in to this request, when the proxy said. */
   method: AuthMethod | null;
-  /** The panel project's domain ("" when the panel isn't registered). */
-  panelDomain: string;
   /** Groups that may use the panel (the panel project's, or the setting's). */
   panelGroups: readonly string[];
 };
@@ -58,7 +56,6 @@ function overlaps(a: readonly string[], b: readonly string[]) {
 }
 
 export type ProjectDraft = {
-  domain: string;
   enabled: boolean;
   auth_mode: "public" | "protected";
   mtls_enabled: boolean;
@@ -79,11 +76,6 @@ export function projectLockout(
       "The panel project is disabled, so Caddy stops serving this panel.",
     );
     return reasons;
-  }
-  if (next.domain !== op.panelDomain) {
-    reasons.push(
-      `The panel moves to ${next.domain || "a new domain"}; this page stops working and you have to open the new address.`,
-    );
   }
   if (next.auth_mode === "public") return reasons;
   if (!overlaps(op.groups, next.groups)) {

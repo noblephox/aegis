@@ -68,7 +68,7 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	note := strings.TrimSpace(body.Note)
 	if utf8.RuneCountInString(note) > 500 {
-		writeErr(w, http.StatusBadRequest, "note must be <= 500 characters")
+		writeErr(w, http.StatusBadRequest, "note can have at most 500 characters")
 		return
 	}
 
@@ -113,7 +113,7 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 	if body.Note != nil {
 		note := strings.TrimSpace(*body.Note)
 		if utf8.RuneCountInString(note) > 500 {
-			writeErr(w, http.StatusBadRequest, "note must be <= 500 characters")
+			writeErr(w, http.StatusBadRequest, "note can have at most 500 characters")
 			return
 		}
 		body.Note = &note
@@ -195,7 +195,7 @@ func (s *Server) endAccess(w http.ResponseWriter, r *http.Request, method, actio
 
 func (s *Server) handleUserDelete(w http.ResponseWriter, r *http.Request) {
 	if s.endAccess(w, r, "", "user.delete", "", func(t *store.Store, u *store.User) (any, error) {
-		return nil, t.DeleteUser(r.Context(), u.Username)
+		return map[string]any{"groups": u.Groups}, t.DeleteUser(r.Context(), u.Username)
 	}) {
 		w.WriteHeader(http.StatusNoContent)
 	}
@@ -400,6 +400,10 @@ func (s *Server) issueOrRotateToken(w http.ResponseWriter, r *http.Request, repl
 	if replace {
 		action = "user.token.rotate"
 	}
+	expires := "never"
+	if expiresAt != nil {
+		expires = expiresAt.Format(time.RFC3339)
+	}
 	open := false // with the token that is replaced
 	if !s.mutate(w, r, func(t *store.Store) error {
 		var err error
@@ -413,7 +417,7 @@ func (s *Server) issueOrRotateToken(w http.ResponseWriter, r *http.Request, repl
 		if err != nil {
 			return err
 		}
-		return t.RecordAudit(ctx, actorFrom(r), action, "user", u.Username, map[string]any{"prefix": prefix})
+		return t.RecordAudit(ctx, actorFrom(r), action, "user", u.Username, map[string]any{"prefix": prefix, "expires_at": expires})
 	}) {
 		return
 	}

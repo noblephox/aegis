@@ -86,6 +86,7 @@ jobs:
       - name: Verify the installer and the agent files
         run: |
           bash -n scripts/install.sh
+          bash -n scripts/install-agent.sh
           cmp AGENTS.md CLAUDE.md
           cmp AGENTS.md GEMINI.md
       - name: Run Go vet, race tests & govulncheck
@@ -94,6 +95,11 @@ jobs:
           go test -race -count=1 -v ./...
           go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           govulncheck ./...
+      - name: Run full-screen app tests & lint
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          cargo +stable clippy --locked --all-targets --manifest-path tui/Cargo.toml -- -D warnings
+          cargo +stable test --locked --manifest-path tui/Cargo.toml
       - name: Run web panel & SSO portal tests, typecheck, lint & build
         run: |
           (cd frontend && npm ci --ignore-scripts && npm test && npm run typecheck && npm run lint && npm run build)
@@ -109,8 +115,10 @@ jobs:
         include:
           - goos: linux
             goarch: amd64
+            rust: x86_64-unknown-linux-musl
           - goos: linux
             goarch: arm64
+            rust: aarch64-unknown-linux-musl
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -128,8 +136,23 @@ jobs:
         run: |
           mkdir -p dist/pkg
           go build -trimpath -ldflags "-s -w -X main.version=${TAG}" -o dist/pkg/aegis ./cmd/aegis
+      - name: Build static aegis-ui binary
+        env:
+          TARGET: ${{ matrix.rust }}
+          AEGIS_UI_VERSION: ${{ needs.resolve-tag.outputs.tag }}
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+        run: |
+          rustup toolchain install stable --profile minimal --target "$TARGET"
+          cargo +stable build --release --locked --manifest-path tui/Cargo.toml --target "$TARGET"
+          cp "tui/target/${TARGET}/release/aegis-ui" dist/pkg/aegis-ui
+      - name: Pack
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
           cp LICENSE README.md dist/pkg/
-          tar -C dist/pkg -czf "dist/aegis-${GOOS}-${GOARCH}.tar.gz" aegis LICENSE README.md
+          tar -C dist/pkg -czf "dist/aegis-${GOOS}-${GOARCH}.tar.gz" aegis aegis-ui LICENSE README.md
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: aegis-${{ matrix.goos }}-${{ matrix.goarch }}
@@ -207,6 +230,7 @@ jobs:
       - name: Include installer, optional panel & portal compose files + SHA256SUMS
         run: |
           cp scripts/install.sh release-assets/install.sh
+          cp scripts/install-agent.sh release-assets/install-agent.sh
           cp frontend/deploy/docker-compose.yml release-assets/webpanel-docker-compose.yml
           cp frontend/deploy/.env.example release-assets/webpanel.env.example
           cp portal/deploy/docker-compose.yml release-assets/sso-docker-compose.yml

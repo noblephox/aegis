@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -56,7 +57,7 @@ func (s *Server) handleGroupCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	desc := strings.TrimSpace(body.Description)
 	if utf8.RuneCountInString(desc) > 200 {
-		writeErr(w, http.StatusBadRequest, "description must be <= 200 characters")
+		writeErr(w, http.StatusBadRequest, "description can have at most 200 characters")
 		return
 	}
 
@@ -87,7 +88,7 @@ func (s *Server) handleGroupUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	desc := strings.TrimSpace(body.Description)
 	if utf8.RuneCountInString(desc) > 200 {
-		writeErr(w, http.StatusBadRequest, "description must be <= 200 characters")
+		writeErr(w, http.StatusBadRequest, "description can have at most 200 characters")
 		return
 	}
 
@@ -153,14 +154,11 @@ func (s *Server) handleGroupDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func groupOpens(ctx context.Context, t *store.Store, g *store.GroupDetail) (bool, error) {
-	var projects []store.Project
-	for _, domain := range g.Projects {
-		p, err := t.GetProjectByDomain(ctx, domain)
-		if err != nil {
-			return false, err
-		}
-		projects = append(projects, *p)
+	projects, err := t.ListProjects(ctx)
+	if err != nil {
+		return false, err
 	}
+	projects = slices.DeleteFunc(projects, func(p store.Project) bool { return !slices.Contains(p.Groups, g.Name) })
 	if len(projects) == 0 {
 		return false, nil
 	}
@@ -309,12 +307,16 @@ func (s *Server) handleLogsPolicyPut(w http.ResponseWriter, r *http.Request) {
 			TTLDays:    next.LogTTLDays,
 		})
 	}
-	_, _ = s.store.PruneAudit(ctx, time.Now().UTC(), next.AuditTTLDays, next.AuditMaxMB)
+	deleted, _ := s.store.PruneAudit(ctx, time.Now().UTC(), next.AuditTTLDays, next.AuditMaxMB)
+	if deleted > 0 {
+		_ = s.store.RecordAudit(ctx, actorFrom(r), "logs.prune", "logs", "prune", map[string]any{"audit_deleted": deleted})
+	}
 	resp, err := s.buildLogPolicyResponse(r)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	resp["audit_deleted"] = deleted
 	writeJSON(w, http.StatusOK, resp)
 }
 

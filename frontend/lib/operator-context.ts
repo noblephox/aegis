@@ -35,7 +35,6 @@ export async function getOperatorContext(
     username: user.username,
     groups: user.groups,
     method: parseAuthMethod(method),
-    panelDomain: st.panel_domain ?? "",
     panelGroups: parseGroupList(st.panel_group),
   };
 }

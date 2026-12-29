@@ -3,12 +3,14 @@
 import { useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
+  GlobeIcon,
   KeyRoundIcon,
   LayersIcon,
   LockIcon,
   LogOutIcon,
   PauseIcon,
   PlayIcon,
+  PlusIcon,
   RotateCwIcon,
   SaveIcon,
   ShieldCheckIcon,
@@ -32,13 +34,18 @@ import {
 } from "@/lib/plain-error";
 import { ActionButton } from "@/components/kit/action-button";
 import { useNow } from "@/components/kit/ashy-context";
-import { CappedList } from "@/components/kit/capped-list";
+import {
+  CappedList,
+  ShowAllButton,
+  useCapped,
+} from "@/components/kit/capped-list";
 import { ConfirmDialog } from "@/components/kit/confirm-dialog";
 import { SetCrumb } from "@/components/kit/crumbs";
 import { Definition, DefinitionList } from "@/components/kit/definition";
 import { DialogError } from "@/components/kit/form-errors";
 import { CardGrid, CardStack } from "@/components/kit/layout";
 import { LeaveGuardDialog, useLeaveGuard } from "@/components/kit/leave-guard";
+import { LinkButton } from "@/components/kit/link-button";
 import { MultiSelect } from "@/components/kit/multi-select";
 import { PageHeader } from "@/components/kit/page-header";
 import {
@@ -47,6 +54,7 @@ import {
   type StatusLook,
 } from "@/components/kit/status-badge";
 import { Time } from "@/components/kit/time";
+import { ItemList } from "@/components/widgets/item-list";
 import { Button } from "@/components/ui/button";
 import {
   CARD_BLEED,
@@ -70,10 +78,12 @@ import {
   aegisApi,
   changedMeanwhile,
   type AegisGroup,
+  type AegisProject,
   type AegisUser,
   type CAKey,
   type SSOSession,
 } from "@/lib/aegis-api";
+import { accessOf } from "@/lib/access";
 import { browserLabel } from "@/lib/browser-label";
 import { onOldCA } from "@/lib/ca-rotation";
 import { credentialLabel, expiryState, expiryTone } from "@/lib/expiry";
@@ -128,12 +138,14 @@ export function UserDetailScreen({
   initialUser,
   initialSessions,
   availableGroups,
+  projects,
   caKeys,
   operator,
 }: {
   initialUser: AegisUser;
   initialSessions: SSOSession[];
   availableGroups: AegisGroup[];
+  projects: AegisProject[];
   /** Two of them while the Root CA is being rotated. */
   caKeys: CAKey[];
   /** The signed-in operator, for the self-lockout checks. */
@@ -299,7 +311,7 @@ export function UserDetailScreen({
             user: { ...prev.user, sso: null, active_sessions: 0 },
             sessions: [],
           }));
-          toast.add({ type: "success", title: "Turned off SSO login" });
+          toast.add({ type: "success", title: "Removed the SSO password" });
           break;
       }
       void reload();
@@ -350,6 +362,11 @@ export function UserDetailScreen({
         }
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <LinkButton
+              href={`/audit?of=${encodeURIComponent(`user:${user.username}`)}`}
+            >
+              History
+            </LinkButton>
             <Button variant="outline-danger" onClick={() => ask("user")}>
               <Trash2Icon aria-hidden />
               Delete
@@ -412,7 +429,7 @@ export function UserDetailScreen({
               <FieldDescription>
                 {groupOptions.length === 0
                   ? "There are no groups yet. Create one under Groups first."
-                  : "Without a group, every protected project is closed."}
+                  : null}
               </FieldDescription>
             </Field>
             <Field>
@@ -421,6 +438,7 @@ export function UserDetailScreen({
               </FieldLabel>
               <Input
                 id="u-note"
+                maxLength={500}
                 value={draft.note}
                 onChange={(e) => {
                   const note = e.target.value;
@@ -452,9 +470,8 @@ export function UserDetailScreen({
           </CardFooter>
         </Card>
 
-        {/* All three in one row, or one under another: never two and one. They
-          show the same rows whether or not the credential is set, so they stay
-          level. What grows (sessions) is a card below. */}
+        {/* All three in one row, or one under another: never two and one. What
+          grows (projects, sessions) is a card below. */}
         <CardGrid
           cols={3}
           className="grid-cols-1 @min-[56rem]/page:grid-cols-3"
@@ -483,22 +500,19 @@ export function UserDetailScreen({
             action={user.mtls ? "Rotate cert" : "Issue cert"}
             onAction={() => setCredential("mtls")}
             remove={user.mtls ? "Revoke" : null}
+            unset={
+              user.mtls
+                ? null
+                : "Signs in a browser or a device without a password."
+            }
             onRemove={() => ask("mtls")}
           >
-            <Definition
-              label="Serial"
-              mono={Boolean(user.mtls)}
-              className={FIRST}
-            >
-              {user.mtls ? user.mtls.serial.slice(0, 16) : "—"}
+            <Definition label="Serial" mono className={FIRST}>
+              {user.mtls?.serial.slice(0, 16)}
             </Definition>
             <Expires iso={user.mtls?.not_after} now={now} empty="—" />
             <Definition label="Last used">
-              <Time
-                iso={user.mtls?.last_used_at}
-                mode="ago"
-                empty={user.mtls ? "Never" : "—"}
-              />
+              <Time iso={user.mtls?.last_used_at} mode="ago" empty="Never" />
             </Definition>
           </CredentialCard>
 
@@ -515,26 +529,15 @@ export function UserDetailScreen({
             action={user.token ? "Rotate token" : "Issue token"}
             onAction={() => setCredential("token")}
             remove={user.token ? "Revoke" : null}
+            unset={user.token ? null : "Lets scripts and machines in."}
             onRemove={() => ask("token")}
           >
-            <Definition
-              label="Prefix"
-              mono={Boolean(user.token)}
-              className={FIRST}
-            >
-              {user.token ? `${user.token.prefix}_••••` : "—"}
+            <Definition label="Prefix" mono className={FIRST}>
+              {`${user.token?.prefix}_••••`}
             </Definition>
-            <Expires
-              iso={user.token?.expires_at}
-              now={now}
-              empty={user.token ? "Never" : "—"}
-            />
+            <Expires iso={user.token?.expires_at} now={now} empty="Never" />
             <Definition label="Last used">
-              <Time
-                iso={user.token?.last_used_at}
-                mode="ago"
-                empty={user.token ? "Never" : "—"}
-              />
+              <Time iso={user.token?.last_used_at} mode="ago" empty="Never" />
             </Definition>
           </CredentialCard>
 
@@ -545,28 +548,23 @@ export function UserDetailScreen({
             look={credentialLook(user, Boolean(user.sso), null, now)}
             action={user.sso ? "Change password" : "Set password"}
             onAction={() => setCredential("sso")}
-            remove={user.sso ? "Disable" : null}
+            remove={user.sso ? "Remove" : null}
+            unset={user.sso ? null : "Signs in with a password."}
             onRemove={() => ask("sso")}
           >
             <Definition label="Active sessions" className={FIRST}>
-              {user.sso ? (
-                <span className="tabular-nums">{sessions.length}</span>
-              ) : (
-                "—"
-              )}
+              <span className="tabular-nums">{sessions.length}</span>
             </Definition>
             <Definition label="Password set">
               <Time iso={user.sso?.updated_at} mode="ago" />
             </Definition>
             <Definition label="Last login">
-              <Time
-                iso={user.sso?.last_auth_at}
-                mode="ago"
-                empty={user.sso ? "Never" : "—"}
-              />
+              <Time iso={user.sso?.last_auth_at} mode="ago" empty="Never" />
             </Definition>
           </CredentialCard>
         </CardGrid>
+
+        <CanOpen user={user} projects={projects} />
 
         {sessions.length > 0 ? (
           <Card>
@@ -678,6 +676,57 @@ export function UserDetailScreen({
   );
 }
 
+const NEEDS: StatusLook = { tone: "warn", label: "Not yet" };
+
+/** Which protected projects this user can open, and what keeps them out. */
+function CanOpen({
+  user,
+  projects,
+}: {
+  user: AegisUser;
+  projects: AegisProject[];
+}) {
+  const now = useNow();
+  const access = accessOf(user, projects, now);
+  const capped = useCapped(access, 10);
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle as="h2">Can open</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <ItemList
+          label="Projects"
+          items={
+            user.enabled
+              ? capped.shown.map(({ project: p, needs }) => ({
+                  key: String(p.id),
+                  icon: GlobeIcon,
+                  title: p.name,
+                  detail: needs ?? p.domains.join(", "),
+                  value: needs ? <StatusBadge look={NEEDS} /> : undefined,
+                  href: `/projects/${p.id}`,
+                }))
+              : []
+          }
+          empty={
+            <p className="text-sm text-muted-foreground">
+              {!user.enabled
+                ? "Only public projects while the account is disabled."
+                : user.groups.length === 0
+                  ? "Only public projects: no groups yet."
+                  : "Only public projects: no protected one allows these groups."}
+            </p>
+          }
+        />
+        {user.enabled ? (
+          <ShowAllButton capped={capped} noun="projects" className="mt-3" />
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}
+
 const QUESTIONS: Record<
   ConfirmKind,
   { title: (name: string) => string; text: string; action: string }
@@ -708,9 +757,9 @@ const QUESTIONS: Record<
     action: "Revoke",
   },
   sso: {
-    title: (name) => `Disable SSO login for ${name}?`,
-    text: "Removes the SSO password and signs out every browser session.",
-    action: "Disable SSO",
+    title: (name) => `Remove the SSO password of ${name}?`,
+    text: "It stops working at once, and every browser session is signed out.",
+    action: "Remove password",
   },
 };
 
@@ -746,6 +795,7 @@ function CredentialCard({
   remove,
   onRemove,
   note,
+  unset,
   children,
 }: {
   kind: CredentialKind;
@@ -757,6 +807,8 @@ function CredentialCard({
   remove: string | null;
   onRemove: () => void;
   note?: string;
+  /** What it is for, while the user has none. */
+  unset: string | null;
   children: React.ReactNode;
 }) {
   return (
@@ -771,17 +823,21 @@ function CredentialCard({
         </CardAction>
       </CardHeader>
       <CardContent className="flex-1">
-        {/* The kit pairs values up on a narrow page: three of them left one alone. */}
-        <DefinitionList columns={2} className={THREE}>
-          {children}
-        </DefinitionList>
+        {unset ? (
+          <p className="text-sm text-muted-foreground">{unset}</p>
+        ) : (
+          // The kit pairs values up on a narrow page: three of them left one alone.
+          <DefinitionList columns={2} className={THREE}>
+            {children}
+          </DefinitionList>
+        )}
         {note ? (
           <p className="mt-3 text-sm text-muted-foreground">{note}</p>
         ) : null}
       </CardContent>
       <CardFooter className="mt-auto gap-2">
         <Button id={issueId(kind)} variant="outline" onClick={onAction}>
-          <RotateCwIcon aria-hidden />
+          {remove ? <RotateCwIcon aria-hidden /> : <PlusIcon aria-hidden />}
           {action}
         </Button>
         {remove ? (

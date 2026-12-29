@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 
 import { plainReason, plainSaveReason } from "@/lib/plain-error";
+import { useOpenNew } from "@/app/(panel)/_components/use-open-new";
 import { ActionButton } from "@/components/kit/action-button";
 import { useNow } from "@/components/kit/ashy-context";
 import { DataTable, type Columns } from "@/components/kit/data-table";
@@ -20,6 +21,7 @@ import { FilterBar, FilterField } from "@/components/kit/filter-bar";
 import { DialogError } from "@/components/kit/form-errors";
 import { LeaveGuardDialog, useCloseGuard } from "@/components/kit/leave-guard";
 import { MultiSelect } from "@/components/kit/multi-select";
+import { OverflowList } from "@/components/kit/overflow-list";
 import { PageHeader } from "@/components/kit/page-header";
 import { PhoneRow } from "@/components/kit/phone-row";
 import { SearchInput } from "@/components/kit/search-input";
@@ -188,6 +190,7 @@ function UserPhoneRow({
         user.groups.join(", ") || "No groups",
         ...(chips.length === 0 ? ["No credentials"] : []),
         ...(calm.length > 0 ? [calm.join(", ")] : []),
+        ...(user.note ? [user.note] : []),
       ]}
     />
   );
@@ -266,6 +269,8 @@ export function UsersScreen({
     onOpenChange: setCreateOpen,
     dirty: typed.length > 0,
   });
+
+  useOpenNew(() => setCreateOpen(true));
 
   async function refresh() {
     try {
@@ -409,7 +414,16 @@ export function UsersScreen({
         accessorKey: "username",
         header: "User",
         cell: ({ row }) => (
-          <span className="font-mono font-medium">{row.original.username}</span>
+          <div className="grid min-w-0">
+            <span className="truncate font-mono font-medium">
+              {row.original.username}
+            </span>
+            {row.original.note ? (
+              <span className="truncate text-xs text-muted-foreground">
+                {row.original.note}
+              </span>
+            ) : null}
+          </div>
         ),
       },
       {
@@ -421,13 +435,13 @@ export function UsersScreen({
             return <span className="text-muted-foreground">—</span>;
           }
           return (
-            <div className="flex flex-wrap items-center gap-1">
+            <OverflowList lines={1} noun="groups" texts={groups}>
               {groups.map((g) => (
                 <Tag key={g} mono>
                   {g}
                 </Tag>
               ))}
-            </div>
+            </OverflowList>
           );
         },
       },
@@ -561,6 +575,8 @@ export function UsersScreen({
         rowLabel={(u) => `Open ${u.username}`}
         mobileRow={(u) => <UserPhoneRow user={u} now={now} caKeys={caKeys} />}
         filters={filterBar}
+        steady={false}
+        showPageSize={filtered.length > 20}
         empty={
           activeFilters > 0 ? (
             <NoMatches what="users" />
@@ -606,7 +622,10 @@ export function UsersScreen({
                 <Input
                   id="new-user-name"
                   value={newUsername}
-                  onChange={(e) => setNewUsername(e.target.value)}
+                  onChange={(e) => {
+                    setNewUsername(e.target.value);
+                    setCreateErr(null);
+                  }}
                   placeholder="alice or billing-worker"
                 />
                 <FieldDescription>
@@ -643,6 +662,7 @@ export function UsersScreen({
                 </FieldLabel>
                 <Input
                   id="new-user-note"
+                  maxLength={500}
                   value={newNote}
                   onChange={(e) => setNewNote(e.target.value)}
                 />

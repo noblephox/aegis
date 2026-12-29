@@ -34,6 +34,7 @@ const (
 	DefaultCaddyfilePath  = "/etc/caddy/Caddyfile"
 	DefaultCaddyManaged   = "/etc/caddy/aegis"
 	DefaultCaddyAdminSock = "/run/caddy/admin.sock"
+	DefaultTunnelDir      = "/run/aegis-tunnel"
 )
 
 // Options configures the Aegis v2 daemon and bootstrap process.
@@ -48,6 +49,7 @@ type Options struct {
 	CaddyAdminSock string
 	Domain         string
 	SkipCaddy      bool
+	TunnelDir      string
 }
 
 // Bootstrap initializes the SQLite database, runtime secrets, initial Root CA,
@@ -204,6 +206,9 @@ func Run(ctx context.Context, opts Options) error {
 	if opts.CaddyAdminSock == "" {
 		opts.CaddyAdminSock = DefaultCaddyAdminSock
 	}
+	if opts.TunnelDir == "" {
+		opts.TunnelDir = DefaultTunnelDir
+	}
 
 	// Before anything is touched: a second daemon must not disturb the first.
 	if c, err := net.DialTimeout("unix", opts.SocketPath, 2*time.Second); err == nil {
@@ -271,6 +276,7 @@ func Run(ctx context.Context, opts Options) error {
 		ListenPort:     listenPort,
 		InternalSecret: internalSecret,
 		BackendToken:   backendToken,
+		TunnelDir:      opts.TunnelDir,
 	}, st, caddyClient, syncer, verifier, ssoH)
 	apiSrv.SetLogger(evtLogger)
 
@@ -333,6 +339,8 @@ func Run(ctx context.Context, opts Options) error {
 	var work sync.WaitGroup
 	work.Go(func() { apiSrv.RunSync(workCtx) })
 	work.Go(func() { apiSrv.RunPortalWatch(workCtx) })
+	work.Go(func() { apiSrv.RunDNS(workCtx) })
+	work.Go(func() { apiSrv.RunTunnel(workCtx) })
 	work.Go(func() {
 		ticker := time.NewTicker(15 * time.Minute)
 		defer ticker.Stop()

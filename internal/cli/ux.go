@@ -77,8 +77,8 @@ func stdinIsTerminal() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
 // ask prompts for a value in a terminal, with the default filled in. Without a
 // terminal it can't ask: it returns the default, or an error naming the
 // flag to pass when there is none.
-func ask(_ *cobra.Command, label, def, flag string) (string, error) {
-	if !stdinIsTerminal() {
+func ask(cmd *cobra.Command, label, def, flag string) (string, error) {
+	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON || !stdinIsTerminal() {
 		if def != "" {
 			return def, nil
 		}
@@ -108,7 +108,7 @@ func askIntIfUnset(cmd *cobra.Command, flag string, val int, label string, def i
 		if err == nil && n > 0 {
 			return n, nil
 		}
-		if !stdinIsTerminal() {
+		if asJSON, _ := cmd.Flags().GetBool("json"); asJSON || !stdinIsTerminal() {
 			return 0, fmt.Errorf("invalid %s %q", flag, raw)
 		}
 		fmt.Fprintln(os.Stderr, "Enter a number.")
@@ -178,11 +178,11 @@ func askMissingArg(cmd *cobra.Command, f *appFlags) {
 			}
 			args = []string{name}
 		} else if placeholder == "name-or-domain" {
-			domain, err := resolveProject(c, f, args[0])
+			ref, err := resolveProject(c, f, args[0])
 			if err != nil {
 				return err
 			}
-			args = []string{domain}
+			args = []string{ref}
 		}
 		return run(c, args)
 	}

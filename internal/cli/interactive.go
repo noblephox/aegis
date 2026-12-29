@@ -1,12 +1,16 @@
 package cli
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/huh"
@@ -182,6 +186,7 @@ type statusSummary struct {
 	Version     string `json:"version"`
 	Domain      string `json:"domain"`
 	PanelDomain string `json:"panel_domain"`
+	PanelID     int64  `json:"panel_project_id"` // 0: not set up
 	SSO         struct {
 		Enabled bool   `json:"enabled"`
 		State   string `json:"state"`
@@ -200,48 +205,84 @@ func fetchStatus(cmd *cobra.Command, f *appFlags) (statusSummary, error) {
 	return s, err
 }
 
-// findProject matches what people type for a project: its domain, its name in
-// any case, or the domain's first label (`aegis` for aegis.example.com) when
-// only one project has it.
-func findProject(projects []projectItemResp, name string) (string, bool) {
-	for _, p := range projects {
-		if strings.EqualFold(p.Domain, name) {
-			return p.Domain, true
+// projectRef is what a command is given for p: its name, or its ID where the
+// name would not do.
+func projectRef(projects []projectItemResp, p *projectItemResp) string {
+	_, err := strconv.Atoi(p.Name)
+	same := 0
+	for i := range projects {
+		if strings.EqualFold(projects[i].Name, p.Name) {
+			same++
 		}
 	}
-	for _, p := range projects {
-		if strings.EqualFold(p.Name, name) {
-			return p.Domain, true
-		}
+	if err == nil || same > 1 {
+		return strconv.FormatInt(p.ID, 10)
 	}
-	found := ""
-	for _, p := range projects {
-		if label, _, _ := strings.Cut(p.Domain, "."); strings.EqualFold(label, name) {
-			if found != "" {
-				return "", false
-			}
-			found = p.Domain
-		}
-	}
-	return found, found != ""
+	return p.Name
 }
 
-func resolveProject(cmd *cobra.Command, f *appFlags, name string) (string, error) {
+// findProject matches what people type for a project: one of its domains, its
+// name in any case, its ID, or the first label of a domain (`aegis` for
+// aegis.example.com) when only one project has it.
+func findProject(projects []projectItemResp, typed string) (string, bool) {
+	matches := []func(p *projectItemResp) bool{
+		func(p *projectItemResp) bool {
+			return slices.ContainsFunc(p.Domains, func(d string) bool { return strings.EqualFold(d, typed) })
+		},
+		func(p *projectItemResp) bool { return strings.EqualFold(p.Name, typed) },
+		func(p *projectItemResp) bool { return strconv.FormatInt(p.ID, 10) == typed },
+		func(p *projectItemResp) bool {
+			return slices.ContainsFunc(p.Domains, func(d string) bool {
+				label, _, _ := strings.Cut(d, ".")
+				return strings.EqualFold(label, typed)
+			})
+		},
+	}
+	for _, match := range matches {
+		var found []*projectItemResp
+		for i := range projects {
+			if match(&projects[i]) {
+				found = append(found, &projects[i])
+			}
+		}
+		if len(found) > 0 {
+			return projectRef(projects, found[0]), len(found) == 1
+		}
+	}
+	return "", false
+}
+
+func resolveProject(cmd *cobra.Command, f *appFlags, typed string) (string, error) {
 	projects, err := fetchProjects(cmd, f)
 	if err != nil {
 		return "", err
 	}
-	if domain, ok := findProject(projects, name); ok {
-		return domain, nil
+	ref, ok := findProject(projects, typed)
+	if ok {
+		return ref, nil
 	}
 	if len(projects) == 0 {
-		return "", fmt.Errorf("project %s not found (there are no projects yet)", name)
+		return "", fmt.Errorf("project %s not found (there are no projects yet)", typed)
 	}
-	domains := make([]string, len(projects))
-	for i, p := range projects {
-		domains[i] = p.Domain
+	refs := make([]string, len(projects))
+	for i := range projects {
+		refs[i] = projectRef(projects, &projects[i])
 	}
-	return "", fmt.Errorf("project %s not found (projects: %s)", name, strings.Join(domains, ", "))
+	what := "not found"
+	if ref != "" {
+		what = "can be several projects; use a domain or the ID"
+	}
+	return "", fmt.Errorf("project %s %s (projects: %s)", typed, what, strings.Join(refs, ", "))
+}
+
+// shellArg quotes s for a command line shown to people.
+func shellArg(s string) string {
+	if strings.ContainsFunc(s, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("-_./:@", r)
+	}) {
+		return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	}
+	return s
 }
 
 // ---------- pickers for missing arguments ----------
@@ -281,15 +322,15 @@ func pickProject(cmd *cobra.Command, f *appFlags, title string, extra ...choice)
 	}
 	w := 0
 	for _, p := range projects {
-		w = max(w, len(p.Domain))
+		w = max(w, len(p.Name))
 	}
 	var choices []choice
-	for _, p := range projects {
-		label := fmt.Sprintf("%-*s  auth: %s", w, p.Domain, describeAuth(p.Project))
+	for i, p := range projects {
+		label := fmt.Sprintf("%-*s  auth: %s  domains: %s", w, p.Name, describeAuth(p.Project), listOr(p.Domains, "none"))
 		if !p.Enabled {
 			label += "  (disabled)"
 		}
-		choices = append(choices, choice{label, p.Domain})
+		choices = append(choices, choice{label, projectRef(projects, &projects[i])})
 	}
 	return promptChoice(title, "", append(choices, extra...))
 }
@@ -319,8 +360,45 @@ func pickerFor(c *cobra.Command, placeholder string) func(*cobra.Command, *appFl
 		return pickProject
 	case placeholder == "name" && c.HasParent() && c.Parent().Name() == "groups":
 		return pickGroup
+	case placeholder == "domain" && c.Name() != "add":
+		return pickDomain
+	case placeholder == "server" && c.Name() != "add":
+		return pickServer
 	}
 	return nil
+}
+
+func pickDomain(cmd *cobra.Command, f *appFlags, title string, extra ...choice) (string, error) {
+	resp, err := fetchDomains(cmd, f, false)
+	if err != nil {
+		return "", err
+	}
+	var choices []choice
+	for _, d := range resp.Domains {
+		if cmd.Name() == "remove" && d.Primary { // it always stays
+			continue
+		}
+		choices = append(choices, choice{d.Name, d.Name})
+	}
+	if len(choices) == 0 {
+		return "", errors.New("there is only the primary domain, which always stays")
+	}
+	return promptChoice(title, "", append(choices, extra...))
+}
+
+func pickServer(cmd *cobra.Command, f *appFlags, title string, extra ...choice) (string, error) {
+	resp, err := fetchServers(cmd, f)
+	if err != nil {
+		return "", err
+	}
+	if len(resp.Servers) == 0 {
+		return "", errors.New("there are no other servers yet; add one with: sudo aegis servers add <server>")
+	}
+	var choices []choice
+	for _, v := range resp.Servers {
+		choices = append(choices, choice{v.Name, v.Name})
+	}
+	return promptChoice(title, "", append(choices, extra...))
 }
 
 // ---------- questions with known answers ----------
@@ -402,13 +480,13 @@ func askProjectChange(cmd *cobra.Command, f *appFlags, p store.Project) error {
 		options = append(options, choice{"Groups      " + describeGroups(p), "groups"})
 	}
 	options = append(options,
-		choice{"Upstream    " + p.Upstream, "upstream"},
-		choice{"Domain      " + p.Domain, "host"},
+		choice{"Upstream    " + describeUpstream(p), "upstream"},
+		choice{"Domains     " + listOr(p.Domains, "none"), "domains"},
 		choice{"Name        " + p.Name, "name"},
 		choice{"Open paths  " + listOr(p.PublicPaths, "none"), "public-path"},
 		choice{"Note        " + orDash(p.Note), "note"},
 	)
-	what, err := promptChoice("Change what on "+p.Domain+"?", "", options)
+	what, err := promptChoice("Change what on "+p.Name+"?", "", options)
 	if err != nil {
 		return err
 	}
@@ -435,8 +513,8 @@ func askProjectChange(cmd *cobra.Command, f *appFlags, p store.Project) error {
 		v = strings.Join(groups, ",")
 	case "upstream":
 		v, err = promptText("Upstream", "Local address to proxy to.", p.Upstream, true)
-	case "host":
-		v, err = promptText("Domain", "", p.Domain, true)
+	case "domains":
+		v, err = promptText("Domains", "Comma-separated, in any order. With none, Caddy does not serve it.", strings.Join(p.Domains, ","), false)
 	case "name":
 		v, err = promptText("Name", "", p.Name, true)
 	case "public-path":
@@ -457,7 +535,7 @@ func warnUnreachable(cmd *cobra.Command, f *appFlags, p store.Project) {
 		return
 	}
 	if len(p.Groups) == 0 {
-		fmt.Fprintf(os.Stderr, "Warning: no groups are allowed in, so nobody can open it; run: sudo aegis projects edit %s\n", p.Domain)
+		fmt.Fprintf(os.Stderr, "Warning: no groups are allowed in, so nobody can open it; run: sudo aegis projects edit %s\n", shellArg(p.Name))
 		return
 	}
 	users, err := fetchUsers(cmd, f)
@@ -545,8 +623,8 @@ func mainMenu(cmd *cobra.Command, f *appFlags) error {
 		} else if s.SSO.State == store.SSOWaiting {
 			portal = s.SSO.Host + " (does not answer yet)"
 		}
-		if s.PanelDomain != "" {
-			panel = s.PanelDomain
+		if s.PanelID != 0 {
+			panel = cmp.Or(s.PanelDomain, "no domain")
 		}
 		pick, err := promptChoice("Aegis on "+s.Domain, "Esc goes back. Every command: aegis --help", []choice{
 			{fmt.Sprintf("Users       %d", s.Counts.Users), "users"},
@@ -554,6 +632,7 @@ func mainMenu(cmd *cobra.Command, f *appFlags) error {
 			{fmt.Sprintf("Groups      %d", s.Counts.Groups), "groups"},
 			{"SSO portal  " + portal, "sso"},
 			{"Web panel   " + panel, "webpanel"},
+			{"Modules", "modules"},
 			{"Status", "status"},
 			{"Audit log", "audit"},
 			{"Quit", "quit"},
@@ -573,10 +652,10 @@ func mainMenu(cmd *cobra.Command, f *appFlags) error {
 		case "sso":
 			err = ssoMenu(f, s.SSO.Enabled || s.SSO.State == store.SSOWaiting)
 		case "webpanel":
-			if s.PanelDomain != "" {
-				err = projectMenu(cmd, f, s.PanelDomain) // an ordinary project once set up
+			if s.PanelID != 0 {
+				err = projectMenu(cmd, f, strconv.FormatInt(s.PanelID, 10)) // an ordinary project once set up
 			} else {
-				f.step("init", "webpanel")
+				f.step("modules", "install", "panel")
 			}
 		case "audit":
 			f.step("audit", "--limit", "20")
@@ -591,7 +670,7 @@ func mainMenu(cmd *cobra.Command, f *appFlags) error {
 
 func ssoMenu(f *appFlags, setUp bool) error {
 	if !setUp {
-		f.step("init", "sso")
+		f.step("modules", "install", "sso")
 		return nil
 	}
 	pick, err := promptChoice("SSO portal", "", []choice{
@@ -601,7 +680,12 @@ func ssoMenu(f *appFlags, setUp bool) error {
 		return back(err)
 	}
 	if pick == "init" {
-		f.step("init", "sso")
+		// The portal's container has to move along, when it is one of ours.
+		if _, err := os.Stat(filepath.Join(moduleByID("sso").dir(), "docker-compose.yml")); err == nil {
+			f.step("modules", "install", "sso")
+		} else {
+			f.step("init", "sso")
+		}
 	} else {
 		f.step("sso", pick)
 	}
@@ -687,32 +771,36 @@ func userActions(u store.User) []choice {
 
 func projectsMenu(cmd *cobra.Command, f *appFlags) error {
 	for {
-		domain, err := pickProject(cmd, f, "Projects", choice{"+ Add a project", newItem})
+		ref, err := pickProject(cmd, f, "Projects", choice{"+ Add a project", newItem})
 		if err != nil {
 			return back(err)
 		}
-		if domain == newItem {
+		if ref == newItem {
 			f.step("projects", "add")
 			continue
 		}
-		if err := projectMenu(cmd, f, domain); err != nil {
+		if err := projectMenu(cmd, f, ref); err != nil {
 			return err
 		}
 	}
 }
 
-// projectMenu follows the project by ID, since its domain can be edited here.
-func projectMenu(cmd *cobra.Command, f *appFlags, domain string) error {
+// projectMenu follows the project by ID, since its name can be edited here.
+func projectMenu(cmd *cobra.Command, f *appFlags, ref string) error {
 	id := int64(0)
 	for {
 		projects, err := fetchProjects(cmd, f)
 		if err != nil {
 			return err
 		}
-		var p *store.Project
+		var p *projectItemResp
 		for i := range projects {
-			if (id == 0 && projects[i].Domain == domain) || (id != 0 && projects[i].ID == id) {
-				p = &projects[i].Project
+			if id != 0 {
+				ref = strconv.FormatInt(id, 10)
+			}
+			if strconv.FormatInt(projects[i].ID, 10) == ref || (id == 0 && projectRef(projects, &projects[i]) == ref) {
+				p = &projects[i]
+				break
 			}
 		}
 		if p == nil {
@@ -723,9 +811,9 @@ func projectMenu(cmd *cobra.Command, f *appFlags, domain string) error {
 		if !p.Enabled {
 			power = choice{"Enable", "enable"}
 		}
-		pick, err := promptChoice(p.Domain, fmt.Sprintf("%s, auth: %s, groups: %s, upstream: %s",
-			enabledWord(p.Enabled), describeAuth(*p), describeGroups(*p), p.Upstream), []choice{
-			{"Change sign-in, groups or address", "edit"},
+		pick, err := promptChoice(p.Name, fmt.Sprintf("%s, domains: %s, auth: %s, groups: %s, upstream: %s",
+			enabledWord(p.Enabled), listOr(p.Domains, "none"), describeAuth(p.Project), describeGroups(p.Project), describeUpstream(p.Project)), []choice{
+			{"Change sign-in, groups or domains", "edit"},
 			{"Show the app's .env lines", "env"},
 			{"Show details and Caddyfile", "show"},
 			power,
@@ -734,7 +822,7 @@ func projectMenu(cmd *cobra.Command, f *appFlags, domain string) error {
 		if err != nil {
 			return back(err)
 		}
-		f.step("projects", pick, p.Domain)
+		f.step("projects", pick, projectRef(projects, p))
 	}
 }
 

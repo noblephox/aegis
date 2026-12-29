@@ -170,8 +170,14 @@ echo "==> Verifying Aegis SHA-256 checksum..."
   grep "  ${AEGIS_TAR}\$" SHA256SUMS | sha256sum -c -
 )
 
-tar -C "$TMPDIR" -xzf "${TMPDIR}/${AEGIS_TAR}" aegis
+tar -C "$TMPDIR" -xzf "${TMPDIR}/${AEGIS_TAR}"
 install -o root -g root -m 0755 "${TMPDIR}/aegis" /usr/local/bin/aegis
+# The full-screen app is always of the same version. Older versions have none.
+if [ -f "${TMPDIR}/aegis-ui" ]; then
+  install -o root -g root -m 0755 "${TMPDIR}/aegis-ui" /usr/local/bin/aegis-ui
+else
+  rm -f /usr/local/bin/aegis-ui
+fi
 
 RESTART_CADDY=0
 if [ -z "$CADDY_BIN" ]; then
@@ -447,6 +453,7 @@ check_caddy() {
 check_caddy
 
 VERSION_TEXT="$(/usr/local/bin/aegis --version | sed 's/.*version //')"
+systemctl try-restart aegis-tunnel.service 2>/dev/null || true # the same program
 RUNNING=0
 if systemctl is-active --quiet aegis.service; then
   echo "==> Restarting aegis.service with the new version..."
@@ -486,6 +493,13 @@ fi
 # "latest", or the tag given with --version, which has to stay in their .env.
 update_images() {
   local dir have pin
+  # An older version answers --help for a command it doesn't have, too.
+  if /usr/local/bin/aegis --help 2>/dev/null | grep -q '^  modules '; then
+    if [ -d /opt/aegis-frontend ] || [ -d /opt/aegis-sso ]; then
+      echo "Update the web panel and the SSO portal too: sudo aegis modules update"
+    fi
+    return
+  fi
   for dir in /opt/aegis-frontend /opt/aegis-sso; do
     [ -d "$dir" ] || continue
     have="$(sed -n 's/^IMAGE_TAG=//p' "${dir}/.env" 2>/dev/null | tail -n 1 || true)"
@@ -515,6 +529,6 @@ else
   echo ""
   echo "Then, as needed:"
   echo "  sudo aegis users new          # add a user"
-  echo "  sudo aegis init webpanel      # optional web panel"
-  echo "  sudo aegis init sso           # optional SSO portal"
+  echo "  sudo aegis modules install panel   # optional web panel"
+  echo "  sudo aegis modules install sso     # optional SSO portal"
 fi

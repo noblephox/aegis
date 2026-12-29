@@ -3,3 +3,9 @@
  * app/themes.css and app/kit.css) so project-local styles can extend tokens
  * and utilities without modifying shared kit rules.
  */
+
+/* A password or a token is read and typed letter by letter: the mono font
+   would draw "!=" and "==" as one sign. */
+:is(code, kbd, pre, samp, .font-mono) {
+  font-variant-ligatures: none;
+}

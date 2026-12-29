@@ -105,6 +105,8 @@ export type StatusResponse = {
     reason?: string;
     since?: string;
   };
+  /** 0: the panel is not a project here. */
+  panel_project_id: number;
   panel_domain: string;
   panel_auth_mode: "" | "public" | "protected";
   panel_group: string;
@@ -200,7 +202,12 @@ export type IssuedTokenResponse = {
 export type AegisProject = {
   id: number;
   name: string;
-  domain: string;
+  /** The names Caddy serves it at, in no order; none is fine. */
+  domains: string[];
+  /** Those that Caddy gets within a minute: their DNS records are new. */
+  new_domains?: string[];
+  /** Where the upstream is; "" is the machine Aegis runs on. */
+  server: string;
   upstream: string;
   enabled: boolean;
   auth_mode: "public" | "protected";
@@ -227,7 +234,8 @@ export type ExternalSite = {
 
 export type ProjectPayload = {
   name: string;
-  domain: string;
+  domains: string[];
+  server: string;
   upstream: string;
   enabled?: boolean;
   auth_mode: "public" | "protected";
@@ -242,6 +250,89 @@ export type ProjectPayload = {
 
 /** The fields to change; with `version`, refused (409) once it is another. */
 export type ProjectPatch = Partial<ProjectPayload> & { version?: number };
+
+/** A name that Caddy serves, and where its DNS record leads. */
+export type UsedName = {
+  host: string;
+  /** "" is the SSO portal. */
+  project: string;
+  state: "ok" | "new" | "missing" | "wrong" | "failed" | "unknown" | "off";
+  /** What to do about it. */
+  detail?: string;
+};
+
+/** What the Cloudflare token of a domain can do. */
+export type DomainToken = {
+  /** pending: it works, but the domain does not use Cloudflare yet; unknown: no answer. */
+  state: "ok" | "refused" | "readonly" | "pending" | "unknown";
+  detail?: string;
+  /** The domain at Cloudflare: this one, or the one above it. */
+  zone?: string;
+  expires_on?: string;
+  checked_at: string;
+};
+
+export type AegisDomain = {
+  name: string;
+  /** The one from the setup, which always stays. */
+  primary: boolean;
+  dns: "manual" | "cloudflare";
+  /** Only with `cloudflare`, once it was checked. */
+  cloudflare?: DomainToken;
+  hosts: UsedName[];
+};
+
+export type DomainsResponse = {
+  domains: AegisDomain[];
+  /** Names under none of the domains. */
+  other_hosts: UsedName[];
+  server_ips: string[];
+};
+
+/** A DNS record as Cloudflare has it. */
+export type DnsRecord = {
+  type: string;
+  name: string;
+  content: string;
+  priority?: number;
+  proxied: boolean;
+  /** Seconds; 1: Cloudflare chooses. */
+  ttl: number;
+  comment?: string;
+  by_aegis: boolean;
+};
+
+export type DomainDetail = {
+  domain: AegisDomain;
+  /** All of them; none without a token that works. */
+  records: DnsRecord[];
+  records_error: string;
+  server_ips: string[];
+};
+
+export type AegisServer = {
+  name: string;
+  /** Waiting: its command was not run yet; expired: not in time. */
+  state: "connected" | "offline" | "waiting" | "expired";
+  version: string;
+  last_seen?: string;
+  join_expires?: string;
+  projects: { name: string; upstream: string; error?: string }[];
+};
+
+export type ServersResponse = {
+  tunnel: {
+    enabled: boolean;
+    running: boolean;
+    port: number;
+    endpoint: string;
+    error: string;
+  };
+  servers: AegisServer[];
+};
+
+/** The command that joins a server; it works once, for an hour. */
+export type JoinCommand = { name: string; command: string; expires: string };
 
 export type AuditEntry = {
   id: number;
@@ -262,6 +353,17 @@ const withState = <T extends SSOConfig>(sso: T): T =>
   sso.state
     ? sso
     : { ...sso, state: sso.enabled ? "active" : "off", older: true };
+
+/** A daemon from before 2.3 knows one domain per project and no servers. */
+const withDomains = <T extends AegisProject>(p: T & { domain?: string }): T =>
+  p.domains
+    ? p
+    : { ...p, domains: p.domain ? [p.domain] : [], server: p.server ?? "" };
+
+const withProject = <T extends { project: AegisProject }>(res: T): T => ({
+  ...res,
+  project: withDomains(res.project),
+});
 
 export function createAegisApi(fetchFn: Fetcher) {
   return {
@@ -296,33 +398,43 @@ export function createAegisApi(fetchFn: Fetcher) {
     ssoDisable: async () =>
       withState(await fetchFn<SSOConfig>("/sso", { method: "DELETE" })),
 
-    projectsList: () =>
-      fetchFn<{ managed: AegisProject[]; external: ExternalSite[] }>(
-        "/projects",
+    projectsList: async () => {
+      const res = await fetchFn<{
+        managed: AegisProject[];
+        external: ExternalSite[];
+      }>("/projects");
+      return { ...res, managed: res.managed.map(withDomains) };
+    },
+    projectGet: async (id: string | number, revealSecret = false) =>
+      withProject(
+        await fetchFn<{ project: AegisProject }>(
+          `/projects/${segment(String(id))}${revealSecret ? "?reveal_secret=1" : ""}`,
+        ),
       ),
-    projectGet: (id: string | number, revealSecret = false) =>
-      fetchFn<{ project: AegisProject }>(
-        `/projects/${segment(String(id))}${revealSecret ? "?reveal_secret=1" : ""}`,
-      ),
-    projectCreate: (body: ProjectPayload) =>
-      fetchFn<{ project: AegisProject }>("/projects", {
-        method: "POST",
-        body: JSON.stringify(body),
-      }),
-    /** Changes only the fields it names. */
-    projectUpdate: (id: string | number, body: ProjectPatch) =>
-      fetchFn<{ project: AegisProject; notice?: string }>(
-        `/projects/${segment(String(id))}`,
-        {
-          method: "PUT",
+    projectCreate: async (body: ProjectPayload) =>
+      withProject(
+        await fetchFn<{ project: AegisProject }>("/projects", {
+          method: "POST",
           body: JSON.stringify(body),
-        },
+        }),
+      ),
+    /** Changes only the fields it names. */
+    projectUpdate: async (id: string | number, body: ProjectPatch) =>
+      withProject(
+        await fetchFn<{ project: AegisProject; notice?: string }>(
+          `/projects/${segment(String(id))}`,
+          {
+            method: "PUT",
+            body: JSON.stringify(body),
+          },
+        ),
       ),
     projectDelete: (id: string | number) =>
       fetchFn<void>(`/projects/${segment(String(id))}`, {
         method: "DELETE",
       }),
-    projectPreview: (body: ProjectPayload) =>
+    /** `id`: the project that is edited. */
+    projectPreview: (body: ProjectPayload & { id?: number }) =>
       fetchFn<{
         caddyfile_preview: string;
         env: string[];
@@ -331,6 +443,52 @@ export function createAegisApi(fetchFn: Fetcher) {
         method: "POST",
         body: JSON.stringify(body),
       }),
+
+    /** Slow with `check`: the daemon asks the DNS about every name. */
+    /** `true` looks at the DNS again first; `"names"` never waits for it. */
+    domainsList: (check: boolean | "names" = false) =>
+      fetchFn<DomainsResponse>(
+        `/domains${check === "names" ? "?check=0" : check ? "?check=1" : ""}`,
+      ),
+    /** One domain with its DNS records; `check` looks at everything again. */
+    domainGet: (name: string, check = false) =>
+      fetchFn<DomainDetail>(
+        `/domains/${segment(name)}${check ? "?check=1" : ""}`,
+      ),
+    /** Adds a domain, or changes who makes its DNS records. */
+    domainSet: (
+      name: string,
+      /** Without a token, the one that is there stays. */
+      body: {
+        dns: AegisDomain["dns"];
+        token?: string;
+        /** Refused when the domain is there already. */
+        new?: boolean;
+      },
+    ) =>
+      fetchFn<DomainsResponse>(`/domains/${segment(name)}`, {
+        method: "PUT",
+        body: JSON.stringify(body),
+      }),
+    /** The warning: records that Aegis made may still be at Cloudflare. */
+    domainDelete: (name: string) =>
+      fetchFn<{ warning: string } | undefined>(`/domains/${segment(name)}`, {
+        method: "DELETE",
+      }),
+
+    serversList: () => fetchFn<ServersResponse>("/servers"),
+    serverAdd: (name: string) =>
+      fetchFn<JoinCommand>("/servers", {
+        method: "POST",
+        body: JSON.stringify({ name }),
+      }),
+    /** A new command for a known server; it stays connected until it is run. */
+    serverToken: (name: string) =>
+      fetchFn<JoinCommand>(`/servers/${segment(name)}/token`, {
+        method: "POST",
+      }),
+    serverDelete: (name: string) =>
+      fetchFn<void>(`/servers/${segment(name)}`, { method: "DELETE" }),
 
     usersList: () => fetchFn<{ users: AegisUser[] }>("/users"),
     userGet: (username: string) =>
@@ -432,10 +590,22 @@ export function createAegisApi(fetchFn: Fetcher) {
         method: "DELETE",
       }),
 
-    auditList: (opts?: { actor?: string; limit?: number; before?: number }) =>
-      fetchFn<{ entries: AuditEntry[] }>(
-        `/audit${query({ actor: opts?.actor, limit: opts?.limit ?? 100, before: opts?.before })}`,
-      ),
+    auditList: (opts?: {
+      /** One target only, "user:alice". */
+      of?: string;
+      limit?: number;
+      before?: number;
+    }) => {
+      const [type, ...id] = (opts?.of ?? "").split(":");
+      return fetchFn<{ entries: AuditEntry[] }>(
+        `/audit${query({
+          target_type: type || undefined,
+          target_id: id.join(":") || undefined,
+          limit: opts?.limit ?? 100,
+          before: opts?.before,
+        })}`,
+      );
+    },
 
     logsPolicyGet: () => fetchFn<LogPolicyResponse>("/logs/policy"),
     logsPolicyUpdate: (body: Partial<LogPolicy>) =>

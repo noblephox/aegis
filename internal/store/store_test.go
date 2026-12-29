@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -266,8 +267,91 @@ func TestVersionsForOldDatabasesAndAuditPages(t *testing.T) {
 	if err != nil || len(page) != 500 {
 		t.Fatalf("%d entries, %v", len(page), err)
 	}
-	rest, err := st.ListAuditBefore(ctx, "root", page[499].ID, 500)
+	rest, err := st.ListAuditBefore(ctx, AuditFilter{Actor: "root"}, page[499].ID, 500)
 	if err != nil || len(rest) != 100 || rest[0].ID != page[499].ID-1 {
 		t.Fatalf("%d older entries, %v", len(rest), err)
 	}
+}
+
+func TestProjectDomainsAcrossVersions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "aegis.db")
+	open := func() *Store {
+		t.Helper()
+		st, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	ctx := context.Background()
+	st := open()
+	for name, domains := range map[string][]string{"old": {"old.example.com"}, "bare": nil, "bare2": {}, "two": {"b.example.com", "a.example.com"}} {
+		if _, err := st.CreateProject(ctx, ProjectInput{Name: name, Domains: domains, Upstream: "127.0.0.1:1", AuthMode: AuthModePublic}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// As version 2.2 leaves it: one domain in the project itself.
+	if _, err := st.pool.Exec(`DROP TABLE project_hosts`); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	for range 2 { // and it stays so
+		st = open()
+		for name, want := range map[string]string{"old": "old.example.com", "bare": "", "bare2": "", "two": "a.example.com"} {
+			p, err := st.GetProjectByNameOrDomain(ctx, name)
+			if err != nil || p.Domain != want || strings.Join(p.Domains, ",") != want {
+				t.Fatalf("%s: %+v %v", name, p, err)
+			}
+		}
+		st.Close()
+	}
+}
+
+// Going back to a version that knows only projects.domain, and coming again.
+func TestDomainsChangedByAnOlderVersion(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "aegis.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveServerJoin(ctx, "nas", "k", time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	add := func(in ProjectInput) {
+		t.Helper()
+		in.Upstream, in.AuthMode = "127.0.0.1:1", AuthModePublic
+		if _, err := st.CreateProject(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(ProjectInput{Name: "moved", Domains: []string{"a.example.com", "z.example.com"}})
+	add(ProjectInput{Name: "still", Domains: []string{"s.example.com", "t.example.com"}})
+	add(ProjectInput{Name: "far", Domains: []string{"nas.example.com"}, Server: "nas"})
+	var n int
+	if err := st.pool.QueryRow(`SELECT COUNT(*) FROM projects WHERE domain = 'nas.example.com'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("an older version would publish the project of another server here: %d %v", n, err)
+	}
+	for _, q := range []string{
+		`UPDATE projects SET domain = 'moved.example.com' WHERE name = 'moved'`,
+		`INSERT INTO projects(name, domain, upstream, enabled, is_system_panel, auth_mode, mtls_enabled, sso_enabled, token_enabled, groups_match, proxy_secret, note, created_at, updated_at)
+			SELECT 'new', 'a.example.com', upstream, enabled, 0, auth_mode, 0, 0, 0, groups_match, proxy_secret, note, created_at, updated_at FROM projects WHERE name = 'still'`,
+	} {
+		if _, err := st.pool.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		st.Close()
+		if st, err = Open(path); err != nil {
+			t.Fatal(err)
+		}
+		for name, want := range map[string]string{"moved": "moved.example.com,z.example.com", "still": "s.example.com,t.example.com", "far": "nas.example.com", "new": "a.example.com"} {
+			p, err := st.GetProjectByNameOrDomain(ctx, name)
+			if err != nil || strings.Join(p.Domains, ",") != want {
+				t.Fatalf("%s: %+v %v", name, p, err)
+			}
+		}
+	}
+	st.Close()
 }

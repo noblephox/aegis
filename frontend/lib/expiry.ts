@@ -90,8 +90,8 @@ export function shortLeft(
 }
 
 /**
- * The time left in a sentence: "expires today", "expires in 1 day",
- * "expires in 12 days", "expired today", "expired 3 days ago", "never expires".
+ * The time left in a sentence: "expires within a day", "expires in 1 day",
+ * "expires in 12 days", "expired less than a day ago", "expired 3 days ago", "never expires".
  */
 export function expiryPhrase(
   iso: string | null | undefined,
@@ -101,10 +101,10 @@ export function expiryPhrase(
   if (days === null) return "never expires";
   if (isExpired(iso, now)) {
     const ago = Math.floor((toMs(now) - Date.parse(iso as string)) / DAY_MS);
-    if (ago < 1) return "expired today";
+    if (ago < 1) return "expired less than a day ago";
     return `expired ${ago} ${ago === 1 ? "day" : "days"} ago`;
   }
-  if (days < 1) return "expires today";
+  if (days < 1) return "expires within a day";
   return `expires in ${days} ${days === 1 ? "day" : "days"}`;
 }
 

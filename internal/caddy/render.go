@@ -2,8 +2,10 @@ package caddy
 
 import (
 	"fmt"
+	"net"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/noblephox/aegis/internal/auth"
@@ -18,6 +20,12 @@ type RenderParams struct {
 	SSO            store.SSOConfig
 	LogDir         string // e.g. "/var/log/aegis"
 	LogPolicy      store.LogPolicy
+	TunnelDir      string // where aegis-tunnel makes its sockets
+}
+
+// TunnelSocket leads to the upstream of a project on another server.
+func TunnelSocket(dir string, projectID int64) string {
+	return filepath.Join(dir, fmt.Sprintf("project-%d.sock", projectID))
 }
 
 // strippedHeaders are removed from every incoming request on every site
@@ -165,7 +173,7 @@ func RenderSSOCaddy(params RenderParams) string {
 	b.WriteString("    import aegis_portal_errors\n")
 	writeHSTS(&b, "    ")
 	writeStrip(&b, "    ")
-	b.WriteString("\n    @auth_api path /_auth/login /_auth/logout\n")
+	b.WriteString("\n    @auth_api path /_auth/login /_auth/logout /_auth/handoff\n")
 	b.WriteString("    handle @auth_api {\n")
 	writeDaemonProxy(&b, "        ", params.ListenAddr, params.InternalSecret)
 	b.WriteString("    }\n\n")
@@ -192,7 +200,7 @@ func RenderProjectsCaddy(projects []store.Project, params RenderParams) string {
 	b.WriteString("# Managed by Aegis v2 — do not edit manually.\n")
 	writeErrorsSnippet(&b, "aegis_errors")
 	for _, p := range projects {
-		if !p.Enabled {
+		if !p.Enabled || len(p.Domains) == 0 {
 			continue
 		}
 		b.WriteString("\n")
@@ -203,6 +211,9 @@ func RenderProjectsCaddy(projects []store.Project, params RenderParams) string {
 
 // RenderProjectPreview renders a single project's Caddyfile snippet with secrets redacted for display.
 func RenderProjectPreview(p store.Project, params RenderParams) string {
+	if len(p.Domains) == 0 {
+		return "# Project: " + p.Name + "\n# No domains: Caddy does not serve it.\n"
+	}
 	return RenderProjectBlock(p, params, true)
 }
 
@@ -232,13 +243,22 @@ func RenderProjectBlock(p store.Project, params RenderParams, redactSecrets bool
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Project: %s\n", p.Name)
-	fmt.Fprintf(&b, "%s {\n", p.Domain)
+	fmt.Fprintf(&b, "%s {\n", strings.Join(p.Domains, ", "))
 	writeAccessLog(&b, "    ", params)
 	b.WriteString("    import aegis_errors\n")
 	writeHSTS(&b, "    ")
 
 	writeUpstream := func(indent string, stripAuthz bool) {
-		fmt.Fprintf(&b, "%sreverse_proxy %s {\n", indent, p.Upstream)
+		if p.Server == "" {
+			fmt.Fprintf(&b, "%sreverse_proxy %s {\n", indent, p.Upstream)
+		} else {
+			fmt.Fprintf(&b, "%sreverse_proxy unix/%s {\n", indent, TunnelSocket(params.TunnelDir, p.ID))
+			if host, port := splitUpstreamHostPort(p.Upstream); strings.HasPrefix(p.Upstream, "https://") {
+				// Caddy 2.11 would send the upstream's own name, which a socket hasn't.
+				fmt.Fprintf(&b, "%s    header_up Host %s\n", indent, net.JoinHostPort(host, strconv.Itoa(port)))
+				fmt.Fprintf(&b, "%s    transport http {\n%s        tls\n%s        tls_server_name %s\n%s    }\n", indent, indent, indent, host, indent)
+			}
+		}
 		writeStripSessionCookie(&b, indent+"    ")
 		fmt.Fprintf(&b, "%s    header_up -Aegis-Token\n", indent)
 		if stripAuthz {
@@ -280,7 +300,8 @@ func RenderProjectBlock(p store.Project, params RenderParams, redactSecrets bool
 
 	ssoPortalActive := params.SSO.Enabled && strings.TrimSpace(params.SSO.Host) != ""
 	if p.SSOEnabled && ssoPortalActive {
-		b.WriteString("    handle /_auth/logout {\n")
+		b.WriteString("    @auth_api path /_auth/logout /_auth/callback\n")
+		b.WriteString("    handle @auth_api {\n")
 		writeDaemonProxy(&b, "        ", params.ListenAddr, internalSecret)
 		b.WriteString("    }\n\n")
 	}
@@ -338,7 +359,7 @@ func RenderProjectBlock(p store.Project, params RenderParams, redactSecrets bool
 func EnvLines(p store.Project, includeSecret bool) []string {
 	secret := p.ProxySecret
 	if !includeSecret {
-		secret = "<hidden: aegis project env " + p.Domain + ">"
+		secret = "<hidden: aegis projects env " + p.Name + ">"
 	}
 	mode := "headers"
 	if p.AuthMode == store.AuthModePublic {

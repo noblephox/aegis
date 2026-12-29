@@ -94,6 +94,8 @@ Setup is three independent steps. Each asks for what it needs in a terminal (wit
 
 The panel and the portal don't depend on each other: SSO works without the panel and the panel without SSO. `aegis webpanel status|remove` and `aegis sso status|remove` show or undo them (then `docker compose down` in their directory).
 
+**Modules.** `aegis modules install panel|sso` does the whole step at once: it downloads the image of the same version, runs the setup above, writes the compose file (one that is there stays) and waits until the container answers. If the image can't be had, nothing has changed. `aegis modules [list]`, `update [module]` and `remove <module>` complete it. They need Docker; `aegis init webpanel` and `aegis init sso` stay for running the containers another way. State is derived, never stored: the daemon knows what is registered, `/healthz` whether it runs, `IMAGE_TAG` in its `.env` which version.
+
 ### Core: one-line installer
 
 ```sh
@@ -211,7 +213,7 @@ On every protected request, Caddy calls `forward_auth 127.0.0.1:18081` (`uri /in
 5. If authenticated as `user`:
    - Check `user.enabled == true`.
    - Check group policy: fail closed if `project.groups` or `user.groups` is empty; otherwise pass iff `user.groups` shares at least one group with `project.groups`.
-   - If group check fails for everyone found → return **`403 Forbidden`** JSON (`{"detail":"Insufficient permissions."}`), about the first one. A page load by someone found by their SSO portal session goes to `https://<sso_host>/denied?next=<encoded full URL>` instead (`302`).
+   - If group check fails for everyone found → return **`403 Forbidden`** JSON (`{"detail":"Insufficient permissions."}`), about the first one. A page load by someone found by their SSO portal session goes to `https://<sso_host>/denied?next=<encoded full URL>` instead (`302`); for a site on another domain, `next` is the handoff address (6.4).
 6. On success → return **`200 OK`** with `Cache-Control: no-store` and identity headers:
    - `X-Forwarded-User: <username>`
    - `X-Forwarded-Groups: <comma-separated sorted groups>`
@@ -301,9 +303,10 @@ auth.example.com {
     request_header -X-Auth-Method
     request_header -X-Proxy-Secret
     request_header -X-Aegis-*
-    request_header Connection `(?i)X-Forwarded-User|X-Forwarded-Groups|X-Auth-Method` ""
+    @odd_connection header_regexp Connection `(?i)x-`
+    request_header @odd_connection Connection close
 
-    @auth_api path /_auth/login /_auth/logout
+    @auth_api path /_auth/login /_auth/logout /_auth/handoff
     handle @auth_api {
         reverse_proxy 127.0.0.1:18081 {
             header_up X-Aegis-Internal-Secret <internal-secret>
@@ -344,9 +347,11 @@ grafana.example.com {
     request_header -X-Auth-Method
     request_header -X-Proxy-Secret
     request_header -X-Aegis-*
-    request_header Connection `(?i)X-Forwarded-User|X-Forwarded-Groups|X-Auth-Method` ""
+    @odd_connection header_regexp Connection `(?i)x-`
+    request_header @odd_connection Connection close
 
-    handle /_auth/logout {
+    @auth_api path /_auth/logout /_auth/callback
+    handle @auth_api {
         reverse_proxy 127.0.0.1:18081 {
             header_up X-Aegis-Internal-Secret <internal-secret>
         }
@@ -386,7 +391,7 @@ grafana.example.com {
 - When a project has **`mtls` ONLY** and **no `--public-path`** (including the default `aegis.<domain>` panel): `tls { client_auth { mode require_and_verify; trust_pool file /var/lib/aegis/ca.pem } }` (fails bad/missing certs at TLS handshake, then `forward_auth` checks revocation + user enabled + groups).
 - When a project has **`mtls` + (`sso`, `token`, or `--public-path`)**: `mode verify_if_given`.
 - When a project has **no `mtls`** (`sso` and/or `token` only): no `client_auth` block.
-- When a project has **`sso`** and the SSO portal is enabled: `handle /_auth/logout` proxies to the daemon. When the SSO portal is disabled, `/_auth/logout` is omitted and the app-facing `reverse_proxy` removes `Authorization` so HTTP Basic Auth passwords never reach the app.
+- When a project has **`sso`** and the SSO portal is enabled: `/_auth/logout` and `/_auth/callback` (6.4) are proxied to the daemon. When the SSO portal is disabled, `/_auth/logout` is omitted and the app-facing `reverse_proxy` removes `Authorization` so HTTP Basic Auth passwords never reach the app.
 - When a project has **`sso`** but no `token` and the SSO portal is enabled: `request_header @basic_auth -Authorization` runs before `forward_auth`, for passwords the browser remembers from before the SSO portal.
 - When a project has **`token`**: the app-facing `reverse_proxy` removes `Authorization`.
 - Every project: `Aegis-Token` is removed. Public paths also lose `X-Original-URL` and `X-Rewrite-URL`, which some frameworks route by.
@@ -414,6 +419,26 @@ A change that has to wait more than 16 seconds for others before it is refused (
 
 External sites written manually in `/etc/caddy/Caddyfile` are discovered read-only via `GET http://unix/config/apps/http/servers` and surfaced in both CLI and Panel.
 
+### 6.4 Domains
+
+- **Domains** (`domains`): the primary one (`settings.domain`) plus any others. None may contain another, because the session cookie of the outer one would reach the inner one.
+- **Domains of a project** (`project_hosts`): 0..50 names, in no order. Without any, the project is left out of the Caddyfile. `projects.domain` is only there for older versions (a name that can not exist for a project on another server, which an older version would publish on this one; what an older version changed there is taken over at the next start); the API field `domain` (the first by the alphabet, or `""`) is for clients that know only one. They share one Caddy site block (`a.example.com, a.example.org {`). A name belongs to one project. Every name has to be under a domain of this server; a name that a project had before that rule may stay, except with SSO. Projects go by name or ID; any of their domains finds them too.
+- **DNS** (`internal/dns`): `manual` domains are only looked up. For `cloudflare` ones Aegis keeps one record per name in use (A, or AAAA on a server without IPv4), marked in its comment with this server's `instance_id`; other records are never changed. A new name goes to Caddy only when all name servers of the domain know its record (after a minute at the latest), because a failed first try for a certificate costs another minute; Caddy checks the files with that name (`/adapt`) before the change is saved. Until then its state is `new`, and the project lists it in `new_domains`. It runs after every change and every 5 minutes, so a new public address of the server is followed too. The API token is stored in the database and never sent out again. Every round also asks Cloudflare what the token can do (`cloudflare` in the API: `ok`, `readonly`, `refused`, `pending` while the domain does not use Cloudflare's name servers, `unknown` without an answer; its zone and expiry). While it can't read, the names are looked up like those of `manual` domains. A token that can't edit is not accepted. `GET /domains/{d}` adds every DNS record of the domain, read from Cloudflare at that moment; Aegis shows them all and changes only its own. Without a `cloudflare` domain Aegis asks nobody in the background; `aegis domains` asks 1.1.1.1 for the server's own address.
+- **SSO on other domains** (`internal/sso/handoff.go`): `/internal/verify` sends the visitor to `/_auth/handoff` at the portal with a random state, which it also leaves in the cookie `aegis_handoff`. A signed-in visitor comes back to `/_auth/callback` with a code that works once, for a minute, for that host and state, and gets a session cookie for that one host. The session is bound to the host (`host`), because the code passes through an address of the site, where its app could catch it: it opens no other site. Its row has the portal's as `parent_id`: signing out anywhere deletes the family. Sites on the primary domain get no codes. A callback that fails, as with two tabs opened at once, begins again once.
+
+### 6.5 Other servers
+
+```
+visitor -> Caddy + forward_auth -> /run/aegis-tunnel/project-<id>.sock -> aegis-tunnel ==AmneziaWG/UDP==> aegis-agent -> 127.0.0.1:3000
+            (main server)                                                 (main server)                    (other server)
+```
+
+- **`aegis-tunnel.service`** (`aegis tunnel run`, `internal/tunnel/hub.go`): the only part besides Caddy with a port open to the internet, so it runs as its own user without access to the database or the CA key. It keeps nothing on disk: the daemon sends it the whole config over `control.sock` (peer UID checked: root, `aegis`, itself), looks every 2 seconds, and sends it again when it differs. It goes on working while the daemon restarts.
+- **`aegis-agent.service`** (`aegis agent run`, `internal/tunnel/agent.go`): on the other server, unprivileged. It dials out and accepts two requests from the main server: `ping`, and `open <host:port>`, which its own allow list decides (default: loopback).
+- **Wire:** AmneziaWG inside both programs, with a user-space TCP stack: no kernel module, network interface, route or root. Every main server has its own random disguise parameters.
+- **Joining:** the token holds a one-time key, the main server's public key and the address. Over the tunnel the agent sends the public key it has made itself; the daemon stores that and drops the one-time key. Tokens last an hour.
+- **Trust:** a compromised main server can open what the agents allow. A compromised other server can answer for its own projects only: it has no way to the main server but answering.
+
 ---
 
 ## 7. Storage, CA Rotation & Encrypted Backups
@@ -422,7 +447,7 @@ External sites written manually in `/etc/caddy/Caddyfile` are discovered read-on
 
 | Table | Columns |
 |---|---|
-| `settings` | `key` (PK), `value` (`domain`, `sso_enabled`, `sso_portal_waiting`, `sso_host`, `sso_session_ttl_sec`, `sso_portal_port`, `sso_portal_secret`, `internal_secret`, `backend_token`, `panel_group`, `panel_project_id`, `audit_ttl_days`, `audit_max_mb`, `log_ttl_days`, `log_max_size_mb`, `log_max_total_mb`, `caddy_access_logs`) |
+| `settings` | `key` (PK), `value` (`domain`, `sso_enabled`, `sso_portal_waiting`, `sso_host`, `sso_session_ttl_sec`, `sso_portal_port`, `sso_portal_secret`, `internal_secret`, `backend_token`, `panel_group`, `panel_project_id`, `audit_ttl_days`, `audit_max_mb`, `log_ttl_days`, `log_max_size_mb`, `log_max_total_mb`, `caddy_access_logs`, `instance_id`, `public_ipv4`) |
 | `ca_keys` | `id`, `role` (`active` \| `retiring`), `cert_pem`, `key_path`, `fingerprint`, `serial`, `not_before`, `not_after`, `created_at` |
 | `groups` | `name` (PK), `description`, `created_at` |
 | `users` | `id`, `username` (UNIQUE, `!= 'root'`), `enabled`, `note`, `version`, `created_at`, `updated_at` |
@@ -430,8 +455,11 @@ External sites written manually in `/etc/caddy/Caddyfile` are discovered read-on
 | `user_mtls` | `user_id` (PK, FK cascade — enforces 0..1), `ca_id` (FK `ca_keys`), `serial`, `fingerprint` (UNIQUE), `cert_pem`, `not_before`, `not_after`, `issued_at`, `last_used_at` |
 | `user_tokens` | `user_id` (PK, FK cascade — enforces 0..1), `prefix`, `token_hash` (UNIQUE), `expires_at`, `issued_at`, `last_used_at` |
 | `user_sso` | `user_id` (PK, FK cascade — enforces 0..1), `password_hash` (Argon2id), `updated_at`, `last_auth_at` |
-| `sso_sessions` | `id`, `user_id` (FK cascade), `token_hash` (UNIQUE), `user_agent`, `ip`, `created_at`, `expires_at`, `last_seen_at` |
-| `projects` | `id`, `name`, `domain` (UNIQUE), `upstream`, `enabled`, `auth_mode` (`public`\|`protected`), `mtls_enabled`, `sso_enabled`, `token_enabled`, `groups_match` (`any`; `all` only in old projects), `proxy_secret`, `note`, `version`, `created_at`, `updated_at` |
+| `sso_sessions` | `id`, `user_id` (FK cascade), `token_hash` (UNIQUE), `user_agent`, `ip`, `created_at`, `expires_at`, `last_seen_at`, `parent_id` and `host` (sessions on other domains, 6.4) |
+| `projects` | `id`, `name`, `domain` (UNIQUE), `upstream`, `enabled`, `auth_mode` (`public`\|`protected`), `mtls_enabled`, `sso_enabled`, `token_enabled`, `groups_match` (`any`; `all` only in old projects), `proxy_secret`, `note`, `version`, `server_id` (FK `servers`), `created_at`, `updated_at` |
+| `domains` | `name` (PK), `dns` (`manual`\|`cloudflare`), `token` (Cloudflare API token), `zone_id`, `created_at` |
+| `project_hosts` | `host` (PK), `project_id` (FK cascade) |
+| `servers` | `id`, `name` (UNIQUE), `public_key`, `join_key` (one-time token), `join_expires`, `created_at` |
 | `project_groups` | `project_id` (FK cascade), `group_name` (FK `groups`, composite PK) |
 | `project_public_paths` | `project_id` (FK cascade), `pattern` (composite PK) |
 | `audit_log` | `id`, `timestamp`, `actor` (`root` or `<username>`), `action`, `target_type`, `target_id`, `details_json` |
@@ -456,9 +484,11 @@ External sites written manually in `/etc/caddy/Caddyfile` are discovered read-on
 
 ## 8. 100% CLI ↔ Panel Feature Parity Matrix
 
-**Interactive mode.** In a terminal, `aegis`, `aegis users`, `aegis projects` and `aegis groups` open menus, and a command missing a name or a value asks for it. Each menu action runs the ordinary command and prints it first, so menus add no features of their own. Without a terminal, or with `--json`, nothing prompts: commands print help or fail naming the flag to pass. Projects can be given by domain, name, or first label (`grafana` for `grafana.example.com`) when only one matches.
+**Full-screen app.** In a terminal, `sudo aegis` opens `aegis-ui` (`tui/`, Rust with ratcn): a separate program over the same socket and API, which runs `aegis modules ...` for modules. `aegis menu`, `TERM=dumb` or `AEGIS_ACCESSIBLE=1` give the plain menus.
 
-Every command below hits the exact same `aegis` HTTP API (`/api/v1/*`) — via `/run/aegis/aegis.sock` (`actor = root`) for CLI, and via `aegis-frontend` (`actor = <panel user>`) for the web panel. All CLI commands support `--json`.
+**Interactive mode.** In a terminal, `aegis menu`, `aegis users`, `aegis projects` and `aegis groups` open menus, and most commands missing a name or a value ask for it. Each menu action runs the ordinary command and prints it first, so menus add no features of their own. Without a terminal, or with `--json`, nothing asks for a missing name or value: commands print help or fail naming the flag to pass. (In a terminal, `--json` still asks for a password and before something is deleted, unless `--yes` is given.) Projects can be given by domain, name, or first label (`grafana` for `grafana.example.com`) when only one matches.
+
+Every command below hits the exact same `aegis` HTTP API (`/api/v1/*`) — via `/run/aegis/aegis.sock` (`actor = root`) for CLI, and via `aegis-frontend` (`actor = <panel user>`) for the web panel. All CLI commands support `--json`, except those that run until stopped or draw a screen (`serve`, `tunnel run`, `agent`, `menu`).
 
 | Domain | CLI (`sudo aegis ...`) | REST API (`/api/v1/...`) | Panel Screen (`aegis-frontend`) |
 |---|---|---|---|
@@ -471,9 +501,12 @@ Every command below hits the exact same `aegis` HTTP API (`/api/v1/*`) — via `
 | **User mTLS (0..1)** | `users mtls issue <u\> [-o ...] [--days ...]`, `users mtls rotate <u\>`, `users mtls revoke <u\>` | `POST /users/{u}/mtls`, `POST /users/{u}/mtls/rotate`, `DELETE /users/{u}/mtls` | **User Detail → mTLS Card** (Issue / Rotate + one-time `.p12`/PEM download / Revoke) |
 | **User Token (0..1)** | `users token issue <u\> [--custom-file ... \| --custom -] [--expires-days ...]`, `users token rotate <u\>`, `users token revoke <u\>` | `POST /users/{u}/token`, `POST /users/{u}/token/rotate`, `DELETE /users/{u}/token` | **User Detail → Token Card** (Issue / Rotate + one-time copy / Revoke) |
 | **User SSO (0..1)** | `users sso set-password <u\>`, `users sso disable <u\>`, `users sessions <u\>`, `users logout <u\>` | `PUT/DELETE /users/{u}/sso`, `GET/DELETE /users/{u}/sessions` | **User Detail → SSO Card** (Set/Rotate password, active sessions list, Sign out / Disable) |
-| **Audit & Logs** | `audit [--actor ...] [--limit ...] [--before ...]`, `logs policy`, `logs policy set ...`, `logs prune`, `logs tail [--limit ...]` | `GET /audit` *(500 entries at most; `before=<id>` goes on with older ones)*, `GET/PUT /logs/policy`, `POST /logs/prune`, `GET /logs/events` | **Logs & Audit** (Audit + Daemon events tabs) & **Settings → Log retention** |
+| **Audit & Logs** | `audit [--actor ...] [--limit ...] [--before ...]`, `logs policy`, `logs policy set ...`, `logs prune`, `logs tail [--limit ...]` | `GET /audit` *(500 entries at most; `before=<id>` goes on with older ones; `target_type` and `target_id` pick one target)*, `GET/PUT /logs/policy`, `POST /logs/prune`, `GET /logs/events` | **Logs & Audit** (Audit + Daemon events tabs) & **Settings → Log retention** |
 | **Backup** | `backup -o <file>`, `restore <file> [-y]` *(offline)* | `POST /backup` *(encrypted download)* | **Settings → Backup** *(encrypted download)* |
 | **Web panel** | `init webpanel [--subdomain ...] [--port ...] [--group ...]`, `webpanel status`, `webpanel remove` | `POST /frontend`, `DELETE /frontend` *(root CLI Unix socket only)* | *(Bootstrapped via CLI; once created, editable like any other project in **Projects** with self-lockout warnings)* |
+| **Modules** | `modules list`, `modules install panel\|sso\|tunnel`, `modules update [<module>]`, `modules remove <module>` | *(none: the CLI drives Docker as root; the daemon never does)* | *(CLI and full-screen app only)* |
+| **Domains** | `domains [list]`, `domains show <d>`, `domains add <d> [--manual\|--cloudflare [--token-file ...]]`, `domains remove <d>`, `projects edit <p> --domains\|--add-domain\|--remove-domain ...` | `GET /domains` *(`?check=1` looks at the DNS first, `?check=0` never waits for it)*, `GET\|PUT\|DELETE /domains/{d}`; `domains` in `POST /projects`, `PUT /projects/{id}` | **Domains** *(a project's own list is in its form under **Projects**)* |
+| **Servers** | `servers [list]`, `servers add <s>`, `servers token <s>`, `servers remove <s>`; there: `agent join\|status\|allow\|deny\|leave` | `GET\|POST /servers`, `POST /servers/{s}/token`, `DELETE /servers/{s}`, `GET /tunnel`; `PUT\|DELETE /tunnel` *(root CLI only)* | **Servers** *(the tunnel itself is installed on the server: root CLI only)* |
 
 ---
 
@@ -493,10 +526,15 @@ aegis/
 │   ├── backup/              # Argon2id + XChaCha20-Poly1305 encrypted backup/restore
 │   ├── logging/             # Size/TTL rotating JSONL daemon & auth logger (/var/log/aegis/aegis.log)
 │   ├── daemon/              # Service lifecycle (Unix + loopback servers, periodic log pruner)
+│   ├── dns/                 # Where names lead, records at Cloudflare
+│   ├── tunnel/              # Tunnel to other servers: hub and agent (AmneziaWG)
+│   ├── peercred/            # Who is at the other end of a Unix socket
 │   └── cli/                 # Cobra thin CLI client over /run/aegis/aegis.sock
+├── tui/                     # aegis-ui, the full-screen app (Rust)
 ├── frontend/                # Optional Ashy Next.js 16 web panel + deploy/ (aegis-frontend image)
 ├── portal/                  # Optional Ashy Next.js 16 SSO login app + deploy/ (aegis-sso image)
 ├── scripts/
+│   ├── install-agent.sh     # Installs the agent on another server
 │   └── install.sh           # One-line SHA-256-verified installer (aegis + stock caddy + systemd)
 ├── docs/                    # Updated v2 documentation
 └── .github/workflows/       # CI (go test -race, panel + portal lint/typecheck/build) + Release (binaries + GHCR images)

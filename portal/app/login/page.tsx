@@ -11,7 +11,7 @@ import {
   safeReturnUrl,
 } from "@/lib/auth";
 import { getAuthMethod, getOperator } from "@/lib/operator";
-import { fromProxy } from "@/lib/proxy-trust";
+import { ownPath, publicOriginFrom } from "@/lib/public-origin";
 
 export const metadata: Metadata = {
   title: "Sign in",
@@ -26,50 +26,6 @@ export const metadata: Metadata = {
  *   redirects to the portal with the validated `next` return URL.
  * - In `proxy` mode with local `/login`: renders `<LoginScreen>` posting to `AUTH_LOGIN_ENDPOINT`.
  */
-function publicOriginFrom(incoming: Headers): string | null {
-  const trusted = fromProxy(incoming);
-  const forwardedHost = trusted
-    ? (incoming.get("x-forwarded-host")?.split(",")[0]?.trim() ?? "")
-    : "";
-  const host =
-    forwardedHost || (incoming.get("host")?.split(",")[0]?.trim() ?? "");
-  if (!host || /[\s/\\@?]/.test(host)) return null;
-
-  const lowerHost = host.toLowerCase();
-  const rawProto = trusted ? (incoming.get("x-forwarded-proto") ?? "") : "";
-  const firstProto = rawProto.split(",")[0]?.trim().toLowerCase();
-  let proto: "http" | "https";
-  if (firstProto) {
-    if (firstProto !== "http" && firstProto !== "https") return null;
-    proto = firstProto;
-  } else if (
-    lowerHost === "localhost" ||
-    lowerHost.startsWith("localhost:") ||
-    lowerHost === "127.0.0.1" ||
-    lowerHost.startsWith("127.0.0.1:") ||
-    lowerHost === "[::1]" ||
-    lowerHost.startsWith("[::1]:")
-  ) {
-    proto = "http";
-  } else {
-    proto = "https";
-  }
-
-  try {
-    const parsed = new URL(`${proto}://${host}`);
-    if (parsed.username || parsed.password) return null;
-    if (parsed.pathname !== "/" || parsed.search || parsed.hash) return null;
-    const expectedHost = lowerHost.replace(
-      proto === "https" ? /:443$/ : /:80$/,
-      "",
-    );
-    if (parsed.host.toLowerCase() !== expectedHost) return null;
-    return parsed.origin;
-  } catch {
-    return null;
-  }
-}
-
 export default async function LoginPage({
   searchParams,
 }: {
@@ -143,7 +99,7 @@ export default async function LoginPage({
         endpoint={auth.loginEndpoint}
         allowCrossOrigin={auth.allowCrossOrigin}
         scope={auth.scope}
-        next={safeNext}
+        next={ownPath(safeNext, selfOrigin)}
         notice={
           expired
             ? {

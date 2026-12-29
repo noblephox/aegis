@@ -85,12 +85,17 @@ const rotating = [
   { id: 1, role: "retiring" },
 ] as CAKey[];
 
-const show = (operator: OperatorContext | null = null, keys = caKeys) =>
+const show = (
+  operator: OperatorContext | null = null,
+  keys = caKeys,
+  user = bob,
+) =>
   render(
     <UserDetailScreen
-      initialUser={bob}
+      initialUser={user}
       initialSessions={[]}
       availableGroups={[]}
+      projects={[]}
       caKeys={keys}
       operator={operator}
     />,
@@ -100,7 +105,6 @@ const asBob: OperatorContext = {
   username: "bob",
   groups: ["ops"],
   method: "token",
-  panelDomain: "aegis.example.com",
   panelGroups: ["ops"],
 };
 
@@ -211,4 +215,29 @@ it("says whose certificate is of the old Root CA, only during a rotation", () =>
   cleanup();
   show(null, rotating);
   screen.getByText(/Of the old Root CA/);
+});
+
+it("renews a token for as long as the one before", async () => {
+  answers["POST /api/users/bob/token/rotate"] = {
+    body: { user: bob, token: "aeg_x_y", prefix: "aeg_x" },
+  };
+  show(null, caKeys, {
+    ...bob,
+    token: {
+      user_id: bob.id,
+      prefix: "aeg_1",
+      issued_at: "2026-12-01T10:00:00Z",
+      expires_at: "2026-12-06T10:00:00Z",
+    },
+  });
+  press("Rotate token");
+  const days = await screen.findByLabelText<HTMLInputElement>("Expires after");
+  expect(days.value).toBe("5");
+  const all = screen.getAllByRole("button", { name: "Rotate token" });
+  fireEvent.click(all[all.length - 1]);
+  await waitFor(() =>
+    expect(calls.find((c) => c.method === "POST")?.body).toEqual({
+      expires_days: 5,
+    }),
+  );
 });

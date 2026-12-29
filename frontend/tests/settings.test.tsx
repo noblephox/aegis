@@ -68,6 +68,8 @@ const show = (config = sso) =>
     <SettingsScreen
       domain="example.com"
       method="mtls"
+      operator={null}
+      caKeys={[]}
       initialSSO={config}
       initialLogs={logs}
     />,
@@ -95,6 +97,17 @@ describe("settings", () => {
     expect(sent.map((s) => s.body)).toEqual(
       expect.arrayContaining([{ session_ttl_sec: 7200 }, { log_ttl_days: 31 }]),
     );
+  });
+
+  it("asks before shorter limits delete the audit log", async () => {
+    show();
+    type("Keep audit log (days)", "9");
+    fireEvent.click(screen.getAllByRole("button", { name: "Save" })[1]);
+    await screen.findByText(/Audit entries older than 9 days are deleted/);
+    expect(sent).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Save and delete" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0].body).toEqual({ audit_ttl_days: 9 });
   });
 
   it("shows the .env without a write", async () => {
@@ -161,7 +174,7 @@ describe("settings", () => {
       reason: "Nothing answers at 127.0.0.1:3200 yet.",
     });
     screen.getByText(/Nothing answers at 127.0.0.1:3200 yet/);
-    screen.getByText(/docker compose up -d/);
+    screen.getByText("sudo aegis modules install sso");
   });
 
   it("marks the passphrase that does not match", async () => {

@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/noblephox/aegis/internal/auth"
 	"github.com/noblephox/aegis/internal/store"
@@ -79,14 +81,29 @@ func TestSSOLoginPortalAndLogoutFlow(t *testing.T) {
 	}
 
 	// 3. POST /_auth/login valid -> 200 + Set-Cookie Domain=.example.com.
+	// It ends the session that the browser had, with the ones linked to it.
+	former, linked := strings.Repeat("f", 43), strings.Repeat("l", 43)
+	parent, err := st.CreateSSOSession(ctx, u.ID, auth.HashToken(former), "", "", time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateLinkedSSOSession(ctx, parent, "x.example.org", auth.HashToken(linked), "", ""); err != nil {
+		t.Fatal(err)
+	}
 	req = httptest.NewRequest(http.MethodPost, "/_auth/login", bytes.NewBufferString(`{"username":"alice","password":"super-strong-pass"}`))
 	req.Header.Set("X-Aegis-Internal-Secret", secret)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: former})
 	rec = httptest.NewRecorder()
 	h.HandleLogin(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /_auth/login status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	for _, old := range []string{former, linked} {
+		if _, _, err := st.FindUserBySessionHash(ctx, auth.HashToken(old), time.Now()); err == nil {
+			t.Fatalf("the %s session goes on", old)
+		}
 	}
 	cookies := rec.Result().Cookies()
 	if len(cookies) != 1 || cookies[0].Name != auth.SessionCookieName || cookies[0].Domain != "example.com" || !cookies[0].HttpOnly || !cookies[0].Secure {

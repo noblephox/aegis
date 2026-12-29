@@ -84,10 +84,10 @@ func (s *Store) GetGroup(ctx context.Context, name string) (*GroupDetail, error)
 	_ = urows.Close()
 
 	prows, err := s.db.QueryContext(ctx, `
-		SELECT p.domain FROM project_groups pg
+		SELECT p.name FROM project_groups pg
 		JOIN projects p ON p.id = pg.project_id
 		WHERE pg.group_name = ?
-		ORDER BY p.domain ASC`, name)
+		ORDER BY p.name ASC`, name)
 	if err != nil {
 		return nil, err
 	}
@@ -191,8 +191,8 @@ func (s *Store) DeleteGroup(ctx context.Context, name string, force bool) error 
 		msg := fmt.Sprintf("group %q is assigned to %s and %s; take it away there first, or force the deletion",
 			name, count(userCount, "user"), count(projCount, "project"))
 		strict, err := queryStrings(ctx, tx, `
-			SELECT p.domain FROM projects p JOIN project_groups g ON g.project_id = p.id
-			WHERE g.group_name = ? AND p.groups_match = 'all' ORDER BY p.domain`, name)
+			SELECT p.name FROM projects p JOIN project_groups g ON g.project_id = p.id
+			WHERE g.group_name = ? AND p.groups_match = 'all' ORDER BY p.name`, name)
 		if err != nil {
 			return err
 		}

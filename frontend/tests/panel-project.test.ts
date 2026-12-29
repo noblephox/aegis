@@ -7,11 +7,11 @@ const op: OperatorContext = {
   username: "alice",
   groups: ["ops", "sudo"],
   method: "mtls",
-  panelDomain: "aegis.example.com",
   panelGroups: ["sudo"],
 };
 const panel: PanelProject = {
-  domain: "aegis.example.com",
+  domains: ["aegis.example.com"],
+  server: "",
   upstream: "127.0.0.1:3100",
   enabled: true,
   auth_mode: "protected",
@@ -38,6 +38,8 @@ describe("panelRisk", () => {
     expect(panelRisk(op, panel, { ...panel, sso_enabled: false })).toBeNull();
     expect(panelRisk(op, { ...panel, public_paths: ["/x"] }, panel)).toBeNull();
     expect(panelRisk(null, open, open)).toBeNull();
+    const more = { ...panel, domains: [...panel.domains, "b.example.com"] };
+    expect(panelRisk(op, panel, more)).toBeNull();
   });
   it("asks before the panel is open to everyone", () => {
     const risk = panelRisk(op, panel, open);
@@ -47,8 +49,10 @@ describe("panelRisk", () => {
   it.each([
     ["groups", { groups: ["dev"] }],
     ["method", { mtls_enabled: false }],
+    ["server", { server: "home" }],
     ["upstream", { upstream: "127.0.0.1:3999" }],
-    ["domain", { domain: "new.example.com" }],
+    ["domain", { domains: ["new.example.com"] }],
+    ["no domain", { domains: [] }],
     ["public path", { public_paths: ["/api/*"] }],
     ["disable", { enabled: false }],
   ])("asks about %s", (_, change) => {

@@ -3,22 +3,27 @@
 import { useState } from "react";
 
 import { SettingsBackupCard } from "@/app/(panel)/_components/settings-backup-card";
+import { SettingsCACard } from "@/app/(panel)/_components/settings-ca-card";
 import { SettingsLogsCard } from "@/app/(panel)/_components/settings-logs-card";
 import { SettingsSSOCard } from "@/app/(panel)/_components/settings-sso-card";
 import { LeaveGuardDialog, useLeaveGuard } from "@/components/kit/leave-guard";
 import { PageHeader } from "@/components/kit/page-header";
-import type { LogPolicyResponse, SSOConfig } from "@/lib/aegis-api";
-import type { AuthMethod } from "@/lib/lockout";
+import type { CAKey, LogPolicyResponse, SSOConfig } from "@/lib/aegis-api";
+import type { AuthMethod, OperatorContext } from "@/lib/lockout";
 
 export function SettingsScreen({
   domain,
   method,
+  operator,
+  caKeys,
   initialSSO,
   initialLogs,
 }: {
   domain: string;
   /** How the operator signed in. */
   method: AuthMethod | null;
+  operator: OperatorContext | null;
+  caKeys: CAKey[];
   initialSSO: SSOConfig;
   initialLogs: LogPolicyResponse;
 }) {
@@ -42,6 +47,7 @@ export function SettingsScreen({
         />
         <SettingsBackupCard onEdits={report("backup")} />
         <SettingsLogsCard initial={initialLogs} onEdits={report("logs")} />
+        <SettingsCACard domain={domain} initial={caKeys} operator={operator} />
       </div>
 
       <LeaveGuardDialog guard={guard} changes={changes} />

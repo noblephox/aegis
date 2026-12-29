@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIcon,
   BoxesIcon,
@@ -16,6 +16,7 @@ import {
   FilterField,
   FilterToggle,
 } from "@/components/kit/filter-bar";
+import { DateRangeField } from "@/components/kit/date-range-field";
 import { MultiSelect } from "@/components/kit/multi-select";
 import { PageHeader } from "@/components/kit/page-header";
 import { PhoneRow } from "@/components/kit/phone-row";
@@ -47,10 +48,6 @@ import {
   type DetailField,
 } from "@/lib/log-details";
 
-const ACTOR = defineStatuses({
-  root: { tone: "warn", label: "root" },
-});
-
 const LEVEL = defineStatuses({
   info: { tone: "info", label: "info" },
   warn: { tone: "warn", label: "warn" },
@@ -80,7 +77,10 @@ function detailsText(
   raw?: string,
   prefix?: (string | undefined)[],
 ) {
-  const body = fields.length > 0 ? summarizeFields(fields) : (raw ?? "").trim();
+  const body =
+    fields.length > 0
+      ? summarizeFields(fields)
+      : (raw ?? "").trim().replace(/^\{\}$/, "");
   return [...(prefix ?? []), body].filter(Boolean).join(" · ");
 }
 
@@ -108,13 +108,7 @@ function AuditPhoneRow({ entry }: { entry: AuditEntry }) {
     <PhoneRow
       mono
       name={entry.action}
-      badge={
-        entry.actor === "root" ? (
-          <StatusBadge look={ACTOR.root} />
-        ) : (
-          <Tag mono>{entry.actor}</Tag>
-        )
-      }
+      badge={<Tag mono>{entry.actor}</Tag>}
       facts={[targetText(entry), auditDetails(entry)].filter(Boolean)}
       end={<Time iso={entry.timestamp} mode="slot" />}
     />
@@ -134,7 +128,15 @@ function EventPhoneRow({ event }: { event: LogEvent }) {
 }
 
 /** The view and both tables' filters, as the address holds them. */
-const AUDIT_FILTERS = { q: "", actor: "", target: "", action: "", root: "" };
+const AUDIT_FILTERS = {
+  q: "",
+  actor: "",
+  target: "",
+  action: "",
+  from: "",
+  to: "",
+  of: "",
+};
 const EVENT_FILTERS = { eq: "", level: "", source: "" };
 const DEFAULTS = { view: "audit", ...AUDIT_FILTERS, ...EVENT_FILTERS };
 const listOf = (value: string) => value.split(",").filter(Boolean);
@@ -142,11 +144,18 @@ const listOf = (value: string) => value.split(",").filter(Boolean);
 /** How many entries one request brings; the API gives at most 500. */
 const PAGE = 200;
 const MAX_EVENTS = 500;
+const MOST = 500;
+
+/** The day (UTC), as the Time column shows it. */
+const dayOf = (iso: string) => iso.slice(0, 10);
 
 export function AuditScreen({
+  initialOf,
   initialAudit,
   initialEvents,
 }: {
+  /** The one target that `initialAudit` is about, "user:alice"; "" for all. */
+  initialOf: string;
   initialAudit: AuditEntry[];
   initialEvents: LogEvent[];
 }) {
@@ -176,7 +185,17 @@ export function AuditScreen({
   const actors = useMemo(() => listOf(params.actor), [params.actor]);
   const targetTypes = useMemo(() => listOf(params.target), [params.target]);
   const actions = useMemo(() => listOf(params.action), [params.action]);
-  const rootOnly = params.root === "1";
+
+  const { from, to, of } = params;
+  const [loadedOf, setLoadedOf] = useState(initialOf);
+  // A load failed: go on by hand, until something works or the dates change.
+  const [failedFrom, setFailedFrom] = useState<string | null>(null);
+  // A range that starts before what is here: get the rest of it.
+  const oldest = entries.at(-1)?.timestamp;
+  const short =
+    view === "audit" && olderAudit && from !== "" && oldest !== undefined
+      ? dayOf(oldest) >= from && failedFrom !== from
+      : false;
 
   const eventQuery = params.eq;
   const levels = useMemo(() => listOf(params.level), [params.level]);
@@ -200,10 +219,12 @@ export function AuditScreen({
   async function refresh() {
     try {
       const [aRes, eRes] = await Promise.all([
-        aegisApi.auditList({ limit: PAGE }),
+        aegisApi.auditList({ limit: PAGE, of }),
         aegisApi.logsEvents({ limit: PAGE }),
       ]);
       setEntries(aRes.entries);
+      setLoadedOf(of);
+      setFailedFrom(null);
       setEvents(eRes.events);
       setOlderAudit(aRes.entries.length >= PAGE);
       setOlderEvents(eRes.events.length >= PAGE);
@@ -212,24 +233,51 @@ export function AuditScreen({
     }
   }
 
-  async function loadOlder() {
+  const loading = useRef(false);
+  async function loadOlder(limit = PAGE) {
+    if (loading.current) return;
+    loading.current = true;
     try {
       if (view === "audit") {
         const last = entries.at(-1)?.id ?? 0;
-        const res = await aegisApi.auditList({ limit: PAGE, before: last });
+        const res = await aegisApi.auditList({ limit, before: last, of });
         // A daemon from before 2.2 gives the newest ones again.
         const older = res.entries.filter((e) => e.id < last);
-        setEntries((now) => [...now, ...older]);
-        setOlderAudit(older.length >= PAGE);
+        // Another load may have brought them meanwhile.
+        setEntries((now) => {
+          const end = now.at(-1)?.id ?? 0;
+          return [...now, ...older.filter((e) => e.id < end)];
+        });
+        setOlderAudit(older.length >= limit);
       } else {
         const res = await aegisApi.logsEvents({ limit: MAX_EVENTS });
         setEvents(res.events);
         setOlderEvents(res.events.length >= MAX_EVENTS);
       }
+      setFailedFrom(null);
     } catch (err) {
+      setFailedFrom(from);
       toast.add({ type: "error", title: plainReason(err) });
+    } finally {
+      loading.current = false;
     }
   }
+
+  const latestLoad = useRef(loadOlder);
+  useEffect(() => {
+    latestLoad.current = loadOlder;
+  });
+  const reached = entries.length;
+  useEffect(() => {
+    if (short) void latestLoad.current(MOST);
+  }, [short, reached]);
+  const latestRefresh = useRef(refresh);
+  useEffect(() => {
+    latestRefresh.current = refresh;
+  });
+  useEffect(() => {
+    if (of !== loadedOf) void latestRefresh.current();
+  }, [of, loadedOf]);
 
   const facets = useMemo(() => {
     const actorCounts = new Map<string, number>();
@@ -257,7 +305,8 @@ export function AuditScreen({
   const filteredAudit = useMemo(() => {
     const q = query.trim().toLowerCase();
     return entries.filter((e) => {
-      if (rootOnly && e.actor !== "root") return false;
+      if (from && dayOf(e.timestamp) < from) return false;
+      if (to && dayOf(e.timestamp) > to) return false;
       if (actors.length > 0 && !actors.includes(e.actor)) return false;
       if (targetTypes.length > 0 && !targetTypes.includes(e.target_type))
         return false;
@@ -271,14 +320,15 @@ export function AuditScreen({
         (e.details_json ?? "").toLowerCase().includes(q)
       );
     });
-  }, [entries, query, actors, targetTypes, actions, rootOnly]);
+  }, [entries, query, actors, targetTypes, actions, from, to]);
 
   const activeAuditFilters =
     (query.trim() ? 1 : 0) +
     (actors.length > 0 ? 1 : 0) +
     (targetTypes.length > 0 ? 1 : 0) +
     (actions.length > 0 ? 1 : 0) +
-    (rootOnly ? 1 : 0);
+    (from || to ? 1 : 0) +
+    (of ? 1 : 0);
 
   const eventFacets = useMemo(() => {
     const levelCounts = new Map<string, number>();
@@ -343,6 +393,20 @@ export function AuditScreen({
       }
     >
       <FilterField
+        id="audit-date"
+        label="Date"
+        active={from !== "" || to !== ""}
+        onClear={() => setParams({ from: "", to: "" })}
+      >
+        <DateRangeField
+          id="audit-date"
+          labelledBy="audit-date-label"
+          direction="past"
+          value={{ from, to }}
+          onChange={(range) => setParams(range)}
+        />
+      </FilterField>
+      <FilterField
         id="audit-actor"
         label="Actor"
         active={actors.length > 0}
@@ -390,13 +454,15 @@ export function AuditScreen({
           options={facets.actions}
         />
       </FilterField>
-      <FilterToggle
-        id="audit-root-only"
-        checked={rootOnly}
-        onCheckedChange={(on) => setParams({ root: on ? "1" : "" })}
-      >
-        CLI (root) only
-      </FilterToggle>
+      {of ? (
+        <FilterToggle
+          id="audit-of"
+          checked
+          onCheckedChange={() => setParams({ of: "" })}
+        >
+          Only {of}
+        </FilterToggle>
+      ) : null}
     </FilterBar>
   );
 
@@ -453,7 +519,7 @@ export function AuditScreen({
     () => [
       {
         accessorKey: "timestamp",
-        header: "Time",
+        header: "Time (UTC)",
         meta: { width: "fit" },
         cell: ({ row }) => <Time iso={row.original.timestamp} mode="slot" />,
       },
@@ -461,12 +527,7 @@ export function AuditScreen({
         accessorKey: "actor",
         header: "Actor",
         meta: { width: "fit" },
-        cell: ({ row }) =>
-          row.original.actor === "root" ? (
-            <StatusBadge look={ACTOR.root} />
-          ) : (
-            <Tag mono>{row.original.actor}</Tag>
-          ),
+        cell: ({ row }) => <Tag mono>{row.original.actor}</Tag>,
       },
       {
         accessorKey: "action",
@@ -497,7 +558,7 @@ export function AuditScreen({
     () => [
       {
         accessorKey: "ts",
-        header: "Time",
+        header: "Time (UTC)",
         meta: { width: "fit" },
         cell: ({ row }) => <Time iso={row.original.ts} mode="slot" />,
       },
@@ -528,9 +589,12 @@ export function AuditScreen({
         accessorKey: "host",
         header: "Host",
         meta: { minWidth: 140 },
-        cell: ({ row }) => (
-          <span className="font-mono text-xs">{row.original.host || "—"}</span>
-        ),
+        cell: ({ row }) =>
+          row.original.host ? (
+            <span className="font-mono text-xs">{row.original.host}</span>
+          ) : (
+            <span className="text-muted-foreground">—</span>
+          ),
       },
       {
         accessorKey: "detail",
@@ -542,6 +606,28 @@ export function AuditScreen({
     ],
     [],
   );
+
+  // Above the table while something is searched: it may be further back.
+  const filtering =
+    (view === "audit" ? activeAuditFilters : activeEventFilters) > 0;
+  const more = short ? (
+    <p role="status" className="text-center text-sm text-muted-foreground">
+      Loading older entries…
+    </p>
+  ) : (view === "audit" ? olderAudit : olderEvents) ? (
+    <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-2 text-sm text-muted-foreground">
+      <span>
+        {view === "audit"
+          ? `Only the newest ${num(entries.length)} entries are loaded and searched.`
+          : `Only the newest ${num(events.length)} events are loaded and searched.`}
+      </span>
+      {view === "audit" || events.length < MAX_EVENTS ? (
+        <ActionButton variant="outline" onAction={() => loadOlder()}>
+          Load older
+        </ActionButton>
+      ) : null}
+    </div>
+  ) : null;
 
   return (
     <>
@@ -555,7 +641,7 @@ export function AuditScreen({
               onChange={(next) => setParams({ view: next })}
               options={[
                 { value: "audit", label: "Audit log" },
-                { value: "events", label: "Daemon & auth events" },
+                { value: "events", label: "Events" },
               ]}
             />
             <ActionButton
@@ -569,6 +655,8 @@ export function AuditScreen({
         }
       />
 
+      {filtering ? more : null}
+
       {view === "audit" ? (
         <DataTable
           key="audit"
@@ -581,13 +669,17 @@ export function AuditScreen({
             actors,
             targetTypes,
             actions,
-            rootOnly,
+            from,
+            to,
+            of,
           ])}
           onRowOpen={(entry) => inspect({ kind: "audit", entry })}
           activeRowId={activeAuditId}
           rowLabel={(e) => `Show details of ${e.action} by ${e.actor}`}
           mobileRow={(entry) => <AuditPhoneRow entry={entry} />}
           filters={auditFilterBar}
+          steady={false}
+          showPageSize={filteredAudit.length > 20}
           empty={
             activeAuditFilters > 0 ? (
               <NoMatches
@@ -615,6 +707,8 @@ export function AuditScreen({
           rowLabel={(e) => `Show details of ${e.event}`}
           mobileRow={(event) => <EventPhoneRow event={event} />}
           filters={eventFilterBar}
+          steady={false}
+          showPageSize={filteredEvents.length > 20}
           empty={
             activeEventFilters > 0 ? (
               <NoMatches what={olderEvents ? "loaded events" : "events"} />
@@ -629,20 +723,7 @@ export function AuditScreen({
         />
       )}
 
-      {(view === "audit" ? olderAudit : olderEvents) ? (
-        <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-2 text-sm text-muted-foreground">
-          <span>
-            {view === "audit"
-              ? `Only the newest ${num(entries.length)} entries are loaded and searched.`
-              : `Only the newest ${num(events.length)} events are loaded and searched.`}
-          </span>
-          {view === "audit" || events.length < MAX_EVENTS ? (
-            <ActionButton variant="outline" onAction={loadOlder}>
-              Load older
-            </ActionButton>
-          ) : null}
-        </div>
-      ) : null}
+      {filtering ? null : more}
 
       <Dialog open={detailsOpen} onOpenChange={setDetailsOpen}>
         <DialogContent size="lg">
@@ -684,7 +765,8 @@ export function AuditScreen({
 function LogDetailsBody({ inspected }: { inspected: Inspected }) {
   const audit = inspected.kind === "audit" ? inspected.entry : null;
   const event = inspected.kind === "event" ? inspected.event : null;
-  const raw = (audit ? audit.details_json : event?.detail) ?? "";
+  const given = (audit ? audit.details_json : event?.detail) ?? "";
+  const raw = given.trim() === "{}" ? "" : given;
   const fields = audit ? parseJsonDetails(raw) : parseKeyValueDetails(raw);
 
   return (
@@ -693,11 +775,7 @@ function LogDetailsBody({ inspected }: { inspected: Inspected }) {
         {audit ? (
           <>
             <Definition label="Actor">
-              {audit.actor === "root" ? (
-                <StatusBadge look={ACTOR.root} />
-              ) : (
-                <Tag mono>{audit.actor}</Tag>
-              )}
+              <Tag mono>{audit.actor}</Tag>
             </Definition>
             <Definition label="Target" mono>
               {targetText(audit)}
@@ -758,7 +836,7 @@ function LogDetailsBody({ inspected }: { inspected: Inspected }) {
       ) : !raw.trim() ? (
         <p className="text-sm text-muted-foreground">No details.</p>
       ) : null}
-      {raw.trim() ? (
+      {raw.trim() && fields.length === 0 ? (
         <DefinitionList columns={1}>
           <Definition label="Raw details">
             <ErrorBlock label="raw details">{raw}</ErrorBlock>

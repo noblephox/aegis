@@ -1,6 +1,6 @@
 //go:build darwin
 
-package api
+package peercred
 
 import (
 	"errors"
@@ -9,7 +9,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func peerUIDFromConn(conn net.Conn) (uint32, error) {
+// UID returns the user of the process at the other end of a Unix socket.
+func UID(conn net.Conn) (uint32, error) {
 	uc, ok := conn.(*net.UnixConn)
 	if !ok {
 		return 0, errors.New("not a unix socket connection")

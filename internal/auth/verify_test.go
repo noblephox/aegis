@@ -74,7 +74,7 @@ func TestVerifyAllModesGroupsSudoAndInstantRevocation(t *testing.T) {
 
 	// Project 1: ops-only hybrid mTLS + SSO
 	_, err = st.CreateProject(ctx, store.ProjectInput{
-		Name: "Grafana", Domain: "grafana.example.com", Upstream: "127.0.0.1:3000",
+		Name: "Grafana", Domains: []string{"grafana.example.com"}, Upstream: "127.0.0.1:3000",
 		Enabled: true, AuthMode: store.AuthModeProtected,
 		MTLSEnabled: true, SSOEnabled: true,
 		Groups: []string{"ops"}, GroupsMatch: store.MatchAny,
@@ -85,7 +85,7 @@ func TestVerifyAllModesGroupsSudoAndInstantRevocation(t *testing.T) {
 
 	// Project 2: billing token-only
 	_, err = st.CreateProject(ctx, store.ProjectInput{
-		Name: "Billing API", Domain: "billing.example.com", Upstream: "127.0.0.1:4000",
+		Name: "Billing API", Domains: []string{"billing.example.com"}, Upstream: "127.0.0.1:4000",
 		Enabled: true, AuthMode: store.AuthModeProtected,
 		TokenEnabled: true, Groups: []string{"billing"}, GroupsMatch: store.MatchAny,
 	})
@@ -253,7 +253,7 @@ func TestVerifySSOBasicAuthFallback(t *testing.T) {
 
 	// SSO-only project (no portal configured)
 	_, err = st.CreateProject(ctx, store.ProjectInput{
-		Name: "Grafana", Domain: "grafana.example.com", Upstream: "127.0.0.1:3000",
+		Name: "Grafana", Domains: []string{"grafana.example.com"}, Upstream: "127.0.0.1:3000",
 		Enabled: true, AuthMode: store.AuthModeProtected,
 		SSOEnabled: true, Groups: []string{"ops"}, GroupsMatch: store.MatchAny,
 	})
@@ -262,7 +262,7 @@ func TestVerifySSOBasicAuthFallback(t *testing.T) {
 	}
 	// Hybrid SSO + token project (no portal configured)
 	_, err = st.CreateProject(ctx, store.ProjectInput{
-		Name: "Hybrid", Domain: "hybrid.example.com", Upstream: "127.0.0.1:3001",
+		Name: "Hybrid", Domains: []string{"hybrid.example.com"}, Upstream: "127.0.0.1:3001",
 		Enabled: true, AuthMode: store.AuthModeProtected,
 		SSOEnabled: true, TokenEnabled: true, Groups: []string{"ops"}, GroupsMatch: store.MatchAny,
 	})
@@ -271,7 +271,7 @@ func TestVerifySSOBasicAuthFallback(t *testing.T) {
 	}
 	// Token-only project
 	_, err = st.CreateProject(ctx, store.ProjectInput{
-		Name: "API", Domain: "api.example.com", Upstream: "127.0.0.1:3002",
+		Name: "API", Domains: []string{"api.example.com"}, Upstream: "127.0.0.1:3002",
 		Enabled: true, AuthMode: store.AuthModeProtected,
 		TokenEnabled: true, Groups: []string{"ops"}, GroupsMatch: store.MatchAny,
 	})

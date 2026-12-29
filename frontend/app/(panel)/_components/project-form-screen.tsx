@@ -16,6 +16,13 @@ import {
   Undo2Icon,
 } from "lucide-react";
 
+import {
+  DomainDialog,
+  type Editing,
+} from "@/app/(panel)/_components/domain-dialog";
+import { DomainPicker } from "@/app/(panel)/_components/domain-picker";
+import { ProjectReach } from "@/app/(panel)/_components/project-reach";
+import { PROJECT_STATUS } from "@/app/(panel)/_components/project-status";
 import { LockoutNote } from "@/app/(panel)/_components/lockout-note";
 import { ActionButton } from "@/components/kit/action-button";
 import { ConfirmDialog } from "@/components/kit/confirm-dialog";
@@ -28,8 +35,9 @@ import { CardStack } from "@/components/kit/layout";
 import { LeaveGuardDialog, useLeaveGuard } from "@/components/kit/leave-guard";
 import { MultiSelect } from "@/components/kit/multi-select";
 import { PageHeader } from "@/components/kit/page-header";
+import { SelectField } from "@/components/kit/select-field";
 import { Segmented } from "@/components/kit/segmented";
-import { StatusBadge, defineStatuses } from "@/components/kit/status-badge";
+import { StatusBadge } from "@/components/kit/status-badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -60,6 +68,8 @@ import {
   type AegisProject,
   type ProjectPatch,
   type ProjectPayload,
+  type DomainsResponse,
+  type ServersResponse,
 } from "@/lib/aegis-api";
 import {
   carriedDraft,
@@ -68,7 +78,7 @@ import {
 } from "@/lib/carried-draft";
 import { plural } from "@/lib/format";
 import { ApiError } from "@/lib/api";
-import { diffLines, diffStats } from "@/lib/line-diff";
+import { aroundChanges, diffLines, diffStats } from "@/lib/line-diff";
 import type { OperatorContext } from "@/lib/lockout";
 import { lookAgain } from "@/lib/lost-answer";
 import { panelRisk, type PanelProject } from "@/lib/panel-project";
@@ -80,20 +90,18 @@ import {
   plainThrow,
 } from "@/lib/plain-error";
 import { projectProblems, type CheckedField } from "@/lib/project-check";
+import { takenNames } from "@/lib/domain-choices";
+import { projectState, whyClosed } from "@/lib/project-state";
 import { keepTyped } from "@/lib/typed-since";
 import { cn } from "@/lib/utils";
-
-const STATUS = defineStatuses({
-  enabled: { tone: "ok", label: "Enabled" },
-  disabled: { tone: "neutral", label: "Disabled" },
-});
 
 type AuthMode = "public" | "protected";
 
 /** The form's fields, as the user edits them. */
 type Draft = {
   name: string;
-  domain: string;
+  domains: string[];
+  server: string;
   upstream: string;
   enabled: boolean;
   authMode: AuthMode;
@@ -107,7 +115,8 @@ type Draft = {
 
 const FIELD_LABELS: Record<keyof Draft, string> = {
   name: "Name",
-  domain: "Domain",
+  domains: "Domains",
+  server: "Runs on",
   upstream: "Upstream",
   enabled: "Serve on save",
   authMode: "Access",
@@ -147,7 +156,8 @@ const METHODS: {
 function draftFrom(p?: AegisProject): Draft {
   return {
     name: p?.name ?? "",
-    domain: p?.domain ?? "",
+    domains: p?.domains ?? [],
+    server: p?.server ?? "",
     upstream: p?.upstream ?? "127.0.0.1:",
     enabled: p?.enabled ?? true,
     authMode: p?.auth_mode ?? "protected",
@@ -167,7 +177,7 @@ function parseList(raw: string): string[] {
     .filter(Boolean);
 }
 
-function sameValue(a: Draft[keyof Draft], b: Draft[keyof Draft]) {
+function same(a: Draft[keyof Draft], b: Draft[keyof Draft]) {
   if (Array.isArray(a) && Array.isArray(b)) {
     return [...a].sort().join("\0") === [...b].sort().join("\0");
   }
@@ -181,7 +191,8 @@ function payloadFrom(d: Draft): ProjectPayload {
   const protectedMode = d.authMode === "protected";
   return {
     name: d.name.trim(),
-    domain: d.domain.trim(),
+    domains: d.domains,
+    server: d.server,
     upstream: d.upstream.trim(),
     enabled: d.enabled,
     auth_mode: d.authMode,
@@ -213,7 +224,7 @@ function patchFrom(saved: Draft, draft: Draft): ProjectPatch {
 
 const fieldsThatDiffer = (a: Draft, b: Draft) =>
   (Object.keys(FIELD_LABELS) as (keyof Draft)[]).filter(
-    (key) => !sameValue(a[key], b[key]),
+    (key) => !same(a[key], b[key]),
   );
 
 /** `project` is what `sent` asked for, as far as it says who gets in where. */
@@ -221,7 +232,8 @@ const isAsSent = (project: AegisProject, sent: ProjectPatch) =>
   (
     [
       "name",
-      "domain",
+      "domains",
+      "server",
       "upstream",
       "enabled",
       "auth_mode",
@@ -235,12 +247,10 @@ const isAsSent = (project: AegisProject, sent: ProjectPatch) =>
   ).every((key) => {
     const want = sent[key];
     if (want === undefined) return true;
-    return key === "domain"
-      ? sameJson(project.domain, sent.domain?.toLowerCase().replace(/\.$/, ""))
-      : sameJson(project[key], want);
+    return sameJson(project[key], want);
   });
 
-const CHECKED: readonly CheckedField[] = ["name", "domain", "upstream"];
+const CHECKED: readonly CheckedField[] = ["name", "domains", "upstream"];
 
 const panelView = (p: ProjectPayload): PanelProject => ({
   ...p,
@@ -249,17 +259,26 @@ const panelView = (p: ProjectPayload): PanelProject => ({
 
 export function ProjectFormScreen({
   serverDomain,
-  panelDomain,
+  panelId,
   ssoEnabled,
   availableGroups,
+  servers = [],
+  names: initialNames = null,
+  serverList = null,
   initial,
   operator,
 }: {
   serverDomain: string;
-  /** The domain of the panel's own project. */
-  panelDomain: string;
+  /** The panel's own project; 0 for none. */
+  panelId: number;
   ssoEnabled: boolean;
   availableGroups: AegisGroup[];
+  /** The other servers, by name. */
+  servers?: string[];
+  /** The domains here and the names in use. */
+  names?: DomainsResponse | null;
+  /** The servers' states, as the page was loaded. */
+  serverList?: ServersResponse | null;
   initial?: AegisProject;
   /** The signed-in operator, for the self-lockout checks. */
   operator: OperatorContext | null;
@@ -301,7 +320,7 @@ export function ProjectFormScreen({
   const enabled = saved?.enabled ?? draft.enabled;
   // From the server's own setting, not from who is signed in: on a public
   // panel nobody is.
-  const isPanel = Boolean(initial && initial.domain === panelDomain);
+  const isPanel = Boolean(initial && initial.id === panelId);
 
   const edited = useMemo(
     () => fieldsThatDiffer(draft, baseline),
@@ -309,6 +328,15 @@ export function ProjectFormScreen({
   );
   const changes = edited.map((key) => FIELD_LABELS[key]);
   const userEdited = edited.length > 0;
+
+  const [names, setNames] = useState(initialNames);
+  const [addingDomain, setAddingDomain] = useState<Editing | null>(null);
+  const domainNames = names
+    ? names.domains.map((d) => d.name)
+    : serverDomain
+      ? [serverDomain]
+      : [];
+  const taken = takenNames(names, saved?.name);
 
   const payload = payloadFrom(draft);
   const payloadKey = JSON.stringify(payload);
@@ -353,6 +381,7 @@ export function ProjectFormScreen({
     [preview, saved?.caddyfile_preview],
   );
   const stats = diffStats(diff);
+  const shownDiff = isEdit ? aroundChanges(diff) : diff;
 
   const guard = useLeaveGuard(userEdited);
 
@@ -383,6 +412,8 @@ export function ProjectFormScreen({
       (k) => FIELD_LABELS[k],
     );
     setSaved(fresh.project);
+    setEnv(fresh.project.env ?? []);
+    setSecretEnv(null);
     setDraft((now) => keepTyped(baseline, now, theirs));
     setPreview(null);
     setError(
@@ -395,7 +426,10 @@ export function ProjectFormScreen({
     if (!check()) return;
     const key = payloadKey;
     try {
-      const res = await aegisApi.projectPreview(payload);
+      const res = await aegisApi.projectPreview({
+        ...payload,
+        id: saved?.id,
+      });
       setPreview({ text: res.caddyfile_preview, key });
       if (!isEdit && res.env) setEnv(res.env);
       requestAnimationFrame(() => {
@@ -449,16 +483,16 @@ export function ProjectFormScreen({
       return (await aegisApi.projectCreate(payload)).project;
     } catch (err) {
       if (!isUnknownOutcome(err)) throw err;
-      const domain = payload.domain.toLowerCase().replace(/\.$/, "");
+      const name = payload.name.toLowerCase();
       const { found, asked } = await lookAgain(async () => {
         const { managed } = await aegisApi.projectsList();
-        return managed.find((p) => p.domain === domain) ?? null;
+        return managed.find((p) => p.name.toLowerCase() === name) ?? null;
       });
       if (found && isAsSent(found, payload)) return found;
       if (found)
         throw new ApiError(
           409,
-          `${domain} is already there, but not as filled in here. Look at it under Projects`,
+          `${payload.name} is already there, but not as filled in here. Look at it under Projects`,
         );
       if (asked)
         throw new ApiError(
@@ -483,11 +517,14 @@ export function ProjectFormScreen({
         setSaved(res.project);
         setDraft((now) => keepTyped(draft, now, draftFrom(res.project)));
         setEnv(res.project.env ?? []);
+        setSecretEnv(null); // it may say something else now
         setPreview(null);
         toast.add({
           type: "success",
-          title: `Saved ${res.project.domain}`,
-          description: res.notice,
+          title: `Saved ${res.project.name}`,
+          description: [res.notice, soonText(res.project)]
+            .filter(Boolean)
+            .join(" "),
         });
         router.refresh();
       } else {
@@ -498,7 +535,11 @@ export function ProjectFormScreen({
         typed.enabled = fresh.enabled;
         if (fieldsThatDiffer(typed, fresh).length > 0)
           carryDraft(project.id, typed);
-        toast.add({ type: "success", title: `Created ${project.domain}` });
+        toast.add({
+          type: "success",
+          title: `Created ${project.name}`,
+          description: soonText(project),
+        });
         guard.done(`/projects/${project.id}`);
       }
     } finally {
@@ -511,7 +552,12 @@ export function ProjectFormScreen({
     try {
       await performSave();
     } catch (err) {
-      if (!(await takeOver(err))) setError(plainSaveReason(err));
+      if (await takeOver(err)) return;
+      const reason = plainSaveReason(err);
+      // The daemon names the domain that is taken or unknown.
+      if (payload.domains.some((d) => reason.includes(d)))
+        refuse({ domains: reason });
+      else setError(reason);
     }
   }
 
@@ -535,11 +581,12 @@ export function ProjectFormScreen({
     setSaved(res.project);
     setDraft((now) => keepTyped(baseline, now, draftFrom(res.project)));
     setEnv(res.project.env ?? []);
+    setSecretEnv(null); // it may say something else now
     toast.add({
       type: "success",
       title: res.project.enabled
-        ? `Enabled ${res.project.domain}`
-        : `Disabled ${res.project.domain}`,
+        ? `Enabled ${res.project.name}`
+        : `Disabled ${res.project.name}`,
     });
     router.refresh();
   }
@@ -575,13 +622,19 @@ export function ProjectFormScreen({
       <FieldError id={`proj-${key}-error`}>{errors[key]}</FieldError>
     ) : null;
 
+  const serverOptions = [
+    { value: "here", label: "This server" },
+    ...[...new Set([...servers, ...(draft.server ? [draft.server] : [])])].map(
+      (name) => ({ value: `s:${name}`, label: name }),
+    ),
+  ];
+
   const routingCard = (
     <Card>
       <CardHeader>
         <CardTitle as="h2">Routing</CardTitle>
         <CardDescription>
-          Every enrolled service should bind strictly to 127.0.0.1 so traffic
-          cannot bypass Caddy.
+          Let the app listen on 127.0.0.1 only, so nobody gets around Caddy.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -600,21 +653,40 @@ export function ProjectFormScreen({
           {fieldError("name")}
         </Field>
         <Field
-          data-name="domain"
-          data-invalid={Boolean(errors.domain) || undefined}
+          data-name="domains"
+          data-invalid={Boolean(errors.domains) || undefined}
         >
-          <FieldLabel htmlFor="proj-domain">Domain</FieldLabel>
-          <Input
-            id="proj-domain"
-            value={draft.domain}
-            onChange={(e) => set("domain", e.target.value)}
-            {...invalid("domain")}
-            placeholder={
-              serverDomain ? `app.${serverDomain}` : "app.example.com"
-            }
+          <FieldLabel id="proj-domains-label" htmlFor="proj-domains">
+            Domains
+          </FieldLabel>
+          <DomainPicker
+            id="proj-domains"
+            labelledBy="proj-domains-label"
+            describedBy={errors.domains ? "proj-domains-error" : undefined}
+            invalid={Boolean(errors.domains)}
+            value={draft.domains}
+            onChange={(v) => set("domains", v)}
+            onAddDomain={(name) => setAddingDomain({ domain: null, name })}
+            domains={domainNames}
+            taken={taken}
+            project={draft.name}
           />
-          {fieldError("domain")}
+          {fieldError("domains")}
         </Field>
+        {serverOptions.length > 1 ? (
+          <Field>
+            <FieldLabel id="proj-server-label">Runs on</FieldLabel>
+            <SelectField
+              id="proj-server"
+              labelledBy="proj-server-label"
+              value={draft.server ? `s:${draft.server}` : "here"}
+              onValueChange={(v) =>
+                set("server", v?.startsWith("s:") ? v.slice(2) : "")
+              }
+              options={serverOptions}
+            />
+          </Field>
+        ) : null}
         <Field
           data-name="upstream"
           data-invalid={Boolean(errors.upstream) || undefined}
@@ -627,7 +699,12 @@ export function ProjectFormScreen({
             {...invalid("upstream")}
             placeholder="127.0.0.1:3000"
           />
-          {fieldError("upstream")}
+          {fieldError("upstream") ??
+            (draft.server ? (
+              <FieldDescription>
+                The app&apos;s address on {draft.server}.
+              </FieldDescription>
+            ) : null)}
         </Field>
         <Field>
           <FieldLabel htmlFor="proj-note">Note</FieldLabel>
@@ -786,7 +863,7 @@ export function ProjectFormScreen({
               </Alert>
             ) : null}
 
-            {noMethod || noGroups ? (
+            {(noMethod || noGroups) && !(saved?.enabled && whyClosed(saved)) ? (
               <Alert variant="warn">
                 <TriangleAlertIcon aria-hidden />
                 <AlertTitle>Nobody can reach this site</AlertTitle>
@@ -804,10 +881,6 @@ export function ProjectFormScreen({
 
         {!isPanel && draft.authMode === "public" ? (
           <ul className="grid gap-2 rounded-lg border border-border p-3 text-sm text-muted-foreground">
-            <li>Visitors don&apos;t sign in, and no groups apply.</li>
-            <li>
-              The app gets no user headers: any a visitor sends are stripped.
-            </li>
             <li>
               Caddy still sends the app&apos;s{" "}
               <code className="font-mono text-xs">X-Proxy-Secret</code>, so the
@@ -822,8 +895,8 @@ export function ProjectFormScreen({
             <AlertTitle>Anyone can manage Aegis</AlertTitle>
             <AlertDescription>
               The panel needs no sign-in: whoever reaches{" "}
-              {draft.domain || "its domain"} can change users, projects and
-              certificates.
+              {payload.domains.join(", ") || "it"} can change users, projects
+              and certificates.
             </AlertDescription>
           </Alert>
         ) : null}
@@ -855,7 +928,11 @@ export function ProjectFormScreen({
         back={{ href: "/projects", label: "Projects" }}
         meta={
           isEdit ? (
-            <StatusBadge look={enabled ? STATUS.enabled : STATUS.disabled} />
+            <StatusBadge
+              look={
+                PROJECT_STATUS[saved ? projectState(saved, names) : "enabled"]
+              }
+            />
           ) : undefined
         }
         actions={
@@ -888,6 +965,14 @@ export function ProjectFormScreen({
       />
 
       <CardStack>
+        {saved ? (
+          <ProjectReach
+            project={saved}
+            names={names}
+            onNames={setNames}
+            initialServers={serverList}
+          />
+        ) : null}
         {isPanel ? (
           <Alert variant="info">
             <ShieldAlertIcon aria-hidden />
@@ -941,49 +1026,58 @@ export function ProjectFormScreen({
                 </div>
                 <CopyButton value={preview.text} label="Caddyfile snippet" />
               </CardHeader>
-              <CardContent>
-                <CodeBlock
-                  size="sm"
-                  className={cn(
-                    "transition-opacity duration-150",
-                    previewStale && "opacity-60",
-                  )}
-                >
-                  <CodeBlockContent className="px-0 group-data-[size=sm]/code-block:px-0">
-                    {diff.map((line, i) => (
-                      <div
-                        key={i}
-                        className={cn(
-                          "flex min-w-fit px-2.5",
-                          line.kind === "add" && "bg-ok-bg text-ok-fg",
-                          line.kind === "del" && "bg-danger-bg text-danger-fg",
-                        )}
-                      >
-                        <span
-                          aria-hidden
-                          className="w-4 shrink-0 text-muted-foreground select-none"
-                        >
-                          {line.kind === "add"
-                            ? "+"
-                            : line.kind === "del"
-                              ? "−"
-                              : " "}
-                        </span>
-                        <span className="sr-only">
-                          {line.kind === "add"
-                            ? "Added: "
-                            : line.kind === "del"
-                              ? "Removed: "
-                              : ""}
-                        </span>
-                        <span className="whitespace-pre">
-                          {line.text || " "}
-                        </span>
-                      </div>
-                    ))}
-                  </CodeBlockContent>
-                </CodeBlock>
-              </CardContent>
+              {isEdit && stats.added + stats.removed === 0 ? null : (
+                <CardContent>
+                  <CodeBlock
+                    size="sm"
+                    className={cn(
+                      "transition-opacity duration-150",
+                      previewStale && "opacity-60",
+                    )}
+                  >
+                    <CodeBlockContent className="px-0 group-data-[size=sm]/code-block:px-0">
+                      {shownDiff.map((line, i) =>
+                        line === null ? (
+                          <div key={i} className="px-2.5 text-muted-foreground">
+                            …
+                          </div>
+                        ) : (
+                          <div
+                            key={i}
+                            className={cn(
+                              "flex min-w-fit px-2.5",
+                              line.kind === "add" && "bg-ok-bg text-ok-fg",
+                              line.kind === "del" &&
+                                "bg-danger-bg text-danger-fg",
+                            )}
+                          >
+                            <span
+                              aria-hidden
+                              className="w-4 shrink-0 text-muted-foreground select-none"
+                            >
+                              {line.kind === "add"
+                                ? "+"
+                                : line.kind === "del"
+                                  ? "−"
+                                  : " "}
+                            </span>
+                            <span className="sr-only">
+                              {line.kind === "add"
+                                ? "Added: "
+                                : line.kind === "del"
+                                  ? "Removed: "
+                                  : ""}
+                            </span>
+                            <span className="whitespace-pre">
+                              {line.text || " "}
+                            </span>
+                          </div>
+                        ),
+                      )}
+                    </CodeBlockContent>
+                  </CodeBlock>
+                </CardContent>
+              )}
             </Card>
           ) : null}
 
@@ -1083,6 +1177,15 @@ export function ProjectFormScreen({
         </form>
       </CardStack>
 
+      <DomainDialog
+        editing={addingDomain}
+        known={domainNames}
+        ips={names?.server_ips ?? []}
+        returnFocus="proj-domains"
+        onClose={() => setAddingDomain(null)}
+        onSaved={(list) => setNames(list)}
+      />
+
       <LeaveGuardDialog
         guard={guard}
         changes={changes}
@@ -1111,9 +1214,9 @@ export function ProjectFormScreen({
               The change counts right away.
             </LockoutNote>
           ) : enabled ? (
-            `Anyone who can reach ${payload.domain} gets in right away, without signing in.`
+            "Anyone who can reach it gets in right away, without signing in."
           ) : (
-            `Anyone who can reach ${payload.domain} gets in without signing in, as soon as the project is enabled.`
+            "Anyone who can reach it gets in without signing in, as soon as the project is enabled."
           )
         }
         typeToConfirm={saveRisk ? saved?.name : undefined}
@@ -1135,7 +1238,7 @@ export function ProjectFormScreen({
             title={`Disable ${saved.name}?`}
             description={
               <LockoutNote reasons={disableRisk?.reasons ?? []}>
-                Caddy stops serving {saved.domain} until you enable it again.
+                Caddy stops serving {namesOf(saved)} until you enable it again.
                 Settings and access rules are kept.
               </LockoutNote>
             }
@@ -1155,8 +1258,8 @@ export function ProjectFormScreen({
             title={`Delete ${saved.name}?`}
             description={
               <LockoutNote reasons={isPanel ? [PANEL_DELETED] : []}>
-                {saved.domain} stops working right away. Its access rules and
-                its secret are deleted.
+                Caddy stops serving {namesOf(saved)} right away. Its access
+                rules and its secret are deleted.
               </LockoutNote>
             }
             typeToConfirm={isPanel ? saved.name : undefined}
@@ -1167,7 +1270,7 @@ export function ProjectFormScreen({
               } catch (err) {
                 throw plainThrow(err);
               }
-              toast.add({ type: "success", title: `Deleted ${saved.domain}` });
+              toast.add({ type: "success", title: `Deleted ${saved.name}` });
               guard.done("/projects");
             }}
           />
@@ -1176,6 +1279,17 @@ export function ProjectFormScreen({
     </>
   );
 }
+
+const namesOf = (p: AegisProject) =>
+  p.domains.length > 3
+    ? `${p.name} at its ${p.domains.length} domains`
+    : p.domains.join(", ") || p.name;
+
+/** What to say about domains whose DNS records are new. */
+const soonText = (p: AegisProject) =>
+  p.new_domains?.length
+    ? `${p.new_domains.join(", ")} works within a minute: the DNS record is new.`
+    : undefined;
 
 const PANEL_DELETED =
   "The panel project is deleted, so Caddy stops serving this panel.";

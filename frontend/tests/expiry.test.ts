@@ -98,10 +98,10 @@ describe("labels", () => {
 
   it("expiryPhrase", () => {
     expect(expiryPhrase(null, NOW)).toBe("never expires");
-    expect(expiryPhrase(inDays(0.5), NOW)).toBe("expires today");
+    expect(expiryPhrase(inDays(0.5), NOW)).toBe("expires within a day");
     expect(expiryPhrase(inDays(1), NOW)).toBe("expires in 1 day");
     expect(expiryPhrase(inDays(12), NOW)).toBe("expires in 12 days");
-    expect(expiryPhrase(inDays(-0.5), NOW)).toBe("expired today");
+    expect(expiryPhrase(inDays(-0.5), NOW)).toBe("expired less than a day ago");
     expect(expiryPhrase(inDays(-1), NOW)).toBe("expired 1 day ago");
     expect(expiryPhrase(inDays(-3.5), NOW)).toBe("expired 3 days ago");
   });

@@ -49,7 +49,7 @@ On `<sso_host>` (e.g., `auth.example.com`), Aegis configures stock Caddy v2 to:
 
 1. **Strip untrusted headers** before any handler runs:
    - `X-Forwarded-User`, `X-Forwarded-Groups`, `X-Auth-Method`, `X-Proxy-Secret`, `X-Aegis-*`.
-2. **Route login/logout API directly to the Aegis daemon:**
+2. **Route the auth API directly to the Aegis daemon** (also `GET /_auth/handoff`, see 2.5):
    - `POST /_auth/login` and `POST /_auth/logout` are proxied straight to `127.0.0.1:18081` with `X-Aegis-Internal-Secret`. The portal app never receives passwords or handles `/_auth/*`.
 3. **Run never-blocking session check (`forward_auth /internal/session`)** on all other paths:
    - Always returns `200 OK` (`Cache-Control: no-store`).
@@ -109,7 +109,7 @@ A newly set up portal is **waiting**: projects keep the password prompt until th
 
 | Endpoint | Request | Success | Errors |
 |---|---|---|---|
-| `POST /_auth/login` | Same-origin (`Sec-Fetch-Site: same-origin` or strict `Origin: https://<sso_host>`), `Content-Type: application/json`, body `{"username":"...","password":"..."}` (max 8 KiB) | `200 OK`, `Cache-Control: no-store`, `Set-Cookie: aegis_session=<token>; Domain=.<domain>; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=<ttl>`, body `{"username":"<username>"}` | `400` invalid JSON / missing fields<br>`401` `{"detail":"Invalid username or password."}`<br>`403` CSRF check failed<br>`404` SSO portal disabled<br>`415` non-JSON `Content-Type`<br>`429` + `Retry-After` rate-limited, see below<br>`503` + `Retry-After` Argon2id concurrency cap busy |
+| `POST /_auth/login` | Same-origin (`Sec-Fetch-Site: same-origin` or strict `Origin: https://<sso_host>`), `Content-Type: application/json`, body `{"username":"...","password":"..."}` (max 8 KiB) | `200 OK`, `Cache-Control: no-store`, `Set-Cookie: aegis_session=<token>; Domain=.<domain>; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=<ttl>`, body `{"username":"<username>"}`. Ends the session that the browser had before | `400` invalid JSON / missing fields<br>`401` `{"detail":"Invalid username or password."}`<br>`403` CSRF check failed<br>`404` SSO portal disabled<br>`415` non-JSON `Content-Type`<br>`429` + `Retry-After` rate-limited, see below<br>`503` + `Retry-After` Argon2id concurrency cap busy |
 | `POST /_auth/logout` | Same-origin (`Sec-Fetch-Site: same-origin` or strict `Origin` matching `X-Forwarded-Host`). Available on both `<sso_host>/_auth/logout` and every SSO project's `/_auth/logout`. | `204 No Content`, `Cache-Control: no-store`, revokes session in SQLite, clears `aegis_session` (`Max-Age=0`) | `403` CSRF check failed<br>`405` non-POST |
 
 **Limits** (the password prompt has the same ones): 8 failures in 5 minutes for a name from one address, 15 for an address, 50 for a name from all addresses it has not signed in from lately. An IPv6 `/64` counts as one address. Someone whose password was accepted recently from the same address is let in before these limits are asked.
@@ -117,6 +117,20 @@ A newly set up portal is **waiting**: projects keep the password prompt until th
 **Invariants:**
 - Neither `/_auth/login` nor `/_auth/logout` ever returns a `3xx` redirect (clients should use `redirect: "manual"` and fail closed on redirects).
 - All responses include `Cache-Control: no-store`.
+
+### 2.5 Projects on Other Domains
+
+The portal's cookie works on the primary domain only. A project on another domain sends its visitors to `https://<sso_host>/_auth/handoff?to=...&state=...`, which the daemon answers. Someone who is not signed in yet is sent on to the portal:
+
+```
+https://<sso_host>/login?next=https%3A%2F%2F<sso_host>%2F_auth%2Fhandoff%3Fto%3D...
+```
+
+A portal has nothing else to do for these projects than to:
+- accept this `next`, which is on its own host, like any other valid one, and go there with a full page load (not with a client-side router);
+- pass the `next` of `/denied` on to `/login` in the same way: for these projects it is the handoff address too, so whoever signs in next gets to the site.
+
+The project's own `/_auth/callback`, also answered by the daemon, then sets an `aegis_session` cookie without `Domain`: it is good for that one host, and ends with the session at the portal. Only page loads start this. So an app that calls another protected site from its page gets `401` there until the visitor has opened that site once; on the primary domain it works at once.
 
 ---
 

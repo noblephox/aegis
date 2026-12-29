@@ -23,9 +23,10 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
 export default async function UserDetailPage({ params }: Props) {
   const { username } = await params;
-  const [data, groupsData, caData, operator] = await Promise.all([
+  const [data, groupsData, projects, caData, operator] = await Promise.all([
     loadUser(username),
     serverAegisApi.groupsList(),
+    serverAegisApi.projectsList(),
     serverAegisApi.caList(),
     getOperatorContext(),
   ]);
@@ -34,6 +35,7 @@ export default async function UserDetailPage({ params }: Props) {
       initialUser={data.user}
       initialSessions={data.sessions}
       availableGroups={groupsData.groups}
+      projects={projects.managed}
       caKeys={caData.ca_keys}
       operator={operator}
     />

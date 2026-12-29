@@ -50,6 +50,11 @@ func refuse(w http.ResponseWriter, r *http.Request, status int, detail, title st
 		writeJSONError(w, status, detail)
 		return
 	}
+	WriteRefusalPage(w, status, title, text...)
+}
+
+// WriteRefusalPage answers with RefusalPage, whoever asks.
+func WriteRefusalPage(w http.ResponseWriter, status int, title string, text ...string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Security-Policy", RefusalPolicy)
 	w.Header().Set("X-Content-Type-Options", "nosniff")

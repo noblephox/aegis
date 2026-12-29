@@ -40,6 +40,7 @@ const (
 	SettingSSOPortalKey    = "sso_portal_secret"
 	SettingPanelGroup      = "panel_group"
 	SettingPanelProjectID  = "panel_project_id"
+	SettingPublicIPv4      = "public_ipv4" // the last one seen
 	SettingInternalSecret  = "internal_secret"
 	SettingBackendToken    = "backend_token"
 	SettingAuditTTLDays    = "audit_ttl_days"
@@ -353,7 +354,10 @@ CREATE INDEX IF NOT EXISTS idx_audit_log_ts ON audit_log(timestamp DESC);
 	if err := s.migrateGroupsAndPanel(); err != nil {
 		return err
 	}
-	return s.migrateVersions()
+	if err := s.migrateVersions(); err != nil {
+		return err
+	}
+	return s.migrateDomainsAndServers()
 }
 
 // migrateVersions adds the counter that tells two edits of one user or
@@ -1144,7 +1148,7 @@ func (s *Store) hydrateUserQ(ctx context.Context, q querier, u *User) error {
 
 	// Active SSO session count
 	now := time.Now().UTC().Format(time.RFC3339)
-	_ = q.QueryRowContext(ctx, `SELECT COUNT(*) FROM sso_sessions WHERE user_id = ? AND expires_at > ?`, u.ID, now).Scan(&u.Sessions)
+	_ = q.QueryRowContext(ctx, `SELECT COUNT(*) FROM sso_sessions WHERE user_id = ? AND expires_at > ? AND parent_id IS NULL`, u.ID, now).Scan(&u.Sessions)
 	return nil
 }
 
@@ -1407,9 +1411,9 @@ func (s *Store) FindUserBySessionHash(ctx context.Context, tokenHash string, now
 	var sess SSOSession
 	var ca, ea, ls string
 	err = tx.QueryRowContext(ctx, `
-		SELECT id, user_id, token_hash, user_agent, ip, created_at, expires_at, last_seen_at
+		SELECT id, user_id, token_hash, user_agent, ip, created_at, expires_at, last_seen_at, host
 		FROM sso_sessions WHERE token_hash = ?`, tokenHash).Scan(
-		&sess.ID, &sess.UserID, &sess.TokenHash, &sess.UserAgent, &sess.IP, &ca, &ea, &ls,
+		&sess.ID, &sess.UserID, &sess.TokenHash, &sess.UserAgent, &sess.IP, &ca, &ea, &ls, &sess.Host,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		_ = tx.Rollback()
@@ -1443,7 +1447,9 @@ func (s *Store) TouchSSOSession(ctx context.Context, sessionID int64, now time.T
 }
 
 func (s *Store) DeleteSSOSessionByHash(ctx context.Context, tokenHash string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM sso_sessions WHERE token_hash = ?`, tokenHash)
+	_, err := s.db.ExecContext(ctx, `
+		WITH root(id) AS (SELECT COALESCE(parent_id, id) FROM sso_sessions WHERE token_hash = ?)
+		DELETE FROM sso_sessions WHERE id IN (SELECT id FROM root) OR parent_id IN (SELECT id FROM root)`, tokenHash)
 	if err == nil {
 		s.notifyMutate()
 	}
@@ -1475,7 +1481,7 @@ func (s *Store) ListUserSSOSessions(ctx context.Context, userID int64) ([]SSOSes
 	now := time.Now().UTC().Format(time.RFC3339)
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, user_id, user_agent, ip, created_at, expires_at, last_seen_at
-		FROM sso_sessions WHERE user_id = ? AND expires_at > ? ORDER BY last_seen_at DESC`, userID, now)
+		FROM sso_sessions WHERE user_id = ? AND expires_at > ? AND parent_id IS NULL ORDER BY last_seen_at DESC`, userID, now)
 	if err != nil {
 		return nil, err
 	}
@@ -1519,11 +1525,11 @@ func (s *Store) CreateProject(ctx context.Context, in ProjectInput) (*Project, e
 		INSERT INTO projects(
 			name, domain, upstream, enabled, is_system_panel,
 			auth_mode, mtls_enabled, sso_enabled, token_enabled,
-			groups_match, proxy_secret, note, created_at, updated_at
-		) VALUES(?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		in.Name, in.Domain, in.Upstream, boolInt(in.Enabled),
+			groups_match, proxy_secret, note, created_at, updated_at, server_id
+		) VALUES(?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT id FROM servers WHERE name = ?))`,
+		in.Name, legacyDomain(in), in.Upstream, boolInt(in.Enabled),
 		in.AuthMode, boolInt(in.MTLSEnabled), boolInt(in.SSOEnabled), boolInt(in.TokenEnabled),
-		in.GroupsMatch, in.ProxySecret, in.Note, now, now,
+		in.GroupsMatch, in.ProxySecret, in.Note, now, now, in.Server,
 	)
 	if err != nil {
 		if isUniqueConstraint(err) {
@@ -1532,6 +1538,9 @@ func (s *Store) CreateProject(ctx context.Context, in ProjectInput) (*Project, e
 		return nil, err
 	}
 	id, _ := res.LastInsertId()
+	if err := saveProjectHosts(ctx, tx, id, in.Domains); err != nil {
+		return nil, err
+	}
 	for _, g := range dedupeSort(in.Groups) {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO project_groups(project_id, group_name) VALUES(?, ?)`, id, g); err != nil {
 			return nil, err
@@ -1567,11 +1576,12 @@ func (s *Store) UpdateProject(ctx context.Context, id int64, in ProjectInput) (*
 		UPDATE projects SET
 			name = ?, domain = ?, upstream = ?, enabled = ?, is_system_panel = 0,
 			auth_mode = ?, mtls_enabled = ?, sso_enabled = ?, token_enabled = ?,
-			groups_match = ?, proxy_secret = ?, note = ?, version = version + 1, updated_at = ?
+			groups_match = ?, proxy_secret = ?, note = ?, version = version + 1, updated_at = ?,
+			server_id = (SELECT id FROM servers WHERE name = ?)
 		WHERE id = ?`,
-		in.Name, in.Domain, in.Upstream, boolInt(in.Enabled),
+		in.Name, legacyDomain(in), in.Upstream, boolInt(in.Enabled),
 		in.AuthMode, boolInt(in.MTLSEnabled), boolInt(in.SSOEnabled), boolInt(in.TokenEnabled),
-		in.GroupsMatch, in.ProxySecret, in.Note, now, id,
+		in.GroupsMatch, in.ProxySecret, in.Note, now, in.Server, id,
 	)
 	if err != nil {
 		if isUniqueConstraint(err) {
@@ -1582,6 +1592,9 @@ func (s *Store) UpdateProject(ctx context.Context, id int64, in ProjectInput) (*
 	n, _ := res.RowsAffected()
 	if n == 0 {
 		return nil, ErrNotFound
+	}
+	if err := saveProjectHosts(ctx, tx, id, in.Domains); err != nil {
+		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM project_groups WHERE project_id = ?`, id); err != nil {
 		return nil, err
@@ -1627,7 +1640,7 @@ func (s *Store) GetProjectByID(ctx context.Context, id int64) (*Project, error) 
 }
 
 func (s *Store) GetProjectByDomain(ctx context.Context, domain string) (*Project, error) {
-	return s.getProjectWhere(ctx, `WHERE domain = ?`, strings.ToLower(strings.TrimSpace(domain)))
+	return s.getProjectWhere(ctx, `WHERE id = (SELECT project_id FROM project_hosts WHERE host = ?)`, strings.ToLower(strings.TrimSpace(domain)))
 }
 
 func (s *Store) GetProjectByNameOrDomain(ctx context.Context, key string) (*Project, error) {
@@ -1640,17 +1653,18 @@ func (s *Store) GetProjectByNameOrDomain(ctx context.Context, key string) (*Proj
 	if p, err := s.GetProjectByDomain(ctx, k); err == nil {
 		return p, nil
 	}
-	domains, err := queryStrings(ctx, s.db, `SELECT domain FROM projects WHERE lower(name) = lower(?) ORDER BY domain`, k)
+	ids, err := queryStrings(ctx, s.db, `SELECT id FROM projects WHERE lower(name) = lower(?) ORDER BY id`, k)
 	if err != nil {
 		return nil, err
 	}
-	switch len(domains) {
+	switch len(ids) {
 	case 0:
 		return nil, ErrNotFound
 	case 1:
-		return s.GetProjectByDomain(ctx, domains[0])
+		id, _ := strconv.ParseInt(ids[0], 10, 64)
+		return s.GetProjectByID(ctx, id)
 	}
-	return nil, fmt.Errorf("%w: %d projects are called %q. Use the domain: %s", ErrAmbiguous, len(domains), k, strings.Join(domains, ", "))
+	return nil, fmt.Errorf("%w: %d projects are called %q. Use a domain or the ID: %s", ErrAmbiguous, len(ids), k, strings.Join(ids, ", "))
 }
 
 // ProjectNameTaken reports whether another project than id has this name.
@@ -1723,13 +1737,14 @@ func (s *Store) getProjectWhere(ctx context.Context, where string, args ...any) 
 	var en, mtls, sso, tok int
 	var ca, ua string
 	err = tx.QueryRowContext(ctx, `
-		SELECT id, name, domain, upstream, enabled,
+		SELECT id, name, upstream, enabled,
 			auth_mode, mtls_enabled, sso_enabled, token_enabled,
-			groups_match, proxy_secret, note, version, created_at, updated_at
+			groups_match, proxy_secret, note, version, created_at, updated_at,
+			COALESCE(server_id, 0), COALESCE((SELECT name FROM servers WHERE id = server_id), '')
 		FROM projects `+where, args...).Scan(
-		&p.ID, &p.Name, &p.Domain, &p.Upstream, &en,
+		&p.ID, &p.Name, &p.Upstream, &en,
 		&p.AuthMode, &mtls, &sso, &tok,
-		&p.GroupsMatch, &p.ProxySecret, &p.Note, &p.Version, &ca, &ua,
+		&p.GroupsMatch, &p.ProxySecret, &p.Note, &p.Version, &ca, &ua, &p.ServerID, &p.Server,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -1751,10 +1766,11 @@ func (s *Store) getProjectWhere(ctx context.Context, where string, args ...any) 
 
 func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, domain, upstream, enabled,
+		SELECT id, name, upstream, enabled,
 			auth_mode, mtls_enabled, sso_enabled, token_enabled,
-			groups_match, proxy_secret, note, version, created_at, updated_at
-		FROM projects ORDER BY domain ASC`)
+			groups_match, proxy_secret, note, version, created_at, updated_at,
+			COALESCE(server_id, 0), COALESCE((SELECT name FROM servers WHERE id = server_id), '')
+		FROM projects ORDER BY lower(name), id`)
 	if err != nil {
 		return nil, err
 	}
@@ -1764,9 +1780,9 @@ func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
 		var en, mtls, sso, tok int
 		var ca, ua string
 		if err := rows.Scan(
-			&p.ID, &p.Name, &p.Domain, &p.Upstream, &en,
+			&p.ID, &p.Name, &p.Upstream, &en,
 			&p.AuthMode, &mtls, &sso, &tok,
-			&p.GroupsMatch, &p.ProxySecret, &p.Note, &p.Version, &ca, &ua,
+			&p.GroupsMatch, &p.ProxySecret, &p.Note, &p.Version, &ca, &ua, &p.ServerID, &p.Server,
 		); err != nil {
 			_ = rows.Close()
 			return nil, err
@@ -1801,6 +1817,13 @@ func (s *Store) hydrateProject(ctx context.Context, p *Project) error {
 }
 
 func (s *Store) hydrateProjectQ(ctx context.Context, q querier, p *Project) error {
+	hosts, err := queryStrings(ctx, q, `SELECT host FROM project_hosts WHERE project_id = ? ORDER BY host`, p.ID)
+	if err != nil {
+		return err
+	}
+	if p.Domains = hosts; len(hosts) > 0 {
+		p.Domain = hosts[0]
+	}
 	rows, err := q.QueryContext(ctx, `SELECT group_name FROM project_groups WHERE project_id = ? ORDER BY group_name ASC`, p.ID)
 	if err != nil {
 		return err
@@ -1859,23 +1882,30 @@ func (s *Store) RecordAudit(ctx context.Context, actor, action, targetType, targ
 }
 
 func (s *Store) ListAudit(ctx context.Context, actor string, limit int) ([]AuditEntry, error) {
-	return s.ListAuditBefore(ctx, actor, 0, limit)
+	return s.ListAuditBefore(ctx, AuditFilter{Actor: actor}, 0, limit)
+}
+
+// AuditFilter picks entries; an empty field picks all.
+type AuditFilter struct {
+	Actor      string
+	TargetType string // together with TargetID, which has to match exactly
+	TargetID   string
 }
 
 // ListAuditBefore returns the newest entries first (100 unless limit says
 // otherwise, 500 at most); before > 0 goes on below that entry's id.
-func (s *Store) ListAuditBefore(ctx context.Context, actor string, before int64, limit int) ([]AuditEntry, error) {
+func (s *Store) ListAuditBefore(ctx context.Context, f AuditFilter, before int64, limit int) ([]AuditEntry, error) {
 	if limit <= 0 {
 		limit = 100
 	}
 	if before <= 0 {
 		before = math.MaxInt64
 	}
-	actor = strings.TrimSpace(actor)
+	actor := strings.TrimSpace(f.Actor)
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, timestamp, actor, action, target_type, target_id, details_json
-		FROM audit_log WHERE id < ? AND (? = '' OR actor = ?) ORDER BY id DESC LIMIT ?`,
-		before, actor, actor, min(limit, 500))
+		FROM audit_log WHERE id < ? AND (? = '' OR actor = ?) AND (? = '' OR (target_type = ? AND target_id = ?)) ORDER BY id DESC LIMIT ?`,
+		before, actor, actor, f.TargetType, f.TargetType, f.TargetID, min(limit, 500))
 	if err != nil {
 		return nil, err
 	}

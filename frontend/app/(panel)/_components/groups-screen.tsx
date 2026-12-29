@@ -12,6 +12,7 @@ import {
   UsersIcon,
 } from "lucide-react";
 
+import { useOpenNew } from "@/app/(panel)/_components/use-open-new";
 import { GroupMembersDialog } from "@/app/(panel)/_components/group-members-dialog";
 import {
   isConflict,
@@ -153,6 +154,8 @@ export function GroupsScreen({
       .groupsList()
       .then((data) => setGroups(data.groups))
       .catch(() => {});
+
+  useOpenNew(() => setCreateOpen(true));
 
   async function refresh() {
     try {
@@ -421,7 +424,9 @@ export function GroupsScreen({
           type: "error",
           title: `Deleted ${plural(removed, "group")}, but not ${failed.join(", ")}`,
           description: isConflict(firstError)
-            ? "They are in use now."
+            ? failed.length === 1
+              ? "It is in use now."
+              : "They are in use now."
             : plainReason(firstError),
         });
       } else {
@@ -466,7 +471,11 @@ export function GroupsScreen({
         columns={columns}
         getRowId={(g) => g.name}
         filterKey={JSON.stringify([query, usageFilter])}
+        onRowOpen={setMembers}
+        rowLabel={(g) => `Show members of ${g.name}`}
         filters={filterBar}
+        steady={false}
+        showPageSize={filtered.length > 20}
         mobileRow={(g) => (
           <PhoneRow
             mono
@@ -544,7 +553,10 @@ export function GroupsScreen({
                 <Input
                   id="new-group-name"
                   value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
+                  onChange={(e) => {
+                    setNewName(e.target.value);
+                    setCreateErr(null);
+                  }}
                   placeholder="ops"
                 />
                 <FieldDescription>
@@ -558,7 +570,11 @@ export function GroupsScreen({
                 <Input
                   id="new-group-desc"
                   value={newDesc}
-                  onChange={(e) => setNewDesc(e.target.value)}
+                  maxLength={200}
+                  onChange={(e) => {
+                    setNewDesc(e.target.value);
+                    setCreateErr(null);
+                  }}
                 />
               </Field>
             </DialogBody>
@@ -609,7 +625,11 @@ export function GroupsScreen({
                 <Input
                   id="edit-group-desc"
                   value={editDesc}
-                  onChange={(e) => setEditDesc(e.target.value)}
+                  maxLength={200}
+                  onChange={(e) => {
+                    setEditDesc(e.target.value);
+                    setEditErr(null);
+                  }}
                 />
               </Field>
             </DialogBody>

@@ -6,6 +6,7 @@ import {
   DownloadIcon,
   EyeIcon,
   EyeOffIcon,
+  PlusIcon,
   RotateCwIcon,
   ShuffleIcon,
 } from "lucide-react";
@@ -44,6 +45,7 @@ import {
   InputGroupButton,
   InputGroupInput,
 } from "@/components/ui/input-group";
+import { toast } from "@/components/ui/toast";
 import { Switch } from "@/components/ui/switch";
 import {
   aegisApi,
@@ -89,8 +91,9 @@ function CredentialDialog<T>({
   title,
   description,
   action,
-  icon,
   children,
+  known,
+  done,
   check,
   issue,
   reveal,
@@ -102,8 +105,12 @@ function CredentialDialog<T>({
   title: string;
   description: string;
   action: string;
-  icon?: React.ReactNode;
-  children: React.ReactNode;
+  /** The fields; `wrong` while `check` finds something after a try. */
+  children: React.ReactNode | ((wrong: boolean) => React.ReactNode);
+  /** Nothing has to be shown: whoever typed it knows it. */
+  known?: boolean;
+  /** Said then, once it worked. */
+  done?: string;
   /** What is wrong with the form, if anything. */
   check?: () => string | null;
   issue: () => Promise<T>;
@@ -118,6 +125,8 @@ function CredentialDialog<T>({
   const [issued, setIssued] = useState<{ value: T } | null>(null);
   const [taken, setTaken] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
+  const [tried, setTried] = useState(false);
+  const wrong = tried ? (check?.() ?? null) : null;
   const [stuck, setStuck] = useState(false);
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -154,7 +163,10 @@ function CredentialDialog<T>({
     setError(null);
     try {
       const value = await issue();
-      setIssued({ value });
+      if (known) {
+        toast.add({ type: "success", title: done, description: next });
+        onOpenChange(false);
+      } else setIssued({ value });
     } catch (err) {
       setError(plainReason(err));
       setStuck(isUnknownOutcome(err));
@@ -167,9 +179,12 @@ function CredentialDialog<T>({
   }
 
   function submit() {
-    const wrong = check?.() ?? null;
-    setError(wrong);
-    if (wrong) return;
+    setError(null);
+    setTried(true);
+    if (check?.()) {
+      form.current?.querySelector("input")?.focus();
+      return;
+    }
     if (own) setConfirming(true);
     else void run().catch(() => {});
   }
@@ -183,6 +198,7 @@ function CredentialDialog<T>({
         setIssued(null);
         setTaken(new Set());
         setError(null);
+        setTried(false);
         setStuck(false);
         onClosed();
       }}
@@ -212,8 +228,10 @@ function CredentialDialog<T>({
               <DialogDescription>{description}</DialogDescription>
             </DialogHeader>
             <DialogBody>
-              <DialogError message={error} />
-              {children}
+              <DialogError message={wrong ?? error} />
+              {typeof children === "function"
+                ? children(wrong !== null)
+                : children}
             </DialogBody>
             <DialogFooter>
               <Button
@@ -226,7 +244,13 @@ function CredentialDialog<T>({
               </Button>
               <ActionButton
                 type="submit"
-                icon={icon}
+                icon={
+                  replaces ? (
+                    <RotateCwIcon aria-hidden />
+                  ) : (
+                    <PlusIcon aria-hidden />
+                  )
+                }
                 busy={busy}
                 disabled={stuck}
               >
@@ -271,11 +295,27 @@ const fromBase64 = (b64: string) =>
   Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 const fromText = (text: string) => new TextEncoder().encode(text);
 
+/** In whole days, how long something was made to last. */
+function lifetime(
+  from: string | undefined,
+  to: string | null | undefined,
+  otherwise: number,
+) {
+  if (!from || !to) return otherwise;
+  const days = Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
+  return Math.min(3650, Math.max(1, days));
+}
+
 const PEM = "application/x-pem-file";
 
 export function CertificateDialog({ onIssued, ...shared }: Shared) {
   const { user } = shared;
-  const [days, setDays] = useState<number | null>(90);
+  // Untouched, it is as long as the one before.
+  const [typed, setDays] = useState<number | null>();
+  const days =
+    typed === undefined
+      ? lifetime(user.mtls?.issued_at, user.mtls?.not_after, 90)
+      : typed;
   const [passwordless, setPasswordless] = useState(false);
   const rotate = Boolean(user.mtls);
 
@@ -291,9 +331,9 @@ export function CertificateDialog({ onIssued, ...shared }: Shared) {
           : `A client certificate for ${user.username}, signed by this server.`
       }
       action={rotate ? "Rotate cert" : "Issue cert"}
-      icon={<RotateCwIcon aria-hidden />}
+      check={() => (days ? null : "Enter how many days it is valid.")}
       issue={async () => {
-        const opts = { days: Math.round(days ?? 90) || 90, passwordless };
+        const opts = { days: Math.round(days ?? 90), passwordless };
         const res = rotate
           ? await aegisApi.userMTLSRotate(user.username, opts)
           : await aegisApi.userMTLSIssue(user.username, opts);
@@ -301,7 +341,7 @@ export function CertificateDialog({ onIssued, ...shared }: Shared) {
         return res;
       }}
       onClosed={() => {
-        setDays(90);
+        setDays(undefined);
         setPasswordless(false);
       }}
       reveal={(cert, taken, take) => {
@@ -431,7 +471,16 @@ export function CertificateDialog({ onIssued, ...shared }: Shared) {
 export function TokenDialog({ onIssued, ...shared }: Shared) {
   const { user } = shared;
   const [custom, setCustom] = useState("");
-  const [days, setDays] = useState<number | null>(0);
+  // Untouched, it lasts as long as the one before.
+  const [typed, setDays] = useState<number | null>();
+  const days =
+    typed === undefined
+      ? lifetime(
+          user.token?.issued_at,
+          user.token?.expires_at,
+          user.token ? 0 : 90,
+        )
+      : typed;
   const rotate = Boolean(user.token);
 
   return (
@@ -446,7 +495,11 @@ export function TokenDialog({ onIssued, ...shared }: Shared) {
           : `A token for ${user.username}, sent as Bearer, Aegis-Token or Basic auth.`
       }
       action={rotate ? "Rotate token" : "Issue token"}
-      icon={<RotateCwIcon aria-hidden />}
+      check={() =>
+        days === null
+          ? "Enter after how many days it expires, or 0 for never."
+          : null
+      }
       issue={async () => {
         const expires = Math.round(days ?? 0);
         const opts = {
@@ -461,7 +514,7 @@ export function TokenDialog({ onIssued, ...shared }: Shared) {
       }}
       onClosed={() => {
         setCustom("");
-        setDays(0);
+        setDays(undefined);
       }}
       reveal={(issued, taken, take) => ({
         title: "API token ready",
@@ -496,11 +549,10 @@ export function TokenDialog({ onIssued, ...shared }: Shared) {
           data-1p-ignore=""
           data-lpignore="true"
         />
+        <FieldDescription>24 to 256 characters.</FieldDescription>
       </Field>
       <Field>
-        <FieldLabel htmlFor="dlg-tok-exp" optional>
-          Expiry
-        </FieldLabel>
+        <FieldLabel htmlFor="dlg-tok-exp">Expires after</FieldLabel>
         <NumberField
           id="dlg-tok-exp"
           value={days}
@@ -520,6 +572,7 @@ export function PasswordDialog({ onIssued, ...shared }: Shared) {
   const { user } = shared;
   const [password, setPassword] = useState("");
   const [shown, setShown] = useState(false);
+  const [generated, setGenerated] = useState(false);
   const change = Boolean(user.sso);
 
   return (
@@ -534,6 +587,8 @@ export function PasswordDialog({ onIssued, ...shared }: Shared) {
           : `One password for every SSO app ${user.username} may open.`
       }
       action={change ? "Change password" : "Set password"}
+      known={!generated}
+      done={`Saved the SSO password of ${user.username}`}
       check={() =>
         [...password].length < 8
           ? "The password needs at least 8 characters."
@@ -547,6 +602,7 @@ export function PasswordDialog({ onIssued, ...shared }: Shared) {
       onClosed={() => {
         setPassword("");
         setShown(false);
+        setGenerated(false);
       }}
       reveal={(value, taken, take) => ({
         title: "SSO password saved",
@@ -568,42 +624,49 @@ export function PasswordDialog({ onIssued, ...shared }: Shared) {
         ),
       })}
     >
-      <Field>
-        <FieldLabel htmlFor="dlg-sso-pw">Password</FieldLabel>
-        <div className="flex items-center gap-2">
-          <InputGroup className="flex-1">
-            <InputGroupInput
-              id="dlg-sso-pw"
-              type={shown ? "text" : "password"}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              autoComplete="new-password"
-              className={shown ? "font-mono text-xs" : undefined}
-            />
-            <InputGroupAddon align="inline-end">
-              <InputGroupButton
-                size="icon-xs"
-                aria-label={shown ? "Hide password" : "Show password"}
-                onClick={() => setShown((v) => !v)}
-              >
-                {shown ? <EyeOffIcon aria-hidden /> : <EyeIcon aria-hidden />}
-              </InputGroupButton>
-            </InputGroupAddon>
-          </InputGroup>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => {
-              setPassword(randomPassword());
-              setShown(true);
-            }}
-          >
-            <ShuffleIcon aria-hidden />
-            Generate
-          </Button>
-        </div>
-        <FieldDescription>At least 8 characters.</FieldDescription>
-      </Field>
+      {(wrong) => (
+        <Field data-invalid={wrong || undefined}>
+          <FieldLabel htmlFor="dlg-sso-pw">Password</FieldLabel>
+          <div className="flex items-center gap-2">
+            <InputGroup className="flex-1">
+              <InputGroupInput
+                id="dlg-sso-pw"
+                aria-invalid={wrong || undefined}
+                type={shown ? "text" : "password"}
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  setGenerated(false);
+                }}
+                autoComplete="new-password"
+                className={shown ? "font-mono text-xs" : undefined}
+              />
+              <InputGroupAddon align="inline-end">
+                <InputGroupButton
+                  size="icon-xs"
+                  aria-label={shown ? "Hide password" : "Show password"}
+                  onClick={() => setShown((v) => !v)}
+                >
+                  {shown ? <EyeOffIcon aria-hidden /> : <EyeIcon aria-hidden />}
+                </InputGroupButton>
+              </InputGroupAddon>
+            </InputGroup>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setPassword(randomPassword());
+                setGenerated(true);
+                setShown(true);
+              }}
+            >
+              <ShuffleIcon aria-hidden />
+              Generate
+            </Button>
+          </div>
+          <FieldDescription>At least 8 characters.</FieldDescription>
+        </Field>
+      )}
     </CredentialDialog>
   );
 }

@@ -1,25 +1,27 @@
-export type CheckedField = "name" | "domain" | "upstream";
+export type CheckedField = "name" | "domains" | "upstream";
 
 const LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
 const DOMAIN = new RegExp(`^${LABEL}(?:\\.${LABEL})+\\.?$`, "i");
+
+export const isDomain = (name: string) =>
+  name.length <= 253 && DOMAIN.test(name);
 
 /**
  * What is wrong with a project's fields, for the screen. The daemon checks
  * more (internal/caddy/validate.go) and has the last word.
  */
-export function projectProblems(
-  draft: Record<CheckedField, string>,
-): Partial<Record<CheckedField, string>> {
+export function projectProblems(draft: {
+  name: string;
+  domains: string[];
+  upstream: string;
+}): Partial<Record<CheckedField, string>> {
   const problems: Partial<Record<CheckedField, string>> = {};
   const name = draft.name.trim();
   if (!name) problems.name = "Enter a name";
   else if (new TextEncoder().encode(name).length > 120)
     problems.name = "Use up to 120 characters";
 
-  const domain = draft.domain.trim();
-  if (!domain) problems.domain = "Enter a domain";
-  else if (domain.length > 253 || !DOMAIN.test(domain))
-    problems.domain = "Enter only the full name, like app.example.com";
+  if (draft.domains.length > 50) problems.domains = "Use up to 50 domains";
 
   const upstream = draft.upstream.trim();
   const address = /^(?:[a-z]+:\/\/)?(.*):(\d+)$/i.exec(upstream);

@@ -25,6 +25,7 @@ type Handler struct {
 	logger         *logging.Logger
 	passwords      *auth.PasswordChecker
 	nowFunc        func() time.Time
+	handoffs       handoffs
 }
 
 func (h *Handler) SetLogger(l *logging.Logger) {
@@ -145,6 +146,11 @@ func (h *Handler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"detail": "Could not store session."})
 		return
 	}
+	// What this browser had before ends, also on other domains: otherwise sites
+	// there would still know the former person.
+	for _, value := range auth.SessionCookies(r) {
+		_ = h.store.DeleteSSOSessionByHash(ctx, auth.HashToken(value))
+	}
 	h.store.TouchUserSSO(ctx, user.ID, now)
 	h.logEvent(logging.Event{Level: "info", Component: "sso", Event: "sso.login.ok", Actor: user.Username, Host: cfg.Host, Method: "sso", IP: clientIP})
 
@@ -188,19 +194,26 @@ func (h *Handler) HandleLogout(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"detail": "Could not sign out."})
 		return
 	}
-	if c, err := r.Cookie(auth.SessionCookieName); err == nil && strings.TrimSpace(c.Value) != "" {
-		if err := h.store.DeleteSSOSessionByHash(ctx, auth.HashToken(c.Value)); err != nil {
+	sessions := auth.SessionCookies(r)
+	for _, value := range sessions {
+		if err := h.store.DeleteSSOSessionByHash(ctx, auth.HashToken(value)); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"detail": "Could not revoke session."})
 			return
 		}
+	}
+	if len(sessions) > 0 {
 		h.logEvent(logging.Event{Level: "info", Component: "sso", Event: "sso.logout", Host: expectedHost, Method: "sso", IP: auth.ClientIP(r)})
 	}
 
+	cookieDomain := cfg.CookieDomain
+	if !hostMatchesScope(expectedHost, cookieDomain) {
+		cookieDomain = "" // a session of this host alone, see handoff.go
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     auth.SessionCookieName,
 		Value:    "",
 		Path:     "/",
-		Domain:   cfg.CookieDomain,
+		Domain:   cookieDomain,
 		MaxAge:   -1,
 		HttpOnly: true,
 		Secure:   true,
