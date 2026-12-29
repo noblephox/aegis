@@ -2,6 +2,7 @@ package sso
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"mime"
@@ -38,11 +39,13 @@ func (h *Handler) logEvent(ev logging.Event) {
 	}
 }
 
-func NewHandler(st *store.Store, internalSecret string) *Handler {
+// NewHandler takes the verifier's password checker: both ways to sign in share
+// the limits.
+func NewHandler(st *store.Store, internalSecret string, passwords *auth.PasswordChecker) *Handler {
 	return &Handler{
 		store:          st,
 		internalSecret: internalSecret,
-		passwords:      auth.NewPasswordChecker(st),
+		passwords:      passwords,
 		nowFunc:        func() time.Time { return time.Now().UTC() },
 	}
 }
@@ -142,14 +145,17 @@ func (h *Handler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	if len(ua) > 200 {
 		ua = ua[:200]
 	}
-	if _, err := h.store.CreateSSOSession(ctx, user.ID, sessionHash, ua, clientIP, now.Add(ttl)); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"detail": "Could not store session."})
-		return
-	}
 	// What this browser had before ends, also on other domains: otherwise sites
 	// there would still know the former person.
-	for _, value := range auth.SessionCookies(r) {
-		_ = h.store.DeleteSSOSessionByHash(ctx, auth.HashToken(value))
+	err = h.store.StartSSOSession(ctx, user.ID, user.SSO.PasswordHash, sessionHash, ua, clientIP, now.Add(ttl),
+		hashes(auth.AllSessionCookies(r, cfg, cfg.Host)))
+	if errors.Is(err, store.ErrNotFound) { // changed since the password was checked
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"detail": "Invalid username or password."})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"detail": "Could not store session."})
+		return
 	}
 	h.store.TouchUserSSO(ctx, user.ID, now)
 	h.logEvent(logging.Event{Level: "info", Component: "sso", Event: "sso.login.ok", Actor: user.Username, Host: cfg.Host, Method: "sso", IP: clientIP})
@@ -194,77 +200,46 @@ func (h *Handler) HandleLogout(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"detail": "Could not sign out."})
 		return
 	}
-	sessions := auth.SessionCookies(r)
-	for _, value := range sessions {
-		if err := h.store.DeleteSSOSessionByHash(ctx, auth.HashToken(value)); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"detail": "Could not revoke session."})
-			return
-		}
+	sessions := auth.AllSessionCookies(r, cfg, expectedHost)
+	elsewhere := !auth.OnPortalDomain(cfg, expectedHost)
+	if elsewhere { // version 2.3.0 used the portal's name here too
+		sessions = append(sessions, auth.AllSessionCookies(r, cfg, cfg.Host)...)
+	}
+	if err := h.store.DeleteSSOSessionsByHash(ctx, hashes(sessions)); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"detail": "Could not revoke session."})
+		return
 	}
 	if len(sessions) > 0 {
 		h.logEvent(logging.Event{Level: "info", Component: "sso", Event: "sso.logout", Host: expectedHost, Method: "sso", IP: auth.ClientIP(r)})
 	}
 
-	cookieDomain := cfg.CookieDomain
-	if !hostMatchesScope(expectedHost, cookieDomain) {
-		cookieDomain = "" // a session of this host alone, see handoff.go
+	end := func(name, domain string) {
+		http.SetCookie(w, &http.Cookie{
+			Name:     name,
+			Value:    "",
+			Path:     "/",
+			Domain:   domain,
+			MaxAge:   -1,
+			HttpOnly: true,
+			Secure:   true,
+			SameSite: http.SameSiteLaxMode,
+		})
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     auth.SessionCookieName,
-		Value:    "",
-		Path:     "/",
-		Domain:   cookieDomain,
-		MaxAge:   -1,
-		HttpOnly: true,
-		Secure:   true,
-		SameSite: http.SameSiteLaxMode,
-	})
+	if elsewhere {
+		end(auth.HostSessionCookieName, "") // see handoff.go
+		end(auth.SessionCookieName, "")
+	} else {
+		end(auth.SessionCookieName, cfg.CookieDomain)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// SafeReturnURL validates `?next=` against AUTH_SCOPE (e.g. ".example.com") and rejects open redirects.
-// Returns (safeURL, targetHost).
-func SafeReturnURL(raw, cookieDomain, selfHost string) (string, string) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || len(trimmed) > 2048 {
-		return "/", ""
+func hashes(values []string) []string {
+	out := make([]string, len(values))
+	for i, v := range values {
+		out[i] = auth.HashToken(v)
 	}
-	for _, r := range trimmed {
-		if r < 0x20 || r == 0x7f || r == '\\' {
-			return "/", ""
-		}
-	}
-	if strings.HasPrefix(trimmed, "/") {
-		if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "/login") {
-			return "/", ""
-		}
-		return trimmed, ""
-	}
-
-	u, err := url.Parse(trimmed)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Host == "" {
-		return "/", ""
-	}
-	host := strings.ToLower(u.Hostname())
-	if host == "" || host == strings.ToLower(selfHost) {
-		return "/", ""
-	}
-	if !hostMatchesScope(host, cookieDomain) {
-		return "/", ""
-	}
-	return u.String(), host
-}
-
-func hostMatchesScope(host, cookieDomain string) bool {
-	scope := strings.ToLower(strings.TrimSpace(cookieDomain))
-	if scope == "" {
-		return false
-	}
-	if strings.HasPrefix(scope, ".") {
-		bare := strings.TrimPrefix(scope, ".")
-		return host == bare || strings.HasSuffix(host, scope)
-	}
-	return host == scope
+	return out
 }
 
 func checkSameOriginCSRF(r *http.Request, expectedHost string) bool {

@@ -141,7 +141,7 @@ func TestSignInAcrossDomains(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	l.Server.sso = sso.NewHandler(l.store, "int-sec")
+	l.Server.sso = sso.NewHandler(l.store, "int-sec", auth.NewPasswordChecker(l.store))
 	h := l.Server.LoopbackHandler()
 	get := func(method, target, host string, cookies ...*http.Cookie) *http.Response {
 		r := httptest.NewRequest(method, target, nil)
@@ -195,10 +195,10 @@ func TestSignInAcrossDomains(t *testing.T) {
 	// sign-in begins again.
 	r := get("GET", back(), "wiki.example.org")
 	again := cookie(r, "aegis_again")
-	if to, _ := local(r); to != "/page?a=1" || again == nil || cookie(r, auth.SessionCookieName) != nil {
+	if to, _ := local(r); to != "/page?a=1" || again == nil || cookie(r, auth.HostSessionCookieName) != nil {
 		t.Fatalf("without the mark: %v", to)
 	}
-	if r := get("GET", back(), "wiki.example.org", again); r.StatusCode != 400 || cookie(r, auth.SessionCookieName) != nil {
+	if r := get("GET", back(), "wiki.example.org", again); r.StatusCode != 400 || cookie(r, auth.HostSessionCookieName) != nil {
 		t.Fatalf("without the mark, twice: %d", r.StatusCode)
 	}
 	if r := get("GET", back(), "wiki.example.org", again, &http.Cookie{Name: auth.HandoffCookie, Value: strings.Repeat("x", 43)}); r.StatusCode != 400 {
@@ -210,7 +210,7 @@ func TestSignInAcrossDomains(t *testing.T) {
 	callback := back()
 	done := get("GET", callback, "wiki.example.org", mark)
 	to, _ := local(done)
-	own := cookie(done, auth.SessionCookieName)
+	own := cookie(done, auth.HostSessionCookieName)
 	if to != "/page?a=1" || own == nil || own.Domain != "" || !own.HttpOnly || !own.Secure || own.Value == portal {
 		t.Fatalf("%s %+v", to, own)
 	}
@@ -227,7 +227,7 @@ func TestSignInAcrossDomains(t *testing.T) {
 		}
 	}
 	// A cookie that a neighbour put in front does not hide the session.
-	if r := get("GET", "/internal/verify", "wiki.example.org", &http.Cookie{Name: auth.SessionCookieName, Value: strings.Repeat("j", 43)}, own); r.StatusCode != 200 {
+	if r := get("GET", "/internal/verify", "wiki.example.org", &http.Cookie{Name: auth.HostSessionCookieName, Value: strings.Repeat("j", 43)}, own); r.StatusCode != 200 {
 		t.Fatalf("hidden by another cookie: %d", r.StatusCode)
 	}
 	// The session is good for that one site: its app could have caught the code.
@@ -260,8 +260,8 @@ func TestSignInAcrossDomains(t *testing.T) {
 		t.Fatal(loc)
 	}
 	// Signing out on one domain signs out on all.
-	out := get("POST", "/_auth/logout", "wiki.example.org", &http.Cookie{Name: auth.SessionCookieName, Value: strings.Repeat("j", 43)}, own)
-	if out.StatusCode != 204 || cookie(out, auth.SessionCookieName).Domain != "" {
+	out := get("POST", "/_auth/logout", "wiki.example.org", &http.Cookie{Name: auth.HostSessionCookieName, Value: strings.Repeat("j", 43)}, own)
+	if out.StatusCode != 204 || cookie(out, auth.HostSessionCookieName).Domain != "" {
 		t.Fatalf("%d %v", out.StatusCode, out.Cookies())
 	}
 	if r := get("GET", "/internal/verify", "wiki.example.org", own); r.StatusCode == 200 {

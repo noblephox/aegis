@@ -48,7 +48,7 @@ Any HTTP web application (Ashy `portal/`, a custom SPA/SSR app, Go templates, et
 On `<sso_host>` (e.g., `auth.example.com`), Aegis configures stock Caddy v2 to:
 
 1. **Strip untrusted headers** before any handler runs:
-   - `X-Forwarded-User`, `X-Forwarded-Groups`, `X-Auth-Method`, `X-Proxy-Secret`, `X-Aegis-*`.
+   - `X-Forwarded-User`, `X-Forwarded-Groups`, `X-Auth-Method`, `X-Proxy-Secret`, `X-Aegis-*`, also with `_` in place of `-`.
 2. **Route the auth API directly to the Aegis daemon** (also `GET /_auth/handoff`, see 2.5):
    - `POST /_auth/login` and `POST /_auth/logout` are proxied straight to `127.0.0.1:18081` with `X-Aegis-Internal-Secret`. The portal app never receives passwords or handles `/_auth/*`.
 3. **Run never-blocking session check (`forward_auth /internal/session`)** on all other paths:
@@ -60,7 +60,7 @@ On `<sso_host>` (e.g., `auth.example.com`), Aegis configures stock Caddy v2 to:
    - When anonymous or session is invalid/expired, those headers are absent.
 4. **Proxy to `127.0.0.1:<PORT>`:**
    - Injects `X-Proxy-Secret: <PROXY_SECRET>`.
-   - Strips the `aegis_session` cookie from `Cookie` (other cookies pass through).
+   - Strips `Aegis-Token`, and the `aegis_session` cookie from `Cookie` (other cookies pass through).
 
 ### 2.3 Required Portal Routes
 
@@ -110,7 +110,7 @@ A newly set up portal is **waiting**: projects keep the password prompt until th
 | Endpoint | Request | Success | Errors |
 |---|---|---|---|
 | `POST /_auth/login` | Same-origin (`Sec-Fetch-Site: same-origin` or strict `Origin: https://<sso_host>`), `Content-Type: application/json`, body `{"username":"...","password":"..."}` (max 8 KiB) | `200 OK`, `Cache-Control: no-store`, `Set-Cookie: aegis_session=<token>; Domain=.<domain>; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=<ttl>`, body `{"username":"<username>"}`. Ends the session that the browser had before | `400` invalid JSON / missing fields<br>`401` `{"detail":"Invalid username or password."}`<br>`403` CSRF check failed<br>`404` SSO portal disabled<br>`415` non-JSON `Content-Type`<br>`429` + `Retry-After` rate-limited, see below<br>`503` + `Retry-After` Argon2id concurrency cap busy |
-| `POST /_auth/logout` | Same-origin (`Sec-Fetch-Site: same-origin` or strict `Origin` matching `X-Forwarded-Host`). Available on both `<sso_host>/_auth/logout` and every SSO project's `/_auth/logout`. | `204 No Content`, `Cache-Control: no-store`, revokes session in SQLite, clears `aegis_session` (`Max-Age=0`) | `403` CSRF check failed<br>`405` non-POST |
+| `POST /_auth/logout` | Same-origin (`Sec-Fetch-Site: same-origin` or strict `Origin` matching `X-Forwarded-Host`). Available on both `<sso_host>/_auth/logout` and every SSO project's `/_auth/logout`. | `204 No Content`, `Cache-Control: no-store`, revokes session in SQLite, clears `aegis_session` (on other domains `__Host-aegis_session`) (`Max-Age=0`) | `403` CSRF check failed<br>`405` non-POST |
 
 **Limits** (the password prompt has the same ones): 8 failures in 5 minutes for a name from one address, 15 for an address, 50 for a name from all addresses it has not signed in from lately. An IPv6 `/64` counts as one address. Someone whose password was accepted recently from the same address is let in before these limits are asked.
 
@@ -130,7 +130,7 @@ A portal has nothing else to do for these projects than to:
 - accept this `next`, which is on its own host, like any other valid one, and go there with a full page load (not with a client-side router);
 - pass the `next` of `/denied` on to `/login` in the same way: for these projects it is the handoff address too, so whoever signs in next gets to the site.
 
-The project's own `/_auth/callback`, also answered by the daemon, then sets an `aegis_session` cookie without `Domain`: it is good for that one host, and ends with the session at the portal. Only page loads start this. So an app that calls another protected site from its page gets `401` there until the visitor has opened that site once; on the primary domain it works at once.
+The project's own `/_auth/callback`, also answered by the daemon, then sets a `__Host-aegis_session` cookie (without `Domain`): it is good for that one host, and ends with the session at the portal. Only page loads start this. So an app that calls another protected site from its page gets `401` there until the visitor has opened that site once; on the primary domain it works at once.
 
 ---
 
@@ -144,13 +144,13 @@ Every managed project behind Aegis receives the same headers regardless of wheth
 | `X-Forwarded-User` | Authenticated requests | Verified username. |
 | `X-Forwarded-Groups` | Authenticated requests | Comma-separated sorted group names. |
 | `X-Auth-Method` | Authenticated requests | `mtls`, `sso` (portal session), `basic` (SSO HTTP Basic Auth fallback), or `token`. Only `sso` has a revocable browser session. |
-| `POST /_auth/logout` | Projects with `sso` **when SSO portal is enabled** | Same-origin sign-out routed to daemon; revokes session and clears `aegis_session`. Reloading afterwards triggers redirect to `<sso_host>/login`. |
+| `POST /_auth/logout` | Projects with `sso` **when SSO portal is enabled** | Same-origin sign-out routed to daemon; revokes session and clears `aegis_session` (on other domains `__Host-aegis_session`). Reloading afterwards triggers redirect to `<sso_host>/login`. |
 
 What never reaches an app:
 
-- `X-Forwarded-User`, `X-Forwarded-Groups`, `X-Auth-Method`, `X-Proxy-Secret` and `X-Aegis-*` as sent by the client.
-- `Aegis-Token` and the `aegis_session` cookie, on every project.
-- `Authorization: Basic` on projects with `sso`, public paths included. After sign-in, `Authorization` of any kind on projects with `token`, and with `sso` when there is no SSO portal. Everywhere else apps can use their own `Authorization`, such as bearer tokens.
+- `X-Forwarded-User`, `X-Forwarded-Groups`, `X-Auth-Method`, `X-Proxy-Secret` and `X-Aegis-*` as sent by the client, also with `_` in place of `-`.
+- `Aegis-Token` and the cookies `aegis_session` and `__Host-aegis_session`, on every project.
+- `Authorization: Basic` on projects with `sso`, public paths included. After sign-in, `Authorization` of any kind on projects with `token`, and with `sso` when there is no SSO portal. Everywhere else apps can use their own `Authorization`, such as bearer tokens. On public paths of projects with `token`, an Aegis token in `Authorization` is removed only if Aegis made it (`aeg_...`): send custom ones as `Aegis-Token`.
 
 **Public paths:** a request counts as public only when its path reads the same everywhere. With `.` or `..` segments, `//`, `\`, `;`, encoded `#`, `%`, `.`, `/`, `;`, `?`, `\` or control characters, or overlong UTF-8, it needs sign-in. Letter case is ignored.
 

@@ -504,7 +504,7 @@ export function TokenDialog({ onIssued, ...shared }: Shared) {
         const expires = Math.round(days ?? 0);
         const opts = {
           custom_token: custom.trim() || undefined,
-          expires_days: expires > 0 ? expires : undefined,
+          expires_days: expires, // 0 is never; left out, a new one lasts as long as before
         };
         const res = rotate
           ? await aegisApi.userTokenRotate(user.username, opts)

@@ -150,7 +150,7 @@ sudo systemctl stop aegis                # protected sites are closed until it r
 sudo aegis restore aegis-backup.enc      # says what it replaces, and asks
 ```
 
-This starts Aegis again. The data from before is kept in a dated folder, `/var/lib/aegis-before-restore-...`. Everybody has to sign in again.
+This starts Aegis again. The data from before is kept in a dated folder, `/var/lib/aegis-before-restore-...`. Everybody has to sign in again. Certificates, tokens and passwords are those of the backup: revoke again what you revoked since then.
 
 ### Restore on a new server
 

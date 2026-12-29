@@ -87,7 +87,7 @@ In a terminal, 'aegis users' and 'aegis users alice' open a menu.
 	userCmd.Flags().StringVar(&mopts.format, "format", "all", "mtls: files to write: all | p12 | pem")
 	userCmd.Flags().IntVar(&mopts.days, "days", ca.DefaultClientDays, "mtls: validity in days")
 	userCmd.Flags().BoolVar(&mopts.passwordless, "no-p12-passphrase", false, "mtls: don't password-protect the .p12")
-	userCmd.Flags().IntVar(&topts.expiresDays, "expires-days", 0, "token: days until it expires (0 = never)")
+	userCmd.Flags().IntVar(&topts.expiresDays, "expires-days", 0, "token: days until it expires (0 = never; when replacing, default: as long as the one before)")
 	addCustomTokenFlags(userCmd, &topts, "token: ")
 	userCmd.Flags().StringVar(&passFile, "password-file", "", "sso: read the password from this file (use - for stdin)")
 	addYesFlag(userCmd, &yes)
@@ -573,7 +573,7 @@ func newUserTokenCmd(f *appFlags) *cobra.Command {
 			},
 		}
 		addCustomTokenFlags(cmd, &opts, "")
-		cmd.Flags().IntVar(&opts.expiresDays, "expires-days", 0, "Days until the token expires (0 = never)")
+		cmd.Flags().IntVar(&opts.expiresDays, "expires-days", 0, "Days until the token expires (0 = never; rotate without it: as long as the one before)")
 		if name == "rotate" {
 			addYesFlag(cmd, &yes)
 		}

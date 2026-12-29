@@ -143,7 +143,7 @@ func TestPasswordMemoryIsBounded(t *testing.T) {
 	for range 1000 {
 		c.byName.RecordFailure("alice", now)
 	}
-	if len(c.byPair.buckets) > maxLimiterBuckets || len(c.signIns) > maxSignIns || len(c.byName.buckets["alice"]) > nameFailures {
+	if len(c.byPair.buckets) > maxLimiterBuckets || len(c.signIns) > maxSignIns || len(c.byName.buckets["alice"]) > nameFailures+spareFailures {
 		t.Fatalf("grew to %d, %d, %d", len(c.byPair.buckets), len(c.signIns), len(c.byName.buckets["alice"]))
 	}
 	if !c.knownAddress(fmt.Sprint(3*maxLimiterBuckets-1), now) {

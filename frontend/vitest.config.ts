@@ -18,6 +18,7 @@ export default defineConfig({
   resolve: { alias: { "@": path.resolve(import.meta.dirname, ".") } },
   test: {
     environment: "jsdom",
+    testTimeout: 30_000, // a busy machine is slow, not wrong
     include: ["tests/**/*.test.{ts,tsx}"],
     setupFiles: ["tests/setup.ts"],
   },

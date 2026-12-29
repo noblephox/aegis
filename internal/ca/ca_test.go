@@ -97,3 +97,42 @@ func TestWriteFileAtomicOnlyReplacesRegularFiles(t *testing.T) {
 		t.Fatalf("pipe is gone: %v %v", fi, err)
 	}
 }
+
+func TestCertificateFields(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	root, err := GenerateCA("example.com", 100, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, _ := ParseCertPEM(root.CertPEM)
+	if ca.KeyUsage != x509.KeyUsageCertSign|x509.KeyUsageCRLSign || !ca.MaxPathLenZero || ca.MaxPathLen != 0 || ca.SerialNumber.BitLen() < 64 {
+		t.Errorf("CA: usage %v, path %d, serial %v", ca.KeyUsage, ca.MaxPathLen, ca.SerialNumber)
+	}
+	leaf := func(days int, at time.Time) (*x509.Certificate, error) {
+		got, err := IssueClientCert(root.CertPEM, root.KeyPEM, "example.com", "alice", days, nil, at)
+		if err != nil {
+			return nil, err
+		}
+		return ParseCertPEM(got.CertPEM)
+	}
+	a, err := leaf(0, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.KeyUsage != x509.KeyUsageDigitalSignature || len(a.ExtKeyUsage) != 1 || a.ExtKeyUsage[0] != x509.ExtKeyUsageClientAuth || a.IsCA {
+		t.Errorf("client: usage %v %v, CA %v", a.KeyUsage, a.ExtKeyUsage, a.IsCA)
+	}
+	if days := a.NotAfter.Sub(now).Hours() / 24; days < 89 || days > 91 {
+		t.Errorf("%v days by default", days)
+	}
+	b, _ := leaf(30, now)
+	if a.SerialNumber.Cmp(b.SerialNumber) == 0 || a.SerialNumber.BitLen() < 64 {
+		t.Errorf("serials %v and %v", a.SerialNumber, b.SerialNumber)
+	}
+	if long, err := leaf(3000, now); err != nil || long.NotAfter.After(ca.NotAfter) {
+		t.Errorf("longer than its CA: %+v %v", long, err)
+	}
+	if _, err := leaf(1, ca.NotAfter.Add(time.Hour)); err == nil {
+		t.Error("an expired CA still signs")
+	}
+}

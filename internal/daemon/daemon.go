@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -50,6 +51,7 @@ type Options struct {
 	Domain         string
 	SkipCaddy      bool
 	TunnelDir      string
+	Running        bool // a daemon works on DataDir: leave its files alone
 }
 
 // Bootstrap initializes the SQLite database, runtime secrets, initial Root CA,
@@ -145,6 +147,10 @@ func Bootstrap(ctx context.Context, opts Options) (*store.Store, string, string,
 		return nil, "", "", err
 	}
 
+	if opts.Running { // it may be in the middle of a CA rotation
+		return st, internalSecret, backendToken, nil
+	}
+
 	// Always ensure ca.pem matches DB CA keys on disk.
 	keys, err := st.ListCAKeys(ctx)
 	if err != nil {
@@ -164,15 +170,32 @@ func Bootstrap(ctx context.Context, opts Options) (*store.Store, string, string,
 	return st, internalSecret, backendToken, nil
 }
 
+func isLoopback(address string) bool {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return false
+	}
+	ip, err := netip.ParseAddr(host)
+	return host == "localhost" || err == nil && ip.Unmap().IsLoopback()
+}
+
 // removeOrphanKeys deletes the keys of CAs that are gone, left by a daemon
-// that died during a rotation.
+// that died during a rotation or could not delete them. It does nothing
+// unless the key in use is there.
 func removeOrphanKeys(dataDir string, keys []store.CAKey) {
-	used := map[string]bool{}
+	used, active := map[string]bool{}, false
 	for _, k := range keys {
 		used[filepath.Base(k.KeyPath)] = true
+		if k.Role == store.CARoleActive {
+			_, err := os.Stat(filepath.Join(dataDir, filepath.Base(k.KeyPath)))
+			active = err == nil
+		}
+	}
+	if !active {
+		return
 	}
 	files, _ := filepath.Glob(filepath.Join(dataDir, "ca-*.key"))
-	for _, f := range files {
+	for _, f := range append(files, filepath.Join(dataDir, "ca.key")) {
 		if !used[filepath.Base(f)] {
 			_ = os.Remove(f)
 		}
@@ -214,6 +237,9 @@ func Run(ctx context.Context, opts Options) error {
 	if c, err := net.DialTimeout("unix", opts.SocketPath, 2*time.Second); err == nil {
 		_ = c.Close()
 		return fmt.Errorf("aegis is already running: it answers on %s", opts.SocketPath)
+	}
+	if !isLoopback(opts.ListenAddr) {
+		return fmt.Errorf("--listen %s: only an address of this machine itself is allowed, like %s: Caddy and the panel reach Aegis there, and nobody else may", opts.ListenAddr, DefaultListenAddr)
 	}
 	tcpLn, err := net.Listen("tcp", opts.ListenAddr)
 	if err != nil {
@@ -266,7 +292,7 @@ func Run(ctx context.Context, opts Options) error {
 
 	verifier := auth.NewVerifier(st, internalSecret)
 	verifier.SetLogger(evtLogger)
-	ssoH := sso.NewHandler(st, internalSecret)
+	ssoH := sso.NewHandler(st, internalSecret, verifier.Passwords())
 	ssoH.SetLogger(evtLogger)
 	apiSrv := api.NewServer(api.Config{
 		Version:        opts.Version,
@@ -323,8 +349,11 @@ func Run(ctx context.Context, opts Options) error {
 	}()
 
 	// Background maintenance every 15 minutes: prune expired sessions, enforce audit TTL/size, prune rotated logs.
+	last := time.Now().UTC()
 	runMaintenance := func(mCtx context.Context) {
 		now := time.Now().UTC()
+		apiSrv.CloseExpired(mCtx, last, now)
+		last = now
 		st.PruneExpiredSessions(mCtx, now)
 		if p, err := st.GetLogPolicy(mCtx); err == nil {
 			_, _ = st.PruneAudit(mCtx, now, p.AuditTTLDays, p.AuditMaxMB)

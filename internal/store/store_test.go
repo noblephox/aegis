@@ -355,3 +355,109 @@ func TestDomainsChangedByAnOlderVersion(t *testing.T) {
 	}
 	st.Close()
 }
+
+func TestStartSSOSession(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "aegis.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(st.SetSetting(ctx, SettingDomain, "example.com"))
+	on := SSOConfig{Enabled: true, Host: "auth.example.com"}
+	must(st.SetSSOConfig(ctx, on))
+	u, err := st.CreateUser(ctx, "alice", nil, true, "")
+	must(err)
+	must(st.SetUserSSO(ctx, u.ID, "h1"))
+	end := time.Now().Add(time.Hour)
+	start := func(hash, token string, former ...string) error {
+		return st.StartSSOSession(ctx, u.ID, hash, token, "", "", end, former)
+	}
+	has := func(token string) bool {
+		_, _, err := st.FindUserBySessionHash(ctx, token, time.Now())
+		return err == nil
+	}
+	must(start("h1", "a"))
+	must(start("h1", "b", "a", "unknown"))
+	if has("a") || !has("b") {
+		t.Fatal("the former session goes on")
+	}
+	refused := func(when, hash string) {
+		t.Helper()
+		if err := start(hash, "late", "b"); !errors.Is(err, ErrNotFound) || has("late") {
+			t.Fatalf("%s: %v", when, err)
+		}
+	}
+	refused("another password", "h2")
+	refused("no password", "")
+	if !has("b") {
+		t.Fatal("a refused sign-in ended a session")
+	}
+	must(st.SetSSOConfig(ctx, SSOConfig{Host: "auth.example.com", State: SSOWaiting}))
+	refused("portal off", "h1")
+	must(st.SetSSOConfig(ctx, on))
+	_, err = st.UpdateUser(ctx, "alice", nil, false, "")
+	must(err)
+	refused("user disabled", "h1")
+}
+
+func TestTokenDatesAndPrefixes(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "aegis.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	for name, prefix := range map[string]string{"made": "aeg_12345678", "chosen": "hunter22", "alike": "aeg_hunter22"} {
+		u, err := st.CreateUser(ctx, name, nil, true, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SetUserToken(ctx, u.ID, prefix, "hash-"+name, &at, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.RecordAudit(ctx, "root", "user.token.issue", "user", name, map[string]any{"prefix": prefix}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.Close()
+	if st, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for name, want := range map[string]string{"made": "aeg_12345678", "chosen": CustomTokenPrefix, "alike": CustomTokenPrefix} {
+		if u, err := st.GetUserByUsername(ctx, name); err != nil || u.Token.Prefix != want {
+			t.Fatalf("%s: %+v %v", name, u, err)
+		}
+	}
+	entries, err := st.ListAuditBefore(ctx, AuditFilter{}, 0, 10)
+	if err != nil || len(entries) != 3 {
+		t.Fatalf("%d entries, %v", len(entries), err)
+	}
+	for _, e := range entries {
+		if strings.Contains(e.DetailsJSON, "hunter") || (e.TargetID == "made") != strings.Contains(e.DetailsJSON, "aeg_12345678") {
+			t.Errorf("%s: %s", e.TargetID, e.DetailsJSON)
+		}
+	}
+	for _, c := range []struct {
+		from, to time.Duration
+		want     int
+	}{{-time.Hour, -time.Second, 0}, {-time.Second, 0, 3}, {0, time.Hour, 0}} {
+		if got, err := st.ExpiredBetween(ctx, at.Add(c.from), at.Add(c.to)); err != nil || len(got) != c.want {
+			t.Fatalf("%v: %v %v", c, got, err)
+		}
+	}
+	if _, err := st.pool.Exec(`UPDATE user_tokens SET expires_at = 'soon'`); err != nil {
+		t.Fatal(err)
+	}
+	if u, _ := st.GetUserByUsername(ctx, "made"); u.Token.ExpiresAt == nil || u.Token.ExpiresAt.After(time.Now()) {
+		t.Fatalf("an unreadable date counts as %v", u.Token.ExpiresAt)
+	}
+}

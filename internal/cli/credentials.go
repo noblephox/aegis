@@ -138,9 +138,11 @@ func runToken(cmd *cobra.Command, f *appFlags, username string, rotate bool, o t
 		Prefix    string  `json:"prefix"`
 		ExpiresAt *string `json:"expires_at"`
 	}
-	if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPost, userPath(username, endpoint), map[string]any{
-		"custom_token": custom, "expires_days": o.expiresDays,
-	}, &resp); err != nil {
+	body := map[string]any{"custom_token": custom}
+	if cmd.Flags().Changed("expires-days") { // else a new one never expires, and a replaced one lasts as long as before
+		body["expires_days"] = o.expiresDays
+	}
+	if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPost, userPath(username, endpoint), body, &resp); err != nil {
 		return err
 	}
 	if o.custom != "" && o.custom != "-" {

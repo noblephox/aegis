@@ -2,6 +2,7 @@ package caddy
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"net"
 	"net/http"
@@ -189,7 +190,7 @@ func TestRenderStockCaddySnippets(t *testing.T) {
 		cfg     string
 		proxies int
 	}{"portal": {ssoCfg, 1}, "protected + public path": {rendered, 2}, "mtls": {panelBlock, 1}, "public": {pubBlock, 1}} {
-		if n := strings.Count(r.cfg, "header_up Cookie `(^|;\\s*)aegis_session=[^;]*` \"\""); n != r.proxies {
+		if n := strings.Count(r.cfg, "header_up Cookie `(^|;\\s*)(__Host-)?aegis_session=[^;]*` \"\""); n != r.proxies {
 			t.Fatalf("%s: session cookie stripped in %d proxies, want %d:\n%s", name, n, r.proxies, r.cfg)
 		}
 	}
@@ -384,5 +385,79 @@ func TestHangingCaddyIsAskedShortlyTheSecondTime(t *testing.T) {
 	_, err = s.Apply(context.Background(), Want{Projects: []store.Project{{Domains: []string{"a.example.com"}, Enabled: true, AuthMode: store.AuthModePublic}}})
 	if !errors.As(err, &unchecked) || !unchecked.Hangs {
 		t.Fatalf("new site: %v", err)
+	}
+}
+
+// Every combination: who has to show a certificate, and that nothing a
+// visitor sends is taken for what Aegis says.
+func TestRenderedAccessRules(t *testing.T) {
+	params := RenderParams{ListenAddr: "127.0.0.1:18081", CAPemPath: "/ca.pem", InternalSecret: "s",
+		SSO: store.SSOConfig{Enabled: true, Host: "auth.example.com", CookieDomain: ".example.com", PortalPort: 3200, PortalSecret: "p"}}
+	for mask := range 16 {
+		mtls, sso, token, public := mask&1 != 0, mask&2 != 0, mask&4 != 0, mask&8 != 0
+		p := store.Project{Name: "x", Domains: []string{"x.example.com"}, Upstream: "127.0.0.1:1", Enabled: true,
+			AuthMode: store.AuthModeProtected, MTLSEnabled: mtls, SSOEnabled: sso, TokenEnabled: token, ProxySecret: "q"}
+		if public {
+			p.PublicPaths = []string{"/hook/*"}
+		}
+		if !mtls && !sso && !token {
+			p.AuthMode, p.PublicPaths = store.AuthModePublic, nil
+		}
+		out := RenderProjectBlock(p, params, false)
+		want := ""
+		if mtls {
+			want = "mode verify_if_given"
+			if !sso && !token && !public {
+				want = "mode require_and_verify"
+			}
+		}
+		if has := strings.Contains(out, "client_auth"); has != mtls || want != "" && !strings.Contains(out, want) {
+			t.Errorf("mtls %v sso %v token %v public %v: want %q\n%s", mtls, sso, token, public, want, out)
+		}
+		if fp := strings.Contains(out, "X-Aegis-Client-Fingerprint {http.request.tls.client.fingerprint}"); fp != mtls {
+			t.Errorf("fingerprint sent: %v with mtls %v", fp, mtls)
+		}
+		first := strings.Index(out, "reverse_proxy")
+		if i := strings.Index(out, "handle"); i >= 0 {
+			first = min(first, strings.Index(out, "\n    handle"))
+		}
+		for _, h := range []string{"X-Forwarded-User", "X-Forwarded-Groups", "X-Auth-Method", "X-Proxy-Secret", "X-Aegis-*",
+			"X_Forwarded_User", "X-Forwarded_User", "X_Forwarded-User", "X_Forwarded_Groups", "X_Auth_Method", "X_Proxy_Secret", "X_Aegis_*", "X-Aegis_*", "X_Aegis-*"} {
+			if i := strings.Index(out, "\n    request_header -"+h+"\n"); i < 0 || i > first {
+				t.Errorf("mask %d: %s is not removed before anything else", mask, h)
+			}
+		}
+		if on := strings.Contains(out, "@aegis_token"); on != (token && public) {
+			t.Errorf("mask %d: tokens on public paths: %v", mask, on)
+		}
+	}
+
+	portal := RenderSSOCaddy(params)
+	for _, want := range []string{"path /_auth/login /_auth/logout /_auth/handoff", "header_up -Aegis-Token", "header_up X-Forwarded-Host {host}",
+		"header_up X-Forwarded-For {client_ip}", "request_header -X_Forwarded_User"} {
+		if !strings.Contains(portal, want) {
+			t.Errorf("the portal's site lacks %q", want)
+		}
+	}
+}
+
+func TestOwnTokensInAuthorization(t *testing.T) {
+	out := RenderProjectBlock(store.Project{Name: "x", Domains: []string{"x.example.com"}, Upstream: "127.0.0.1:1", AuthMode: store.AuthModeProtected,
+		TokenEnabled: true, PublicPaths: []string{"/hook"}}, RenderParams{}, false)
+	_, rest, _ := strings.Cut(out, "@aegis_token header_regexp Authorization `")
+	pattern, _, _ := strings.Cut(rest, "`")
+	re := regexp.MustCompile(pattern)
+	basic := func(user, pass string) string {
+		return "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+pass))
+	}
+	for value, want := range map[string]bool{
+		"Bearer aeg_abc": true, "bearer  aeg_abc": true, basic("aeg_abcdef", ""): true, basic("aeg_x", "y"): true,
+		basic("", "aeg_abc"): true, basic("a", "aeg_abc"): true, basic("ab", "aeg_abc"): true, basic("abc", "aeg_abc"): true, basic("token", "aeg_abc"): true,
+		basic("hook", "aegis_x"): false, basic("xaeg_", "y"): false,
+		"Bearer of-the-app": false, basic("hook", "secret"): false, basic("aegis", "x"): false, "Digest aeg_": false,
+	} {
+		if got := re.MatchString(value); got != want {
+			t.Errorf("%q: %v", value, got)
+		}
 	}
 }

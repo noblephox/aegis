@@ -18,23 +18,43 @@ import (
 	"github.com/noblephox/aegis/internal/store"
 )
 
+// SessionCookieName is for the portal's domain and all names under it.
 const SessionCookieName = "aegis_session"
+
+// HostSessionCookieName is for one site on another domain. Browsers take a
+// __Host- cookie only from the site itself, never from a neighbour.
+const HostSessionCookieName = "__Host-aegis_session"
 
 // HandoffCookie marks the browser that a sign-in on another domain than the
 // portal's was started in (internal/sso/handoff.go).
-const HandoffCookie = "aegis_handoff"
+const HandoffCookie = "__Host-aegis_handoff"
 
-// SessionCookies are the values that can be sessions. There can be several,
-// as an app on a neighbouring name can add its own; only a few are looked at,
-// because each costs a question to the database.
-func SessionCookies(r *http.Request) []string {
+// AllSessionCookies are the values that can be sessions at host. There can be
+// several, as an app on a neighbouring name can add its own.
+func AllSessionCookies(r *http.Request, cfg store.SSOConfig, host string) []string {
+	name := HostSessionCookieName
+	if OnPortalDomain(cfg, host) {
+		name = SessionCookieName
+	}
 	var out []string
-	for _, c := range r.CookiesNamed(SessionCookieName) {
-		if len(c.Value) == 43 && len(out) < 5 { // as GenerateSessionToken makes them
+	for _, c := range r.CookiesNamed(name) {
+		if len(c.Value) == 43 { // as GenerateSessionToken makes them
 			out = append(out, c.Value)
 		}
 	}
 	return out
+}
+
+// SessionCookies are the first of them: each one that is looked up costs a
+// question to the database.
+func SessionCookies(r *http.Request, cfg store.SSOConfig, host string) []string {
+	all := AllSessionCookies(r, cfg, host)
+	return all[:min(len(all), 5)]
+}
+
+// OnPortalDomain reports whether the portal's cookie reaches host.
+func OnPortalDomain(cfg store.SSOConfig, host string) bool {
+	return store.Under(strings.ToLower(host), strings.TrimPrefix(strings.ToLower(cfg.CookieDomain), "."))
 }
 
 // Verifier handles Caddy `forward_auth` `/internal/verify` requests across
@@ -64,6 +84,9 @@ type cachedSession struct {
 	sessionID int64
 	expiresAt time.Time
 }
+
+// Passwords is the checker that the portal's login has to share.
+func (v *Verifier) Passwords() *PasswordChecker { return v.passwords }
 
 func NewVerifier(st *store.Store, internalSecret string) *Verifier {
 	v := &Verifier{
@@ -202,8 +225,8 @@ func (v *Verifier) HandleVerify(w http.ResponseWriter, r *http.Request) {
 	// 2. SSO session cookie (active when the optional SSO portal is configured).
 	if authedUser == nil && proj.SSOEnabled && ssoPortalActive {
 		// All of them: an app on a neighbouring name can add one of its own.
-		for _, value := range SessionCookies(r) {
-			if found(v.verifySession(ctx, value, host, now), "sso"); authedUser != nil {
+		for _, value := range SessionCookies(r, ssoCfg, host) {
+			if found(v.verifySession(ctx, value, sessionHost(ssoCfg, host), now), "sso"); authedUser != nil {
 				break
 			}
 		}
@@ -348,7 +371,12 @@ func (v *Verifier) HandleSession(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusForbidden, "Forbidden.")
 		return
 	}
-	for _, value := range SessionCookies(r) {
+	cfg, err := v.getSSOConfig(r.Context())
+	if err != nil {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	for _, value := range SessionCookies(r, cfg, cfg.Host) {
 		if u := v.verifySession(r.Context(), value, "", v.now()); u != nil && u.Enabled {
 			w.Header().Set(store.HeaderUser, u.Username)
 			w.Header().Set(store.HeaderGroups, strings.Join(u.Groups, ","))
@@ -452,7 +480,7 @@ func (v *Verifier) verifyMTLS(ctx context.Context, fingerprint string, now time.
 	cached, ok := v.mtlsCache[fingerprint]
 	v.mu.RUnlock()
 	if ok {
-		if cached == nil || !cached.Enabled || cached.MTLS == nil || now.Before(cached.MTLS.NotBefore) || now.After(cached.MTLS.NotAfter) {
+		if cached == nil || !cached.Enabled || cached.MTLS == nil || now.Before(cached.MTLS.NotBefore) || !now.Before(cached.MTLS.NotAfter) {
 			return nil
 		}
 		v.touchThrottled(fmt.Sprintf("mtls:%d", cached.ID), now, func() {
@@ -462,7 +490,7 @@ func (v *Verifier) verifyMTLS(ctx context.Context, fingerprint string, now time.
 	}
 
 	u, m, err := v.store.FindUserByMTLSFingerprint(ctx, fingerprint)
-	if err != nil || u == nil || !u.Enabled || m == nil || now.Before(m.NotBefore) || now.After(m.NotAfter) {
+	if err != nil || u == nil || !u.Enabled || m == nil || now.Before(m.NotBefore) || !now.Before(m.NotAfter) {
 		return nil
 	}
 	v.mu.Lock()
@@ -517,7 +545,15 @@ func (v *Verifier) verifyToken(ctx context.Context, rawToken string, now time.Ti
 	return u
 }
 
-// verifySession takes a session that is good everywhere, or for host.
+// sessionHost is what a session has to be for at host: "" for the portal's.
+func sessionHost(cfg store.SSOConfig, host string) string {
+	if OnPortalDomain(cfg, host) {
+		return ""
+	}
+	return host
+}
+
+// verifySession takes a session that is for host, or with "" the portal's.
 func (v *Verifier) verifySession(ctx context.Context, rawCookie, host string, now time.Time) *store.User {
 	if rawCookie == "" || len(rawCookie) > 256 {
 		return nil
@@ -529,7 +565,7 @@ func (v *Verifier) verifySession(ctx context.Context, rawCookie, host string, no
 	cached, ok := v.sessCache[hashHex]
 	v.mu.RUnlock()
 	if ok {
-		if cached == nil || cached.host != "" && cached.host != host || cached.user == nil || !cached.user.Enabled || cached.user.SSO == nil || !cached.expiresAt.After(now) {
+		if cached == nil || cached.host != host || cached.user == nil || !cached.user.Enabled || cached.user.SSO == nil || !cached.expiresAt.After(now) {
 			return nil
 		}
 		v.touchThrottled(fmt.Sprintf("sess:%d", cached.sessionID), now, func() {
@@ -539,7 +575,7 @@ func (v *Verifier) verifySession(ctx context.Context, rawCookie, host string, no
 	}
 
 	u, sess, err := v.store.FindUserBySessionHash(ctx, hashHex, now)
-	if err != nil || u == nil || !u.Enabled || u.SSO == nil || sess == nil || sess.Host != "" && sess.Host != host {
+	if err != nil || u == nil || !u.Enabled || u.SSO == nil || sess == nil || sess.Host != host {
 		return nil
 	}
 	v.mu.Lock()

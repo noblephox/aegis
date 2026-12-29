@@ -103,7 +103,7 @@ jobs:
       - name: Run web panel & SSO portal tests, typecheck, lint & build
         run: |
           (cd frontend && npm ci --ignore-scripts && npm test && npm run typecheck && npm run lint && npm run build)
-          (cd portal && npm ci --ignore-scripts && npm run typecheck && npm run lint && npm run build)
+          (cd portal && npm ci --ignore-scripts && npm test && npm run typecheck && npm run lint && npm run build)
 
   build-aegis:
     name: Build aegis (${{ matrix.goos }}-${{ matrix.goarch }})

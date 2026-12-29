@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -41,7 +42,7 @@ func (l *FailureLimiter) RetryAfter(key string, now time.Time) (bool, time.Durat
 	if len(kept) < l.limit {
 		return false, 0
 	}
-	wait := l.window - now.Sub(kept[0])
+	wait := l.window - now.Sub(kept[len(kept)-l.limit])
 	if wait < time.Second {
 		wait = time.Second
 	}
@@ -86,10 +87,34 @@ func (l *FailureLimiter) RecordFailure(key string, now time.Time) {
 		}
 	}
 	kept := l.pruneLocked(key, now)
-	if len(kept) >= l.limit {
-		kept = kept[len(kept)-l.limit+1:]
+	if most := l.limit + spareFailures; len(kept) >= most {
+		kept = kept[len(kept)-most+1:]
 	}
 	l.buckets[key] = append(kept, now)
+}
+
+// spareFailures are kept beyond the limit, so that Forget leaves as many as
+// there were.
+const spareFailures = 8
+
+// Ensure records a failure again that a Reset has dropped meanwhile.
+func (l *FailureLimiter) Ensure(key string, at time.Time) {
+	l.mu.Lock()
+	there := slices.ContainsFunc(l.buckets[key], at.Equal)
+	l.mu.Unlock()
+	if !there {
+		l.RecordFailure(key, at)
+	}
+}
+
+// Forget takes back a failure recorded at that time.
+func (l *FailureLimiter) Forget(key string, at time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	times := l.buckets[key]
+	if i := slices.IndexFunc(times, at.Equal); i >= 0 {
+		l.buckets[key] = slices.Concat(times[:i], times[i+1:])
+	}
 }
 
 func (l *FailureLimiter) Reset(key string) {

@@ -456,6 +456,32 @@ func doors(projects []store.Project, u *store.User) []string {
 	return out
 }
 
+// CloseExpired closes open connections when a certificate or token that opens
+// something ran out after from: Caddy asks only when a connection is opened.
+func (s *Server) CloseExpired(ctx context.Context, from, to time.Time) {
+	names, err := s.store.ExpiredBetween(ctx, from, to)
+	if err != nil { // nobody knows: rather once too often
+		s.syncSoon()
+		return
+	}
+	for name, methods := range names {
+		u, err := s.store.GetUserByUsername(ctx, name)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			s.syncSoon()
+			return
+		}
+		for _, method := range methods {
+			if open, err := hasDoor(ctx, s.store, u, method); open || err != nil {
+				s.syncSoon()
+				return
+			}
+		}
+	}
+}
+
 // hasDoor reports whether u gets in anywhere with method ("" is any).
 func hasDoor(ctx context.Context, t *store.Store, u *store.User, method string) (bool, error) {
 	projects, err := t.ListProjects(ctx)

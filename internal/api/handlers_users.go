@@ -279,7 +279,13 @@ func (s *Server) issueOrRotateMTLS(w http.ResponseWriter, r *http.Request, repla
 	}
 	open := false // with the certificate that is replaced
 	if !s.mutate(w, r, func(t *store.Store) error {
-		var err error
+		// As they are now: this may have waited for another change.
+		u, err := t.GetUserByUsername(ctx, username)
+		if errors.Is(err, store.ErrNotFound) {
+			return &apiError{status: http.StatusNotFound, detail: fmt.Sprintf("User %s not found.", username)}
+		} else if err != nil {
+			return err
+		}
 		if open, err = hasDoor(ctx, t, u, "mtls"); err != nil {
 			return err
 		}
@@ -352,7 +358,7 @@ func (s *Server) issueOrRotateToken(w http.ResponseWriter, r *http.Request, repl
 	var body struct {
 		CustomToken string  `json:"custom_token"`
 		ExpiresAt   *string `json:"expires_at"`
-		ExpiresDays int     `json:"expires_days"`
+		ExpiresDays *int    `json:"expires_days"` // 0: never; left out when rotating: as long as before
 	}
 	if err := decodeJSON(r, &body, 8*1024); err != nil && !errors.Is(err, io.EOF) {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -370,7 +376,7 @@ func (s *Server) issueOrRotateToken(w http.ResponseWriter, r *http.Request, repl
 		return
 	}
 
-	if body.ExpiresDays < 0 {
+	if body.ExpiresDays != nil && *body.ExpiresDays < 0 {
 		writeErr(w, http.StatusBadRequest, "expires_days must be >= 0")
 		return
 	}
@@ -387,12 +393,12 @@ func (s *Server) issueOrRotateToken(w http.ResponseWriter, r *http.Request, repl
 			return
 		}
 		expiresAt = &t
-	} else if body.ExpiresDays > 0 {
-		if body.ExpiresDays > 3650 {
+	} else if body.ExpiresDays != nil && *body.ExpiresDays > 0 {
+		if *body.ExpiresDays > 3650 {
 			writeErr(w, http.StatusBadRequest, "token expiry must be at most 3650 days")
 			return
 		}
-		t := time.Now().UTC().Add(time.Duration(body.ExpiresDays) * 24 * time.Hour)
+		t := time.Now().UTC().Add(time.Duration(*body.ExpiresDays) * 24 * time.Hour)
 		expiresAt = &t
 	}
 
@@ -400,15 +406,25 @@ func (s *Server) issueOrRotateToken(w http.ResponseWriter, r *http.Request, repl
 	if replace {
 		action = "user.token.rotate"
 	}
-	expires := "never"
-	if expiresAt != nil {
-		expires = expiresAt.Format(time.RFC3339)
-	}
 	open := false // with the token that is replaced
 	if !s.mutate(w, r, func(t *store.Store) error {
-		var err error
+		// As they are now: this may have waited for another change.
+		u, err := t.GetUserByUsername(ctx, username)
+		if errors.Is(err, store.ErrNotFound) {
+			return &apiError{status: http.StatusNotFound, detail: fmt.Sprintf("User %s not found.", username)}
+		} else if err != nil {
+			return err
+		}
 		if open, err = hasDoor(ctx, t, u, "token"); err != nil {
 			return err
+		}
+		if replace && body.ExpiresAt == nil && body.ExpiresDays == nil && u.Token != nil && u.Token.ExpiresAt != nil {
+			at := time.Now().UTC().Add(max(u.Token.ExpiresAt.Sub(u.Token.IssuedAt), 24*time.Hour)) // as long as the one before
+			expiresAt = &at
+		}
+		expires := "never"
+		if expiresAt != nil {
+			expires = expiresAt.Format(time.RFC3339)
 		}
 		err = t.SetUserToken(ctx, u.ID, prefix, hashHex, expiresAt, replace)
 		if errors.Is(err, store.ErrConflict) {
@@ -470,6 +486,13 @@ func (s *Server) handleUserSSOSet(w http.ResponseWriter, r *http.Request) {
 	}
 	open := false // with the password that is replaced
 	if !s.mutate(w, r, func(t *store.Store) error {
+		// As they are now: hashing takes a while.
+		u, err := t.GetUserByUsername(ctx, username)
+		if errors.Is(err, store.ErrNotFound) {
+			return &apiError{status: http.StatusNotFound, detail: fmt.Sprintf("User %s not found.", username)}
+		} else if err != nil {
+			return err
+		}
 		if open, err = hasDoor(ctx, t, u, "sso"); err != nil {
 			return err
 		}

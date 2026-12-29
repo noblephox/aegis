@@ -69,7 +69,7 @@ On a new server, install Aegis and restore; no init is needed before it.`,
 				if !yes && !stdinIsTerminal() {
 					return fmt.Errorf("%s Nothing was changed; pass --yes to do it", question)
 				}
-				if err := confirm(yes, question+" The present data is kept in "+kept+". Everybody has to sign in again."); err != nil {
+				if err := confirm(yes, question+" The present data is kept in "+kept+". Everybody has to sign in again, and certificates, tokens and passwords are those of the backup: what was revoked since then works again."); err != nil {
 					return err
 				}
 				if inUse(ctx, dir) { // started while the question was open

@@ -162,8 +162,17 @@ func (s *Server) panelAuthMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		ctx := r.Context()
-		panelProj, panelErr := s.store.GetPanelProject(ctx)
-		if panelErr == nil && panelProj != nil && !panelProj.Enabled {
+		// Without the panel's own project there are no rules that let anybody in.
+		panelProj, err := s.store.GetPanelProject(ctx)
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusForbidden, "The web panel is not a project here. Set it up: sudo aegis modules install panel")
+			return
+		}
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "The web panel's access rules could not be read.")
+			return
+		}
+		if !panelProj.Enabled {
 			writeErr(w, http.StatusForbidden, "Web panel project is disabled.")
 			return
 		}
@@ -172,7 +181,7 @@ func (s *Server) panelAuthMiddleware(next http.Handler) http.Handler {
 		// If the web panel project itself is configured as public, allow requests
 		// that carry the valid BACKEND_TOKEN, but never trust an unverified
 		// operator header — attribute them strictly to "anonymous".
-		if panelErr == nil && panelProj != nil && panelProj.AuthMode == store.AuthModePublic {
+		if panelProj.AuthMode == store.AuthModePublic {
 			next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, ctxKeyActor, "anonymous")))
 			return
 		}
@@ -186,17 +195,9 @@ func (s *Server) panelAuthMiddleware(next http.Handler) http.Handler {
 			writeErr(w, http.StatusForbidden, "Operator account is missing or disabled.")
 			return
 		}
-		if panelErr == nil && panelProj != nil {
-			if !auth.IsAuthorized(u, panelProj) {
-				writeErr(w, http.StatusForbidden, "Operator does not match the web panel's access groups.")
-				return
-			}
-		} else {
-			group, _ := s.store.GetPanelGroup(ctx)
-			if !u.HasGroup(group) {
-				writeErr(w, http.StatusForbidden, fmt.Sprintf("Operator is not in the %s group.", group))
-				return
-			}
+		if !auth.IsAuthorized(u, panelProj) {
+			writeErr(w, http.StatusForbidden, "Operator does not match the web panel's access groups.")
+			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, ctxKeyActor, u.Username)))
 	})
@@ -568,9 +569,17 @@ func (s *Server) handleCARotate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, k := range removed {
-		if k.KeyPath != "" {
-			_ = os.Remove(k.KeyPath)
+		if k.KeyPath == "" {
+			continue
 		}
+		if err := os.Remove(k.KeyPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			s.logger.Write(logging.Event{Level: "error", Component: "ca", Event: "ca.key.left", Detail: err.Error() + ". Aegis tries again when it starts"})
+		}
+	}
+	// Caddy has closed the open connections already, but whoever came back
+	// before the database had the change got in once more.
+	if mode == "immediate" || len(stopped) > 0 {
+		s.syncSoon()
 	}
 	keys, _ := s.store.ListCAKeys(ctx)
 	resp := map[string]any{"mode": mode, "ca_keys": keys, "stopped_users": stopped}

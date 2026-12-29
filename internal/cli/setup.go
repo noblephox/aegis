@@ -70,6 +70,7 @@ containers yourself.)`,
 				return fmt.Errorf("already set up for %[1]s, and the domain can't be changed later. A new domain needs a fresh setup, with a new CA: stop aegis.service, move %[2]s away, then run this again. A backup brings the old domain back", existing, opts.DataDir)
 			}
 			opts.Version = f.version
+			opts.Running = existing != "" && inUse(cmd.Context(), opts.DataDir)
 			st, _, _, err := daemon.Bootstrap(cmd.Context(), opts)
 			if err != nil {
 				return err

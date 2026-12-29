@@ -90,7 +90,7 @@ func (h *Handler) HandleHandoff(w http.ResponseWriter, r *http.Request) {
 	}
 	// Only a project that uses SSO is an address to go back to.
 	host := strings.ToLower(to.Hostname())
-	if hostMatchesScope(host, cfg.CookieDomain) { // the portal's own cookie works there
+	if auth.OnPortalDomain(cfg, host) { // the portal's own cookie works there
 		h.refuseHandoff(w, http.StatusBadRequest, "This site needs no sign-in of its own.")
 		return
 	}
@@ -101,7 +101,7 @@ func (h *Handler) HandleHandoff(w http.ResponseWriter, r *http.Request) {
 	}
 	var user *store.User
 	var session *store.SSOSession
-	for _, value := range auth.SessionCookies(r) {
+	for _, value := range auth.SessionCookies(r, cfg, cfg.Host) {
 		if u, s, err := h.store.FindUserBySessionHash(ctx, auth.HashToken(value), h.now()); err == nil && s.Host == "" {
 			user, session = u, s
 			break
@@ -162,7 +162,7 @@ func (h *Handler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	h.logEvent(logging.Event{Level: "info", Component: "sso", Event: "sso.handoff.ok", Actor: c.user, Host: host, Method: "sso", IP: auth.ClientIP(r)})
 	http.SetCookie(w, &http.Cookie{
-		Name: auth.SessionCookieName, Value: raw, Path: "/", // no Domain: for this host alone
+		Name: auth.HostSessionCookieName, Value: raw, Path: "/", // no Domain: for this host alone
 		MaxAge: int(c.session.ExpiresAt.Sub(h.now()).Seconds()), HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode,
 	})
 	http.Redirect(w, r, backTo(q), http.StatusFound)

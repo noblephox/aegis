@@ -39,7 +39,7 @@ func TestUnifiedAPIUnixRootAndPanelSudoParity(t *testing.T) {
 
 	syncer := caddy.NewSyncer("", caddyDir, nil, true)
 	verifier := auth.NewVerifier(st, "int-sec")
-	ssoH := sso.NewHandler(st, "int-sec")
+	ssoH := sso.NewHandler(st, "int-sec", auth.NewPasswordChecker(st))
 
 	srv := NewServer(Config{
 		Version:               "2.0.0-test",

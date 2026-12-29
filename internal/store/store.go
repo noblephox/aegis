@@ -398,8 +398,24 @@ func (s *Store) migrateGroupsAndPanel() error {
 			_, _ = s.pool.Exec(`INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)`, SettingPanelProjectID, strconv.FormatInt(panelID, 10))
 		}
 	}
+	// The first characters of a token that somebody chose are part of a secret.
+	// Those that Aegis makes start with aeg_ and eight hex digits.
+	const made = `'aeg_[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'`
+	for _, q := range []string{
+		`UPDATE user_tokens SET prefix = ?1 WHERE prefix != ?1 AND prefix NOT GLOB ` + made,
+		`UPDATE audit_log SET details_json = json_set(details_json, '$.prefix', ?1)
+			WHERE action IN ('user.token.issue', 'user.token.rotate') AND json_valid(details_json)
+			AND json_extract(details_json, '$.prefix') != ?1 AND json_extract(details_json, '$.prefix') NOT GLOB ` + made,
+	} {
+		if _, err := s.pool.Exec(q, CustomTokenPrefix); err != nil {
+			return fmt.Errorf("hide the start of custom tokens: %w", err)
+		}
+	}
 	return nil
 }
+
+// CustomTokenPrefix is shown in place of the start of a token that somebody chose.
+const CustomTokenPrefix = "custom"
 
 // migrateProxySecrets upgrades databases from before every project had a
 // proxy secret (it used to exist only for "Ashy" projects): the column is
@@ -712,7 +728,11 @@ func (s *Store) RotateCAStart(ctx context.Context, certPEM, keyPath, fingerprint
 		k.CreatedAt, _ = time.Parse(time.RFC3339, ca)
 		removed = append(removed, k)
 	}
+	err = rows.Err()
 	_ = rows.Close()
+	if err != nil { // one that is missing here would keep its key
+		return nil, nil, err
+	}
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM ca_keys WHERE role = 'retiring'`); err != nil {
 		return nil, nil, err
@@ -772,7 +792,11 @@ func (s *Store) RotateCAFinish(ctx context.Context) ([]CAKey, error) {
 		}
 		removed = append(removed, k)
 	}
+	err = rows.Err()
 	_ = rows.Close()
+	if err != nil { // one that is missing here would keep its key
+		return nil, err
+	}
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM ca_keys WHERE role = 'retiring'`); err != nil {
 		return nil, err
@@ -807,7 +831,11 @@ func (s *Store) RotateCAImmediate(ctx context.Context, certPEM, keyPath, fingerp
 		}
 		removed = append(removed, k)
 	}
+	err = rows.Err()
 	_ = rows.Close()
+	if err != nil { // one that is missing here would keep its key
+		return nil, nil, err
+	}
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM ca_keys`); err != nil {
 		return nil, nil, err
@@ -1113,9 +1141,8 @@ func (s *Store) hydrateUserQ(ctx context.Context, q querier, u *User) error {
 	if err == nil {
 		tok.IssuedAt, _ = time.Parse(time.RFC3339, tia)
 		if exp.Valid && exp.String != "" {
-			if t, pErr := time.Parse(time.RFC3339, exp.String); pErr == nil {
-				tok.ExpiresAt = &t
-			}
+			t, _ := time.Parse(time.RFC3339, exp.String) // unreadable: long expired
+			tok.ExpiresAt = &t
 		}
 		if tlu.Valid && tlu.String != "" {
 			if t, pErr := time.Parse(time.RFC3339, tlu.String); pErr == nil {
@@ -1446,14 +1473,74 @@ func (s *Store) TouchSSOSession(ctx context.Context, sessionID int64, now time.T
 	_, _ = s.db.ExecContext(ctx, `UPDATE sso_sessions SET last_seen_at = ? WHERE id = ?`, now.UTC().Format(time.RFC3339), sessionID)
 }
 
-func (s *Store) DeleteSSOSessionByHash(ctx context.Context, tokenHash string) error {
-	_, err := s.db.ExecContext(ctx, `
-		WITH root(id) AS (SELECT COALESCE(parent_id, id) FROM sso_sessions WHERE token_hash = ?)
-		DELETE FROM sso_sessions WHERE id IN (SELECT id FROM root) OR parent_id IN (SELECT id FROM root)`, tokenHash)
-	if err == nil {
+// StartSSOSession creates the session of somebody whose password was just
+// checked against passwordHash, and ends the ones of former. It gives
+// ErrNotFound when the password, the user or the portal has changed since
+// then: what ended their sessions must not miss this one.
+func (s *Store) StartSSOSession(ctx context.Context, userID int64, passwordHash, tokenHash, userAgent, ip string, expiresAt time.Time, former []string) error {
+	return s.InTx(ctx, true, func(t *Store) error {
+		var valid bool
+		if err := t.db.QueryRowContext(ctx, `
+			SELECT EXISTS (SELECT 1 FROM users u JOIN user_sso p ON p.user_id = u.id
+				WHERE u.id = ? AND u.enabled = 1 AND p.password_hash = ? AND p.password_hash != '')
+			AND EXISTS (SELECT 1 FROM settings WHERE key = ? AND value IN ('1', 'true'))`,
+			userID, passwordHash, SettingSSOEnabled).Scan(&valid); err != nil {
+			return err
+		}
+		if !valid {
+			return ErrNotFound
+		}
+		if err := t.DeleteSSOSessionsByHash(ctx, former); err != nil {
+			return err
+		}
+		_, err := t.CreateSSOSession(ctx, userID, tokenHash, userAgent, ip, expiresAt)
+		return err
+	})
+}
+
+// DeleteSSOSessionsByHash ends sessions, each with those linked to it.
+func (s *Store) DeleteSSOSessionsByHash(ctx context.Context, tokenHashes []string) error {
+	if len(tokenHashes) == 0 {
+		return nil
+	}
+	list, err := json.Marshal(tokenHashes)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `
+		WITH root(id) AS (SELECT COALESCE(parent_id, id) FROM sso_sessions WHERE token_hash IN (SELECT value FROM json_each(?)))
+		DELETE FROM sso_sessions WHERE id IN (SELECT id FROM root) OR parent_id IN (SELECT id FROM root)`, string(list))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
 		s.notifyMutate()
 	}
-	return err
+	return nil
+}
+
+// ExpiredBetween lists the enabled users whose certificate or token ran out
+// after from and not after to: "mtls" or "token" by user name.
+func (s *Store) ExpiredBetween(ctx context.Context, from, to time.Time) (map[string][]string, error) {
+	a, b := from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339)
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT u.username, 'mtls' FROM users u JOIN user_mtls m ON m.user_id = u.id WHERE u.enabled = 1 AND m.not_after > ? AND m.not_after <= ?
+		UNION ALL
+		SELECT u.username, 'token' FROM users u JOIN user_tokens k ON k.user_id = u.id WHERE u.enabled = 1 AND k.expires_at > ? AND k.expires_at <= ?`,
+		a, b, a, b)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]string{}
+	for rows.Next() {
+		var name, method string
+		if err := rows.Scan(&name, &method); err != nil {
+			return nil, err
+		}
+		out[name] = append(out[name], method)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) DeleteUserSSOSessions(ctx context.Context, userID int64) (int64, error) {

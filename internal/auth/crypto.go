@@ -13,6 +13,8 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
+
+	"github.com/noblephox/aegis/internal/store"
 )
 
 const (
@@ -141,7 +143,7 @@ func GenerateRandomHex(n int) (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// ValidateCustomToken validates a user-pasted custom token and returns its display prefix and SHA-256 hash.
+// ValidateCustomToken validates a user-pasted custom token and returns what is shown for it and its SHA-256 hash.
 func ValidateCustomToken(raw string) (plaintext string, prefix string, hashHex string, err error) {
 	tok := strings.TrimSpace(raw)
 	if len(tok) < MinCustomTokenLen || len(tok) > MaxCustomTokenLen {
@@ -152,11 +154,7 @@ func ValidateCustomToken(raw string) (plaintext string, prefix string, hashHex s
 			return "", "", "", errors.New("custom token must contain only printable ASCII characters without spaces")
 		}
 	}
-	prefixLen := 8
-	if strings.HasPrefix(tok, "aeg_") && len(tok) >= 12 {
-		prefixLen = 12
-	}
-	return tok, tok[:prefixLen], HashToken(tok), nil
+	return tok, store.CustomTokenPrefix, HashToken(tok), nil
 }
 
 // HashToken returns the lowercase hex SHA-256 digest of a token or session ID.

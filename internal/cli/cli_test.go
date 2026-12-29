@@ -51,7 +51,7 @@ func startDaemon(t *testing.T) string {
 		BackendToken:          "backend-tok",
 		AllowNonRootSocketUID: true,
 	}, st, nil, caddy.NewSyncer("", filepath.Join(t.TempDir(), "aegis"), nil, true),
-		auth.NewVerifier(st, "int-sec"), sso.NewHandler(st, "int-sec"))
+		auth.NewVerifier(st, "int-sec"), sso.NewHandler(st, "int-sec", auth.NewPasswordChecker(st)))
 
 	// /tmp keeps the socket path under macOS's 104-byte limit.
 	sockDir, err := os.MkdirTemp("/tmp", "aegis-cli-*")

@@ -89,6 +89,7 @@ type PasswordChecker struct {
 	byPair    *FailureLimiter
 	byName    *FailureLimiter
 	guesses   *FailureLimiter
+	reserve   sync.Mutex
 
 	mu       sync.Mutex
 	signIns  map[string]*signIn
@@ -199,9 +200,26 @@ func (c *PasswordChecker) run(name, password, address, pair string, digest [32]b
 		return PasswordResult{Status: PasswordBusy}
 	}
 	// Ask again: others may have failed while this one waited for its turn.
-	if res, limited := c.limited(name, address, pair, user, c.nowFunc()); limited {
+	// It counts as a failure until it is none: those that run at the same time
+	// must not all pass as the last one allowed.
+	c.reserve.Lock()
+	began := c.nowFunc()
+	if res, limited := c.limited(name, address, pair, user, began); limited {
+		c.reserve.Unlock()
 		return res
 	}
+	c.byAddress.RecordFailure(address, began)
+	c.byPair.RecordFailure(pair, began)
+	c.byName.RecordFailure(name, began)
+	c.reserve.Unlock()
+	failed := false
+	defer func() {
+		if !failed {
+			c.byAddress.Forget(address, began)
+			c.byPair.Forget(pair, began)
+			c.byName.Forget(name, began)
+		}
+	}()
 
 	// The user can change during the check. The answer counts only for the
 	// record as it is afterwards; with another password by then, check again.
@@ -221,9 +239,8 @@ func (c *PasswordChecker) run(name, password, address, pair string, digest [32]b
 		}
 		now := c.nowFunc()
 		if !good {
-			c.byAddress.RecordFailure(address, now)
-			c.byPair.RecordFailure(pair, now)
-			c.byName.RecordFailure(name, now)
+			failed = true
+			c.byPair.Ensure(pair, began)
 			c.rememberWrong(pair, digest, hash, now)
 			return PasswordResult{Status: PasswordWrong, Actor: actorName(user), Detail: "invalid credentials"}
 		}

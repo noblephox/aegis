@@ -1,9 +1,11 @@
 package caddy
 
 import (
+	"encoding/base64"
 	"fmt"
 	"net"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,8 +38,44 @@ func TunnelSocket(dir string, projectID int64) string {
 var strippedHeaders = append(append([]string{}, store.IdentityHeaders...),
 	store.HeaderProxySecret, "X-Aegis-*")
 
+// lookalikes are the same names with "_" for some "-". CGI, WSGI and PHP make
+// one name of both, so an app could take the visitor's for the one of Aegis.
+var lookalikes = lookalikesOf(strippedHeaders...)
+
+func lookalikesOf(headers ...string) []string {
+	var out []string
+	for _, h := range headers {
+		parts := strings.Split(h, "-")
+		for mask := 1; mask < 1<<(len(parts)-1); mask++ {
+			name := parts[0]
+			for i, part := range parts[1:] {
+				if mask&(1<<i) != 0 {
+					name += "_" + part
+				} else {
+					name += "-" + part
+				}
+			}
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// ownToken matches an Authorization that holds a token Aegis made: as Bearer,
+// or in Basic as the user name or the password, so at the start or after ":".
+var ownToken = func() string {
+	inBasic := []string{"YWVnX"} // the start of base64("aeg_...")
+	for before := range 3 {
+		// How ":aeg_" reads in base64 depends on what is before it. The
+		// characters that other bytes share are left out.
+		enc := base64.RawStdEncoding.EncodeToString(append(make([]byte, before), ":aeg_"...))
+		inBasic = append(inBasic, `[A-Za-z0-9+/]*`+regexp.QuoteMeta(enc[(before*8+5)/6:(before+5)*8/6]))
+	}
+	return `^\s*((?i:bearer)\s+aeg_|(?i:basic)\s+(` + strings.Join(inBasic, "|") + `))`
+}()
+
 func writeStrip(b *strings.Builder, indent string) {
-	for _, h := range strippedHeaders {
+	for _, h := range append(append([]string{}, strippedHeaders...), lookalikes...) {
 		fmt.Fprintf(b, "%srequest_header -%s\n", indent, h)
 	}
 	// Proxies drop every header named in Connection. Without this a visitor
@@ -108,7 +146,7 @@ func writeDaemonProxy(b *strings.Builder, indent, listenAddr, internalSecret str
 // project, so an app that saw it could use it on the user's other apps. It
 // belongs in the app-facing reverse_proxy: forward_auth still needs the cookie.
 func writeStripSessionCookie(b *strings.Builder, indent string) {
-	fmt.Fprintf(b, "%sheader_up Cookie `(^|;\\s*)%s=[^;]*` \"\"\n", indent, auth.SessionCookieName)
+	fmt.Fprintf(b, "%sheader_up Cookie `(^|;\\s*)(__Host-)?%s=[^;]*` \"\"\n", indent, auth.SessionCookieName)
 	fmt.Fprintf(b, "%sheader_up Cookie `^;\\s*` \"\"\n", indent)
 }
 
@@ -188,6 +226,7 @@ func RenderSSOCaddy(params RenderParams) string {
 		fmt.Fprintf(&b, "            header_up %s %s\n", store.HeaderProxySecret, params.SSO.PortalSecret)
 	}
 	writeStripSessionCookie(&b, "            ")
+	b.WriteString("            header_up -Aegis-Token\n")
 	b.WriteString("        }\n")
 	b.WriteString("    }\n")
 	b.WriteString("}\n")
@@ -326,9 +365,16 @@ func RenderProjectBlock(p store.Project, params RenderParams, redactSecrets bool
 		b.WriteString("    }\n")
 		b.WriteString("    handle @public_paths {\n")
 		stripBasic()
+		if p.TokenEnabled {
+			// Programs send their token to every address. Those that Aegis made
+			// can be told from the app's own.
+			fmt.Fprintf(&b, "        @aegis_token header_regexp Authorization `%s`\n", ownToken)
+			b.WriteString("        request_header @aegis_token -Authorization\n")
+		}
 		// Some frameworks take the path from these instead.
-		b.WriteString("        request_header -X-Original-URL\n")
-		b.WriteString("        request_header -X-Rewrite-URL\n")
+		for _, h := range append([]string{"X-Original-URL", "X-Rewrite-URL"}, lookalikesOf("X-Original-URL", "X-Rewrite-URL")...) {
+			fmt.Fprintf(&b, "        request_header -%s\n", h)
+		}
 		writeUpstream("        ", false)
 		b.WriteString("    }\n\n")
 	}
