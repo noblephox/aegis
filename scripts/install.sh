@@ -385,6 +385,11 @@ as_caddy() {
   nsenter -t "$pid" -m -- setpriv --reuid "$uid" --regid "$gid" --groups "${groups:-$gid}" -- "$@"
 }
 
+# may asks whether as_aegis or as_caddy has access: may as_aegis -r FILE. It is
+# bash's own test, because /usr/bin/test of Ubuntu 26.04 (uutils) ignores a
+# user's additional groups, and so denies what the group caddy allows.
+may() { "$1" bash -c 'test "$1" "$2"' _ "$2" "$3"; }
+
 # has_import: does the Caddyfile, or a file it imports, import Aegis's files?
 has_import() {
   local want='^[[:space:]]*import[[:space:]]+"?(/etc/caddy/)?aegis/\*' line f
@@ -418,7 +423,7 @@ check_caddy() {
   if ! has_import; then
     PROBLEMS+=("${CADDYFILE} needs this line at its end: ${IMPORT_LINE}")
   fi
-  if ! as_aegis test -r "$CADDYFILE"; then
+  if ! may as_aegis -r "$CADDYFILE"; then
     PROBLEMS+=("The user aegis may not read ${CADDYFILE}. Allow it: sudo chgrp caddy /etc/caddy ${CADDYFILE} && sudo chmod g+rX /etc/caddy ${CADDYFILE}")
   fi
   if ! grep -Eq '^[[:space:]]*admin[[:space:]]+"?unix//run/caddy/admin\.sock\|0?66' "$CADDYFILE"; then
@@ -429,9 +434,9 @@ check_caddy() {
   fi
   if ! systemctl is-active --quiet caddy.service; then
     PROBLEMS+=("Caddy is not running. Start it: sudo systemctl enable --now caddy")
-  elif ! as_caddy test -r /etc/caddy/aegis || ! as_caddy test -x /var/lib/aegis; then
+  elif ! may as_caddy -r /etc/caddy/aegis || ! may as_caddy -x /var/lib/aegis; then
     DROPIN+=("Group=caddy")
-  elif ! as_caddy test -w /var/log/aegis/caddy; then
+  elif ! may as_caddy -w /var/log/aegis/caddy; then
     DROPIN+=("ReadWritePaths=/var/log/aegis/caddy")
   fi
   if [ ${#PROBLEMS[@]} -gt 0 ] || [ ${#DROPIN[@]} -gt 0 ]; then return; fi
@@ -442,7 +447,7 @@ check_caddy() {
   fi
   if [ ! -S "$CADDY_SOCK" ]; then
     PROBLEMS+=("Caddy has not made ${CADDY_SOCK}, so it still runs with an older Caddyfile.")
-  elif ! as_aegis test -w "$CADDY_SOCK"; then
+  elif ! may as_aegis -w "$CADDY_SOCK"; then
     PROBLEMS+=("The user aegis may not use ${CADDY_SOCK} ($(stat -c '%U:%G, mode %a' "$CADDY_SOCK")).")
     DROPIN+=("Group=caddy")
   else
