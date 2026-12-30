@@ -673,8 +673,9 @@
     }
   }
 }
-/* Browser autofill wears the field's own fill, opaque. Unlayered: a field's
-   shadow utilities would win over it. */
+/* Browser autofill looks like any other text. A browser sets its colour with
+   `!important` (Firefox a see-through yellow), so it cannot be replaced, only
+   cut to the letters, which cover it. */
 input:-webkit-autofill,
 input:-webkit-autofill:hover,
 input:-webkit-autofill:focus,
@@ -682,10 +683,23 @@ textarea:-webkit-autofill,
 textarea:-webkit-autofill:hover,
 textarea:-webkit-autofill:focus {
   -webkit-text-fill-color: var(--foreground);
-  -webkit-box-shadow: 0 0 0 1000px
-    color-mix(in srgb, var(--wash) var(--control-a), var(--surface)) inset;
+  -webkit-background-clip: text;
+  background-clip: text;
   caret-color: var(--foreground);
   transition: background-color 9999s ease-in-out 0s;
+}
+/* A field with a fill of its own gets it back as a shadow, beside the ring and
+   shadow it has anyway: on the ground, so it is opaque, as Firefox lets its
+   yellow through a see-through one. An input inside a box (InputGroup,
+   NumberField, chips, a command's search) gets none: a second one would set it
+   apart from what stands beside it. Unlayered: a field's shadow utilities
+   would win over it. */
+:is(input, textarea).bg-control:-webkit-autofill {
+  box-shadow:
+    0 0 0 1000px var(--control) inset,
+    0 0 0 1000px var(--surface) inset,
+    var(--tw-ring-shadow, 0 0 #0000),
+    var(--tw-shadow, 0 0 #0000);
 }
 
 /* Delayed reveal for route loading skeletons: stays opacity 0 during the first

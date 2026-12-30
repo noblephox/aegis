@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "name": "ashy",
-  "version": "4.0.2",
+  "version": "4.1.0",
   "repo": "noblephox/ashy",
   "customizable": [
     "lib/ashy-meta.ts",
@@ -18,7 +18,7 @@
     "app/api/[...path]/route.ts": "0d8f7940357d8154aebfe0816bf07bbb3eff5bab30c6e50961bec9f741e9529b",
     "app/globals.css": "9dd6d16a2ba2db321eade71628d427fd40cf06ca7df9398f1621723f66672144",
     "app/healthz/route.ts": "2a29ce02853ed6395dcfd9e9ec5b323a0bbfe19436a20a23d28eee11250d0d5d",
-    "app/kit.css": "4a9473edf15f8df9c2b1a3c981b0ba4fa768b8ca09ffc5ca7a25cdb6f3992afe",
+    "app/kit.css": "ff5c3fb227cd21303fc0e27de98eb6989d6f21bdac78a99103b3797a74dc6ad5",
     "app/layout.tsx": "115abe9ad0039ea04f9ba0227de3d4ad6cafd2c31c63f4db198332c132fdf823",
     "app/login/page.tsx": "c33c23c342b04a046b3193bcf21dd831cd1366041b37e67611575814f3c83bcd",
     "app/studio/layout.tsx": "3b851d5cb9a26045807e78621748ec6eccd0b1e4a285360d8902c56dfc25ea3b",
