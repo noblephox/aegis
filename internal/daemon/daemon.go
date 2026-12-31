@@ -369,6 +369,7 @@ func Run(ctx context.Context, opts Options) error {
 	work.Go(func() { apiSrv.RunSync(workCtx) })
 	work.Go(func() { apiSrv.RunPortalWatch(workCtx) })
 	work.Go(func() { apiSrv.RunDNS(workCtx) })
+	work.Go(func() { apiSrv.RunCertificates(workCtx) })
 	work.Go(func() { apiSrv.RunTunnel(workCtx) })
 	work.Go(func() {
 		ticker := time.NewTicker(15 * time.Minute)

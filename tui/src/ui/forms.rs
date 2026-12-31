@@ -9,7 +9,10 @@ use serde_json::{Map, Value, json};
 use crate::{
     api::Action,
     files::typed_path,
-    model::{Domain, Group, LogPolicy, Module, Project, Sso, Store, Tunnel, User},
+    model::{
+        Address, Addresses, Domain, Group, LogPolicy, Module, PathRule, Project, Sso, Store,
+        Tunnel, User,
+    },
     time,
 };
 
@@ -100,6 +103,7 @@ pub enum Kind {
     },
     /// `None` adds one.
     Domain(Option<Box<Domain>>),
+    Addresses(Addresses),
     AddServer,
     NewUser,
     EditUser(Box<User>),
@@ -344,7 +348,7 @@ impl Form {
                 format!("{now}\nDomains of this server: {}", self.known.join(", "))
             }
             Kind::Domain(_) if self.is_on("dm_cf") => {
-                "The token needs the permission Zone / DNS / Edit for this domain. Aegis then makes a record for every name in use and keeps it right.".to_string()
+                "The token needs the permission Zone / DNS / Edit for this domain. Aegis makes records: one for every name. DNS certificates: without port 80.".to_string()
             }
             _ => String::new(),
         };
@@ -418,13 +422,13 @@ pub fn new_project(store: &Store) -> Form {
             [false, false, true, false],
             store.status.sso.is_active(),
         ))
-        .groups(vec![])
+        .groups(store.default_groups(true))
 }
 
 pub fn edit_project(p: Project, store: &Store) -> Form {
     let title = format!("Edit Project — {}", p.name);
     let on = [p.is_public(), p.mtls, p.sso, p.token];
-    let paths = p.public_paths.join(" ");
+    let paths = p.rules_text();
     let hint = if p.groups_match == "all" && p.groups.len() > 1 {
         "Users need all of these groups. Changing groups or sign-in makes one of them enough."
     } else {
@@ -442,7 +446,12 @@ pub fn edit_project(p: Project, store: &Store) -> Form {
     .beside("ep_up", "Upstream", "127.0.0.1:3000", &p.upstream)
     .ask_domains("ep_domains", &p.domains, store)
     .server("ep_server", store, &p.server)
-    .input("ep_paths", "Paths open to all", "none", &paths)
+    .input(
+        "ep_paths",
+        "Path rules, in order",
+        "/admin/* sudo,ops; /healthz (anyone)",
+        &paths,
+    )
     .beside("ep_note", "Note", "", &p.note)
     .checks(auth_checks(
         ["ep_pub", "ep_mtls", "ep_sso", "ep_tok"],
@@ -471,21 +480,46 @@ pub fn domain(d: Option<&Domain>, store: &Store) -> Form {
     if d.is_none() {
         f = f.input("dm_name", "Domain", "example.org", "");
     }
-    f.checks([("dm_cf", "Aegis makes the DNS records, at Cloudflare", kept)])
-        .input(
-            "dm_token",
-            if kept {
-                "Cloudflare API token (empty: the present one)"
-            } else {
-                "Cloudflare API token"
-            },
-            "",
-            "",
-        )
-        .secret()
-        .hint(format!(
-            "Without Cloudflare you make the records yourself: each name, or *.<domain>, to {here}."
-        ))
+    f.checks([
+        ("dm_cf", "At Cloudflare", kept),
+        (
+            "dm_auto",
+            "Aegis makes records",
+            d.is_none_or(|d| !kept || d.auto_dns),
+        ),
+        (
+            "dm_cert",
+            "DNS certificates",
+            d.is_some_and(Domain::certs_at_cloudflare),
+        ),
+    ])
+    .input(
+        "dm_token",
+        if kept {
+            "Cloudflare API token (empty: the present one)"
+        } else {
+            "Cloudflare API token"
+        },
+        "",
+        "",
+    )
+    .secret()
+    .hint(format!(
+        "With Cloudflare, Aegis can make the DNS records, and get certificates without port 80. Without: point each name, or *.<domain>, to {here}."
+    ))
+}
+
+pub fn addresses(store: &Store) -> Form {
+    let now = store.domains.as_ref().map(|l| l.addresses.clone());
+    let now = now.unwrap_or_default();
+    Form::new(
+        Kind::Addresses(now.clone()),
+        "Addresses of this server",
+        "Save",
+    )
+    .input("ad_4", "IPv4", "auto", &now.ipv4.text())
+    .beside("ad_6", "IPv6", "auto", &now.ipv6.text())
+    .hint("auto: Aegis finds it. off: it is not used. Or type the address.")
 }
 
 pub fn add_server() -> Form {
@@ -494,11 +528,11 @@ pub fn add_server() -> Form {
         .hint("You get one command to run on that server. It needs no public address and no open port.")
 }
 
-pub fn new_user() -> Form {
+pub fn new_user(store: &Store) -> Form {
     Form::new(Kind::NewUser, "New User", "Create User")
         .input("nu_name", "Username", "dave", "")
         .input("nu_note", "Note (optional)", "On-call engineer", "")
-        .groups(vec![])
+        .groups(store.default_groups(false))
         .hint("Groups decide which projects the user can open.")
 }
 
@@ -590,6 +624,14 @@ pub fn new_group() -> Form {
     Form::new(Kind::NewGroup, "New Group", "Create Group")
         .input("ng_name", "Group name", "analytics", "")
         .input("ng_desc", "Description", "BI dashboards & queries", "")
+        .checks(group_checks(["ng_users", "ng_projects"], [false, false]))
+}
+
+fn group_checks(ids: [&'static str; 2], on: [bool; 2]) -> [(&'static str, &'static str, bool); 2] {
+    [
+        (ids[0], "Add to every new user", on[0]),
+        (ids[1], "Add to every new project", on[1]),
+    ]
 }
 
 pub fn edit_group(g: &Group) -> Form {
@@ -599,6 +641,10 @@ pub fn edit_group(g: &Group) -> Form {
         "Save",
     )
     .input("eg_desc", "Description", "", &g.description)
+    .checks(group_checks(
+        ["eg_users", "eg_projects"],
+        [g.default_users, g.default_projects],
+    ))
 }
 
 pub fn export_ca() -> Form {
@@ -842,6 +888,21 @@ pub fn submit(f: &Form, store: &Store) -> Checked<Submit> {
         Kind::NewProject => create_project(f),
         Kind::EditProject { project, panel } => save_project(f, project, *panel),
         Kind::Domain(old) => save_domain(f, old.as_deref()),
+        Kind::Addresses(old) => {
+            let typed = |id| match f.trimmed(id).to_lowercase() {
+                t if t.is_empty() => "auto".to_string(),
+                t => t,
+            };
+            let (v4, v6) = (typed("ad_4"), typed("ad_6"));
+            if v4 == old.ipv4.text() && v6 == old.ipv6.text() {
+                return Ok(Submit::Nothing);
+            }
+            let changed = |new: String, old: &Address| (new != old.text()).then_some(new);
+            Ok(go(Action::SaveAddresses {
+                v4: changed(v4, &old.ipv4),
+                v6: changed(v6, &old.ipv6),
+            }))
+        }
         Kind::AddServer => {
             let name = f.trimmed("as_name").to_lowercase();
             if name.is_empty() {
@@ -928,11 +989,13 @@ pub fn submit(f: &Form, store: &Store) -> Checked<Submit> {
             Ok(go(Action::CreateGroup {
                 name,
                 description: f.trimmed("ng_desc"),
+                defaults: [f.is_on("ng_users"), f.is_on("ng_projects")],
             }))
         }
         Kind::EditGroup(name) => Ok(go(Action::EditGroup {
             name: name.clone(),
             description: f.trimmed("eg_desc"),
+            defaults: [f.is_on("eg_users"), f.is_on("eg_projects")],
         })),
         Kind::ExportCa => Ok(go(Action::ExportCa {
             path: typed_path(f.text("ca_path")),
@@ -1040,6 +1103,14 @@ fn save_project(f: &Form, old: &Project, panel: bool) -> Checked<Submit> {
     if public && !old.is_public() {
         set("auth_mode", json!("public"), Value::Null);
         lost.push("Anybody on the internet can open it without signing in.".to_string());
+        let rules = match old.rules.len() {
+            0 => String::new(),
+            1 => "path rule, ".to_string(),
+            n => format!("{n} path rules, "),
+        };
+        lost.push(format!(
+            "Its {rules}groups and sign-in methods are deleted."
+        ));
         if panel {
             lost.push("This is the web panel: anybody could then manage this server.".to_string());
         }
@@ -1061,14 +1132,31 @@ fn save_project(f: &Form, old: &Project, panel: bool) -> Checked<Submit> {
                 lost.push(format!("Signing in with {word} is refused."));
             }
         }
-        let paths: Vec<String> = words(f.text("ep_paths")).map(String::from).collect();
-        set("public_paths", json!(paths), json!(old.public_paths));
+        let mut rules = PathRule::parse_all(f.text("ep_paths"))?;
+        let mut rest = "groups";
+        if let Some(i) = rules.iter().position(|r| r.path == "*") {
+            if i + 1 != rules.len() || !rules[i].is_open() {
+                return Err("* can only be last, as \"* (anyone)\"".to_string());
+            }
+            rules.pop();
+            rest = "anyone";
+        }
+        let was_rest = if old.rest_is_open() {
+            "anyone"
+        } else {
+            "groups"
+        };
+        if rest == "anyone" && was_rest != rest {
+            lost.push("Anybody can open every path without a rule.".to_string());
+        }
+        set("rules", json!(rules), json!(old.rules));
+        set("rest_access", json!(rest), json!(was_rest));
         let groups = f.chosen_groups();
         let gone = missing(&old.groups, &groups);
         if !gone.is_empty() || !missing(&groups, &old.groups).is_empty() {
             set("groups", json!(groups), Value::Null);
         }
-        if groups.is_empty() && (old.is_public() || !gone.is_empty()) {
+        if rest == "groups" && groups.is_empty() && (old.is_public() || !gone.is_empty()) {
             lost.push("Without a group nobody can open it.".to_string());
         } else if !gone.is_empty() {
             lost.push(format!(
@@ -1111,13 +1199,19 @@ fn save_domain(f: &Form, old: Option<&Domain>) -> Checked<Submit> {
     if cloudflare && !was && token.is_none() {
         return Err("Enter the API token".to_string());
     }
-    if old.is_some() && was == cloudflare && token.is_none() {
+    let settings = [
+        cloudflare && f.is_on("dm_auto"),
+        cloudflare && f.is_on("dm_cert"),
+    ];
+    let same = old.is_some_and(|d| !was || settings == [d.auto_dns, d.certs_at_cloudflare()]);
+    if old.is_some() && was == cloudflare && token.is_none() && same {
         return Ok(Submit::Nothing);
     }
     let action = Action::SaveDomain {
         name: name.clone(),
         cloudflare,
         token,
+        settings,
         new: old.is_none(),
     };
     if was && !cloudflare {
@@ -1317,6 +1411,20 @@ mod tests {
     }
 
     #[test]
+    fn path_rules_are_read_as_they_are_written() {
+        let text = "/healthz (anyone); /admin/* ops,sudo; /old (nobody)";
+        let rules = PathRule::parse_all(text).unwrap();
+        let p = Project {
+            rules: rules.clone(),
+            ..Project::default()
+        };
+        assert_eq!(p.rules_text(), text);
+        assert!(rules[0].is_open() && !rules[2].is_open() && rules[2].groups.is_empty());
+        assert!(PathRule::parse_all("/admin/*").is_err());
+        assert!(PathRule::parse_all(" ; ").unwrap().is_empty());
+    }
+
+    #[test]
     fn new_project_completes_its_domain_and_warns_without_groups() {
         let s = store();
         let mut f = new_project(&s);
@@ -1352,6 +1460,7 @@ mod tests {
             dns: dns.into(),
             cloudflare: None,
             hosts: vec![],
+            ..Domain::default()
         };
         s.domains = Some(crate::model::DomainList {
             domains: vec![
@@ -1430,6 +1539,7 @@ mod tests {
             name: name.into(),
             cloudflare,
             token: token.map(String::from),
+            settings: [cloudflare, false],
             new: true,
         };
         assert!(action(&f) == save(false, None, "new.example"));
@@ -1442,6 +1552,15 @@ mod tests {
         let org = &s.domains.as_ref().unwrap().domains[1];
         let mut f = domain(Some(org), &s);
         assert!(matches!(submit(&f, &s), Ok(Submit::Nothing)));
+        check(&mut f, "dm_cert", true);
+        assert!(matches!(
+            action(&f),
+            Action::SaveDomain {
+                settings: [false, true],
+                token: None,
+                ..
+            }
+        ));
         check(&mut f, "dm_cf", false);
         let (_, text) = sent(submit(&f, &s).unwrap());
         assert!(text.unwrap().contains("forgets the token"));
@@ -1519,7 +1638,9 @@ mod tests {
         check(&mut f, "ep_pub", true);
         let (v, text) = sent(submit(&f, &s).unwrap());
         assert_eq!(v, json!({"auth_mode": "public", "version": 7}));
-        assert!(text.unwrap().contains("anybody could then manage"));
+        let text = text.unwrap();
+        assert!(text.contains("anybody could then manage"));
+        assert!(text.contains("sign-in methods are deleted"));
     }
 
     #[test]

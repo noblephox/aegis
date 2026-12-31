@@ -1,8 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { GlobeLockIcon, HourglassIcon } from "lucide-react";
+import {
+  FileTextIcon,
+  GlobeLockIcon,
+  HourglassIcon,
+  TriangleAlertIcon,
+} from "lucide-react";
 
+import { EnvDialog } from "@/app/(panel)/_components/project-env";
 import { LockoutNote } from "@/app/(panel)/_components/lockout-note";
 import { ActionButton } from "@/components/kit/action-button";
 import { ConfirmDialog } from "@/components/kit/confirm-dialog";
@@ -44,6 +50,7 @@ import { OLDER_SERVER, aegisApi, type SSOConfig } from "@/lib/aegis-api";
 import { ApiError } from "@/lib/api";
 import { formatLifetime, parseLifetime } from "@/lib/lifetime";
 import type { AuthMethod } from "@/lib/lockout";
+import { isDomain } from "@/lib/project-check";
 import {
   isConflict,
   plainReason,
@@ -56,6 +63,7 @@ const STATE = defineStatuses({
   off: { tone: "neutral", label: "Off" },
   waiting: { tone: "warn", label: "Waiting" },
   active: { tone: "ok", label: "Active" },
+  silent: { tone: "danger", label: "Not answering" },
 });
 
 /** Gets the portal, writes its .env and starts it, also once more. */
@@ -80,7 +88,8 @@ function valuesOf(sso: SSOConfig, domain: string): Values {
 
 function check(values: Values): Errors {
   const errors: Errors = {};
-  if (!values.host.trim()) errors.host = "Enter a hostname";
+  if (!isDomain(values.host.trim().toLowerCase()))
+    errors.host = "Enter a name like auth.example.com";
   if (parseLifetime(values.lifetime) === null)
     errors.lifetime = "Between 5m and 90d, like 90m, 12h or 7d";
   const port = Number(values.port);
@@ -89,11 +98,13 @@ function check(values: Values): Errors {
   return errors;
 }
 
-/** Asks for the state while the portal is not running yet. */
+/** Asks for the state: is it running yet, does it still? */
 function WatchPortal({
+  every,
   onState,
   onSignedOut,
 }: {
+  every: number;
   onState: (sso: SSOConfig) => void;
   /** The portal took over from the password this operator came in with. */
   onSignedOut: () => void;
@@ -104,7 +115,8 @@ function WatchPortal({
         if (err instanceof ApiError && err.status === 401) onSignedOut();
         throw err;
       }),
-    { every: 4000 },
+    // What the page shows is new; only a portal that starts is asked at once.
+    { every, delayFirst: every > 4000 },
   );
   useEffect(() => {
     if (data) onState(data);
@@ -137,7 +149,9 @@ export function SettingsSSOCard({
   const [typed, setTyped] = useState<Partial<Values>>({});
   const [errors, setErrors] = useState<Errors>({});
   const [failure, setFailure] = useState<string | null>(null);
+  // They stay while the popup closes.
   const [env, setEnv] = useState<string[] | null>(null);
+  const [envOpen, setEnvOpen] = useState(false);
   // It was moved: the portal has to be told.
   const [restart, setRestart] = useState(false);
   const [offOpen, setOffOpen] = useState(false);
@@ -145,6 +159,8 @@ export function SettingsSSOCard({
   const [nowOpen, setNowOpen] = useState(false);
   const [signedOut, setSignedOut] = useState(false);
 
+  /** In use, but nothing runs there. */
+  const silent = sso.state === "active" && Boolean(sso.reason);
   const stored = valuesOf(sso, domain);
   const values = { ...stored, ...typed };
   const edited = (Object.keys(SSO_LABELS) as (keyof Values)[]).filter(
@@ -164,7 +180,6 @@ export function SettingsSSOCard({
   async function look() {
     try {
       const now = await aegisApi.ssoGet();
-      if (now.host !== sso.host || now.state !== sso.state) setEnv(null);
       setSSO(now);
       return now;
     } catch {
@@ -251,6 +266,7 @@ export function SettingsSSOCard({
       const { env: lines, ...now } = await aegisApi.ssoGetEnv();
       setSSO(now);
       setEnv(lines ?? null);
+      setEnvOpen(Boolean(lines));
       if (!lines)
         toast.add({ type: "info", title: "The portal is turned off now" });
     } catch (err) {
@@ -285,7 +301,15 @@ export function SettingsSSOCard({
           SSO portal
         </CardTitle>
         <CardAction>
-          <StatusBadge look={signedOut ? STATE.active : STATE[sso.state]} />
+          <StatusBadge
+            look={
+              signedOut
+                ? STATE.active
+                : silent
+                  ? STATE.silent
+                  : STATE[sso.state]
+            }
+          />
         </CardAction>
         <CardDescription>
           Optional. A sign-in page of its own: one sign-in counts for every SSO
@@ -339,6 +363,14 @@ export function SettingsSSOCard({
                 </Button>
               </AlertAction>
             </Alert>
+          ) : silent ? (
+            <Alert variant="destructive">
+              <TriangleAlertIcon aria-hidden />
+              <AlertTitle>The portal does not answer</AlertTitle>
+              <AlertDescription>
+                {sso.reason} Nobody can sign in with SSO until it runs.
+              </AlertDescription>
+            </Alert>
           ) : sso.state === "waiting" ? (
             <Alert variant="info">
               <HourglassIcon aria-hidden />
@@ -354,21 +386,10 @@ export function SettingsSSOCard({
           {/* Enter sends a form with several fields only when it has a submit button. */}
           <button type="submit" hidden />
 
-          {env ? (
-            <CodeBlock size="sm">
-              <CodeBlockHeader>
-                <CodeBlockTitle>/opt/aegis-sso/.env</CodeBlockTitle>
-                <CodeBlockCopyButton
-                  className="ml-auto"
-                  value={env.join("\n")}
-                  label="Portal .env"
-                />
-              </CodeBlockHeader>
-              <CodeBlockContent>{env.join("\n")}</CodeBlockContent>
-            </CodeBlock>
-          ) : null}
           {!signedOut &&
-          (sso.state === "waiting" || (restart && sso.state !== "off")) ? (
+          (sso.state === "waiting" ||
+            silent ||
+            (restart && sso.state !== "off")) ? (
             <CodeBlock size="sm">
               <CodeBlockHeader>
                 <CodeBlockTitle>Run this on the server</CodeBlockTitle>
@@ -393,30 +414,33 @@ export function SettingsSSOCard({
             </ActionButton>
             <ActionButton
               variant="outline"
-              onAction={env ? () => setEnv(null) : showEnv}
+              icon={<FileTextIcon aria-hidden />}
+              onAction={showEnv}
             >
-              {env ? "Hide .env" : "Show .env"}
+              Show .env
             </ActionButton>
-            {sso.state === "waiting" ? (
+            {sso.state === "waiting" && !signedOut ? (
               <Button variant="outline" onClick={() => setNowOpen(true)}>
                 Switch now
               </Button>
             ) : null}
-            <Button variant="outline" onClick={() => setOffOpen(true)}>
-              Turn off
-            </Button>
+            {signedOut ? null : (
+              <Button variant="outline" onClick={() => setOffOpen(true)}>
+                Turn off
+              </Button>
+            )}
           </>
         )}
       </CardFooter>
 
-      {sso.state === "waiting" && !signedOut ? (
+      {sso.state !== "off" && !sso.older && !signedOut ? (
         <WatchPortal
+          every={sso.state === "waiting" ? 4000 : 15_000}
           onSignedOut={() => setSignedOut(true)}
           key={`${sso.host}:${sso.portal_port}`}
           onState={(next) => {
             setSSO(next);
-            if (next.state === "active") {
-              setEnv(null);
+            if (sso.state === "waiting" && next.state === "active") {
               toast.add({
                 type: "success",
                 title: `SSO portal is running at ${next.host}`,
@@ -425,6 +449,15 @@ export function SettingsSSOCard({
           }}
         />
       ) : null}
+
+      <EnvDialog
+        open={envOpen}
+        onOpenChange={setEnvOpen}
+        title=".env of the SSO portal"
+        description="It is in /opt/aegis-sso/.env on the server."
+        lines={env ?? []}
+        load={async () => env ?? []}
+      />
 
       <ConfirmDialog
         open={moveOpen}
@@ -496,6 +529,11 @@ export function SettingsSSOCard({
             setSSO(await aegisApi.ssoDisable());
           } catch (err) {
             throw plainThrow(err);
+          }
+          if (sso.state === "active" && method === "sso") {
+            // This page has lost its session: on to the password prompt.
+            window.location.reload();
+            return;
           }
           setEnv(null);
           toast.add({ type: "success", title: "Turned off the SSO portal" });

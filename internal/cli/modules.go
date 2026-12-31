@@ -362,7 +362,7 @@ func newModulesUpdateCmd(f *appFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "update [module]",
 		Short: "Bring modules to the version of Aegis (all of them without a name)",
-		Args:  cobra.MaximumNArgs(1),
+		Args:  atMostOneArg,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 1 {
 				if err := checkModuleID(args[0]); err != nil {

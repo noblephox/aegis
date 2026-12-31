@@ -6,11 +6,13 @@ import (
 	"net"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/noblephox/aegis/internal/auth"
+	"github.com/noblephox/aegis/internal/certs"
 	"github.com/noblephox/aegis/internal/store"
 )
 
@@ -23,6 +25,47 @@ type RenderParams struct {
 	LogDir         string // e.g. "/var/log/aegis"
 	LogPolicy      store.LogPolicy
 	TunnelDir      string // where aegis-tunnel makes its sockets
+	// Certificates that Aegis got itself. Caddy gets one for every other name.
+	Certificates []certs.Certificate
+}
+
+// certificateFor is the one for host, or nil.
+func (p RenderParams) certificateFor(host string) *certs.Certificate {
+	for i := range p.Certificates {
+		if p.Certificates[i].Covers(host) {
+			return &p.Certificates[i]
+		}
+	}
+	return nil
+}
+
+// Covers reports whether host has a certificate that Aegis got.
+func (p RenderParams) Covers(host string) bool { return p.certificateFor(host) != nil }
+
+// byCertificate splits names by the certificate they are served with. They
+// can not share a site block then: tls binds all of its names to the files.
+func (p RenderParams) byCertificate(names []string) [][]string {
+	var out [][]string
+	place := map[*certs.Certificate]int{}
+	for _, n := range names {
+		c := p.certificateFor(n)
+		i, ok := place[c]
+		if !ok {
+			i, place[c] = len(out), len(out)
+			out = append(out, nil)
+		}
+		out[i] = append(out[i], n)
+	}
+	return out
+}
+
+// tlsFiles is what tls gets for host: "" or " <certificate> <key>".
+func (p RenderParams) tlsFiles(host string) string {
+	c := p.certificateFor(host)
+	if c == nil {
+		return ""
+	}
+	return " " + c.CertPath + " " + c.KeyPath
 }
 
 // TunnelSocket leads to the upstream of a project on another server.
@@ -116,13 +159,6 @@ func writeErrorsSnippet(b *strings.Builder, name string) {
 var downPage = auth.RefusalPage("This site is not answering",
 	"Try again in a minute. If that does not help, tell the person who runs this server.")
 
-// unclearPath matches a raw request path that an app may read differently from
-// Caddy, which matches the decoded and cleaned one but passes on the raw one.
-// Such a path never counts as public. In order: dot segments; doubled slashes;
-// backslashes; path parameters (/a/..;/b); an encoded # % . / ; ? or \, or a
-// control character; overlong UTF-8, another way to spell ASCII.
-const unclearPath = `(?i)^[^?]*(/\.\.?(/|%20|\?|$)|//|\\|;|%2[35ef]|%3[bf]|%5c|%[01]|%7f|%c[01]|%e0%[89]|%f0%8)`
-
 // writeDaemonHeaders tells the daemon which site was asked for, and by whom.
 // With trusted_proxies in the Caddyfile, Caddy passes on X-Forwarded-Host and
 // X-Forwarded-For as they came, so a visitor could name another site there and
@@ -207,6 +243,9 @@ func RenderSSOCaddy(params RenderParams) string {
 	writeErrorsSnippet(&b, "aegis_portal_errors")
 	b.WriteString("\n")
 	fmt.Fprintf(&b, "%s {\n", params.SSO.Host)
+	if files := params.tlsFiles(params.SSO.Host); files != "" {
+		fmt.Fprintf(&b, "    tls%s\n", files)
+	}
 	writeAccessLog(&b, "    ", params)
 	b.WriteString("    import aegis_portal_errors\n")
 	writeHSTS(&b, "    ")
@@ -256,7 +295,8 @@ func RenderProjectPreview(p store.Project, params RenderParams) string {
 	return RenderProjectBlock(p, params, true)
 }
 
-// RenderProjectBlock renders one stock Caddy v2 site block for a managed project.
+// RenderProjectBlock renders the stock Caddy v2 site block of a managed project,
+// or several: one for each certificate that its names are served with.
 //
 // Every app behind Aegis gets the same contract, whatever it is built with:
 //   - X-Proxy-Secret: the project's secret, on every request, so the app can
@@ -273,6 +313,19 @@ func RenderProjectPreview(p store.Project, params RenderParams) string {
 //   - Aegis-Token never reaches any app.
 //   - The aegis_session cookie never reaches the app; its other cookies do.
 func RenderProjectBlock(p store.Project, params RenderParams, redactSecrets bool) string {
+	if parts := params.byCertificate(p.Domains); len(parts) > 1 {
+		blocks := make([]string, len(parts))
+		for i, names := range parts {
+			p.Domains = names
+			blocks[i] = RenderProjectBlock(p, params, redactSecrets)
+		}
+		return strings.Join(blocks, "\n")
+	}
+	certFiles := ""
+	if len(p.Domains) > 0 {
+		certFiles = params.tlsFiles(p.Domains[0])
+	}
+
 	internalSecret := params.InternalSecret
 	proxySecret := p.ProxySecret
 	if redactSecrets {
@@ -309,6 +362,10 @@ func RenderProjectBlock(p store.Project, params RenderParams, redactSecrets bool
 		fmt.Fprintf(&b, "%s}\n", indent)
 	}
 
+	if certFiles != "" && (p.AuthMode == store.AuthModePublic || !p.MTLSEnabled) {
+		fmt.Fprintf(&b, "    tls%s\n", certFiles)
+	}
+
 	if p.AuthMode == store.AuthModePublic {
 		writeStrip(&b, "    ")
 		b.WriteString("\n")
@@ -317,16 +374,18 @@ func RenderProjectBlock(p store.Project, params RenderParams, redactSecrets bool
 		return b.String()
 	}
 
+	open, guarded := openPaths(p)
+
 	// TLS client certificates: required at the handshake only when mTLS is the
 	// sole method and the site has no public paths; otherwise verify_if_given
 	// lets SSO, token, and public-path requests complete the TLS handshake so
 	// Caddy routes them to public handlers or forward_auth.
 	if p.MTLSEnabled {
 		mode := "require_and_verify"
-		if p.SSOEnabled || p.TokenEnabled || len(p.PublicPaths) > 0 {
+		if p.SSOEnabled || p.TokenEnabled || len(open) > 0 {
 			mode = "verify_if_given"
 		}
-		b.WriteString("    tls {\n")
+		fmt.Fprintf(&b, "    tls%s {\n", certFiles)
 		b.WriteString("        client_auth {\n")
 		fmt.Fprintf(&b, "            mode %s\n", mode)
 		fmt.Fprintf(&b, "            trust_pool file %s\n", params.CAPemPath)
@@ -356,14 +415,28 @@ func RenderProjectBlock(p store.Project, params RenderParams, redactSecrets bool
 		}
 	}
 
-	if len(p.PublicPaths) > 0 {
-		paths := append([]string{}, p.PublicPaths...)
-		sort.Strings(paths)
-		b.WriteString("    @public_paths {\n")
-		fmt.Fprintf(&b, "        path %s\n", strings.Join(paths, " "))
-		fmt.Fprintf(&b, "        not vars_regexp {http.request.uri} `%s`\n", unclearPath)
+	// Some frameworks take the path from these instead.
+	stripPathHeaders := func() {
+		for _, h := range append([]string{"X-Original-URL", "X-Rewrite-URL"}, lookalikesOf("X-Original-URL", "X-Rewrite-URL")...) {
+			fmt.Fprintf(&b, "        request_header -%s\n", h)
+		}
+	}
+
+	for i, o := range open {
+		name := "public_paths"
+		if i > 0 {
+			name = fmt.Sprintf("public_paths_%d", i+1)
+		}
+		fmt.Fprintf(&b, "    @%s {\n", name)
+		if len(o.paths) > 0 {
+			fmt.Fprintf(&b, "        path %s\n", strings.Join(o.paths, " "))
+		}
+		if len(o.except) > 0 {
+			fmt.Fprintf(&b, "        not path %s\n", strings.Join(o.except, " "))
+		}
+		fmt.Fprintf(&b, "        not vars_regexp {http.request.uri} `%s`\n", auth.UnclearPath)
 		b.WriteString("    }\n")
-		b.WriteString("    handle @public_paths {\n")
+		fmt.Fprintf(&b, "    handle @%s {\n", name)
 		stripBasic()
 		if p.TokenEnabled {
 			// Programs send their token to every address. Those that Aegis made
@@ -371,10 +444,7 @@ func RenderProjectBlock(p store.Project, params RenderParams, redactSecrets bool
 			fmt.Fprintf(&b, "        @aegis_token header_regexp Authorization `%s`\n", ownToken)
 			b.WriteString("        request_header @aegis_token -Authorization\n")
 		}
-		// Some frameworks take the path from these instead.
-		for _, h := range append([]string{"X-Original-URL", "X-Rewrite-URL"}, lookalikesOf("X-Original-URL", "X-Rewrite-URL")...) {
-			fmt.Fprintf(&b, "        request_header -%s\n", h)
-		}
+		stripPathHeaders()
 		writeUpstream("        ", false)
 		b.WriteString("    }\n\n")
 	}
@@ -383,6 +453,9 @@ func RenderProjectBlock(p store.Project, params RenderParams, redactSecrets bool
 	b.WriteString("    handle {\n")
 	if !stripAuthz {
 		stripBasic() // before forward_auth: the daemon takes no Basic Auth here
+	}
+	if guarded {
+		stripPathHeaders()
 	}
 	fmt.Fprintf(&b, "        forward_auth %s {\n", params.ListenAddr)
 	b.WriteString("            uri /internal/verify\n")
@@ -396,6 +469,36 @@ func RenderProjectBlock(p store.Project, params RenderParams, redactSecrets bool
 	b.WriteString("    }\n")
 	b.WriteString("}\n")
 	return b.String()
+}
+
+// openPath is what Caddy lets through without asking the daemon.
+type openPath struct {
+	paths  []string // none: everything
+	except []string // of rules that count before it
+}
+
+// openPaths finds what anyone may open. guarded says that some paths have rules
+// of their own, so the app must take the path from the address alone.
+func openPaths(p store.Project) (open []openPath, guarded bool) {
+	var before []string
+	for _, r := range p.Rules {
+		if r.Access != store.AccessAnyone {
+			before = append(before, auth.RulePatterns(r)...)
+			continue
+		}
+		if n := len(open); n > 0 && len(open[n-1].except) == len(before) {
+			open[n-1].paths = append(open[n-1].paths, r.Path)
+		} else {
+			open = append(open, openPath{[]string{r.Path}, slices.Clone(before)})
+		}
+	}
+	if p.RestAccess == store.AccessAnyone {
+		open = append(open, openPath{except: append(slices.Clone(before), "/_auth/logout", "/_auth/callback")})
+	}
+	for _, o := range open {
+		sort.Strings(o.paths)
+	}
+	return open, len(before) > 0
 }
 
 // EnvLines returns the environment an app behind this project needs: its

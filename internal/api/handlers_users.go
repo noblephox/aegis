@@ -44,7 +44,7 @@ func (s *Server) handleUserGet(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Username string   `json:"username"`
-		Groups   []string `json:"groups"`
+		Groups   listPart `json:"groups"` // left out: those that new users get
 		Enabled  *bool    `json:"enabled"`
 		Note     string   `json:"note"`
 	}
@@ -57,7 +57,7 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	groups, err := caddy.NormalizeGroups(body.Groups)
+	groups, err := caddy.NormalizeGroups(body.Groups.items)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -74,6 +74,11 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 
 	var u *store.User
 	if !s.mutate(w, r, func(t *store.Store) error {
+		if !body.Groups.named {
+			if groups, err = t.DefaultGroups(r.Context(), false); err != nil {
+				return err
+			}
+		}
 		u, err = t.CreateUser(r.Context(), username, groups, enabled, note)
 		if errors.Is(err, store.ErrConflict) {
 			return &apiError{status: http.StatusConflict, detail: fmt.Sprintf("user %q already exists", username)}

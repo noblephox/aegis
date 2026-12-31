@@ -23,6 +23,12 @@
 export const MOD_KEY_SCRIPT =
   "(function(){try{if(!/Mac|iPhone|iPad/.test(navigator.platform||navigator.userAgent)){document.documentElement.dataset.modKey='ctrl'}}catch(e){}})()"
 
+/** The same once the page runs, for when <html> was drawn again. */
+export function markModKey() {
+  if (!/Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent))
+    document.documentElement.dataset.modKey = "ctrl"
+}
+
 /** Typing into a field, or in a widget whose letters are typeahead. */
 export function isTypingTarget(target: EventTarget | null): boolean {
   if (typeof HTMLElement === "undefined" || !(target instanceof HTMLElement))

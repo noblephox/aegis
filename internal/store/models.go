@@ -110,8 +110,12 @@ func (u *User) IsSudo() bool {
 
 // Group represents a first-class access-control group managed in Aegis.
 type Group struct {
-	Name         string    `json:"name"`
-	Description  string    `json:"description"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	// Whether each new user, or project, gets this group unless told otherwise.
+	DefaultUsers    bool `json:"default_users"`
+	DefaultProjects bool `json:"default_projects"`
+
 	UserCount    int       `json:"user_count"`
 	ProjectCount int       `json:"project_count"`
 	CreatedAt    time.Time `json:"created_at"`
@@ -144,26 +148,28 @@ type AuditStats struct {
 
 // Project represents a managed Caddy site and its access policy.
 type Project struct {
-	ID           int64     `json:"id"`
-	Name         string    `json:"name"`
-	Domain       string    `json:"domain"`  // for clients that know only one: the first of Domains, or ""
-	Domains      []string  `json:"domains"` // what Caddy serves it at, sorted; none: it is not served
-	Server       string    `json:"server"`  // where Upstream is; "" is this machine
-	ServerID     int64     `json:"-"`
-	Upstream     string    `json:"upstream"`
-	Enabled      bool      `json:"enabled"`
-	AuthMode     string    `json:"auth_mode"` // "public" | "protected"
-	MTLSEnabled  bool      `json:"mtls_enabled"`
-	SSOEnabled   bool      `json:"sso_enabled"`
-	TokenEnabled bool      `json:"token_enabled"`
-	Groups       []string  `json:"groups"`
-	GroupsMatch  string    `json:"groups_match"` // "any" | "all"
-	ProxySecret  string    `json:"-"`            // sent to the upstream as X-Proxy-Secret
-	PublicPaths  []string  `json:"public_paths"`
-	Note         string    `json:"note"`
-	Version      int64     `json:"version"` // goes up with every edit
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ID           int64      `json:"id"`
+	Name         string     `json:"name"`
+	Domain       string     `json:"domain"`  // for clients that know only one: the first of Domains, or ""
+	Domains      []string   `json:"domains"` // what Caddy serves it at, sorted; none: it is not served
+	Server       string     `json:"server"`  // where Upstream is; "" is this machine
+	ServerID     int64      `json:"-"`
+	Upstream     string     `json:"upstream"`
+	Enabled      bool       `json:"enabled"`
+	AuthMode     string     `json:"auth_mode"` // "public" | "protected"
+	MTLSEnabled  bool       `json:"mtls_enabled"`
+	SSOEnabled   bool       `json:"sso_enabled"`
+	TokenEnabled bool       `json:"token_enabled"`
+	Groups       []string   `json:"groups"`
+	GroupsMatch  string     `json:"groups_match"` // "any" | "all"
+	ProxySecret  string     `json:"-"`            // sent to the upstream as X-Proxy-Secret
+	Rules        []PathRule `json:"rules"`        // the first that fits a path counts
+	RestAccess   string     `json:"rest_access"`  // of what no rule names: "groups" (Groups) | "anyone"
+	PublicPaths  []string   `json:"public_paths"` // for older clients: the rules for anyone
+	Note         string     `json:"note"`
+	Version      int64      `json:"version"` // goes up with every edit
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
 }
 
 // SSOConfig represents the SSO portal configuration stored in settings. The
@@ -211,7 +217,8 @@ type ProjectInput struct {
 	Groups       []string
 	GroupsMatch  string
 	ProxySecret  string
-	PublicPaths  []string
+	Rules        []PathRule
+	RestAccess   string // "" is "groups"
 	Note         string
 }
 

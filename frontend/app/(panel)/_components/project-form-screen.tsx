@@ -3,10 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
-  EyeIcon,
-  EyeOffIcon,
   FileDiffIcon,
-  LayersIcon,
   PauseIcon,
   PlayIcon,
   SaveIcon,
@@ -21,6 +18,12 @@ import {
   type Editing,
 } from "@/app/(panel)/_components/domain-dialog";
 import { DomainPicker } from "@/app/(panel)/_components/domain-picker";
+import {
+  PathRulesCard,
+  draftRules,
+  type DraftRule,
+} from "@/app/(panel)/_components/path-rules-card";
+import { ProjectEnv } from "@/app/(panel)/_components/project-env";
 import { ProjectReach } from "@/app/(panel)/_components/project-reach";
 import { PROJECT_STATUS } from "@/app/(panel)/_components/project-status";
 import { LockoutNote } from "@/app/(panel)/_components/lockout-note";
@@ -28,12 +31,11 @@ import { ActionButton } from "@/components/kit/action-button";
 import { ConfirmDialog } from "@/components/kit/confirm-dialog";
 import { CopyButton } from "@/components/kit/copy-button";
 import { SetCrumb } from "@/components/kit/crumbs";
-import { FormBar } from "@/components/kit/form-bar";
+import { FormBar, focusFormBarStatus } from "@/components/kit/form-bar";
 import { useFormErrors } from "@/components/kit/form-errors";
 import { FormGrid } from "@/components/kit/form-layout";
 import { CardStack } from "@/components/kit/layout";
 import { LeaveGuardDialog, useLeaveGuard } from "@/components/kit/leave-guard";
-import { MultiSelect } from "@/components/kit/multi-select";
 import { PageHeader } from "@/components/kit/page-header";
 import { SelectField } from "@/components/kit/select-field";
 import { Segmented } from "@/components/kit/segmented";
@@ -58,7 +60,6 @@ import {
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import {
   OLDER_SERVER,
@@ -66,6 +67,7 @@ import {
   changedMeanwhile,
   type AegisGroup,
   type AegisProject,
+  type PathRule,
   type ProjectPatch,
   type ProjectPayload,
   type DomainsResponse,
@@ -89,9 +91,11 @@ import {
   plainSaveReason,
   plainThrow,
 } from "@/lib/plain-error";
+import { listProblem, opensForGroups, ruleProblems } from "@/lib/path-rules";
 import { projectProblems, type CheckedField } from "@/lib/project-check";
 import { takenNames } from "@/lib/domain-choices";
 import { projectState, whyClosed } from "@/lib/project-state";
+import { mergeNames, mergeRules, type ListNews } from "@/lib/merge-draft";
 import { keepTyped } from "@/lib/typed-since";
 import { cn } from "@/lib/utils";
 
@@ -109,7 +113,9 @@ type Draft = {
   sso: boolean;
   token: boolean;
   groups: string[];
-  publicPaths: string;
+  rules: DraftRule[];
+  /** Who may open what no rule names; `groups` are its groups. */
+  rest: PathRule["access"];
   note: string;
 };
 
@@ -124,7 +130,8 @@ const FIELD_LABELS: Record<keyof Draft, string> = {
   sso: "SSO login",
   token: "API token",
   groups: "Allowed groups",
-  publicPaths: "Public paths",
+  rules: "Access by path",
+  rest: "All other paths",
   note: "Note",
 };
 
@@ -153,7 +160,8 @@ const METHODS: {
   },
 ];
 
-function draftFrom(p?: AegisProject): Draft {
+/** `shown`: the rows on screen, which stay the same rows. */
+function draftFrom(p?: AegisProject, shown?: DraftRule[]): Draft {
   return {
     name: p?.name ?? "",
     domains: p?.domains ?? [],
@@ -165,19 +173,27 @@ function draftFrom(p?: AegisProject): Draft {
     sso: p?.sso_enabled ?? false,
     token: p?.token_enabled ?? false,
     groups: p?.groups ?? [],
-    publicPaths: (p?.public_paths ?? []).join("\n"),
+    rules: draftRules(p?.rules ?? [], shown),
+    rest: p?.rest_access ?? "groups",
     note: p?.note ?? "",
   };
 }
 
-function parseList(raw: string): string[] {
-  return raw
-    .split(/[,\n]/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
+/** Rules as they are sent: their order counts, that of their groups does not. */
+const plainRules = (rules: readonly PathRule[]): PathRule[] =>
+  rules.map((r) => ({
+    path: r.path.trim(),
+    access: r.access,
+    groups: r.access === "groups" ? [...r.groups].sort() : [],
+  }));
 
-function same(a: Draft[keyof Draft], b: Draft[keyof Draft]) {
+function same(key: keyof Draft, one: Draft, other: Draft) {
+  if (key === "rules")
+    return (
+      JSON.stringify(plainRules(one.rules)) ===
+      JSON.stringify(plainRules(other.rules))
+    );
+  const [a, b] = [one[key], other[key]];
   if (Array.isArray(a) && Array.isArray(b)) {
     return [...a].sort().join("\0") === [...b].sort().join("\0");
   }
@@ -199,16 +215,22 @@ function payloadFrom(d: Draft): ProjectPayload {
     mtls_enabled: protectedMode && d.mtls,
     sso_enabled: protectedMode && d.sso,
     token_enabled: protectedMode && d.token,
-    groups: protectedMode ? d.groups : [],
+    groups: protectedMode && d.rest === "groups" ? d.groups : [],
     groups_match: "any",
-    public_paths: protectedMode ? parseList(d.publicPaths) : [],
+    rules: protectedMode ? plainRules(d.rules) : [],
+    rest_access: protectedMode ? d.rest : "groups",
     note: d.note.trim(),
   };
 }
 
+/** Lists of names in any order; everything else as it stands. */
 const sameJson = (a: unknown, b: unknown) => {
   const text = (v: unknown) =>
-    JSON.stringify(Array.isArray(v) ? [...v].sort() : v);
+    JSON.stringify(
+      Array.isArray(v) && v.every((x) => typeof x === "string")
+        ? [...v].sort()
+        : v,
+    );
   return text(a) === text(b);
 };
 
@@ -224,8 +246,54 @@ function patchFrom(saved: Draft, draft: Draft): ProjectPatch {
 
 const fieldsThatDiffer = (a: Draft, b: Draft) =>
   (Object.keys(FIELD_LABELS) as (keyof Draft)[]).filter(
-    (key) => !same(a[key], b[key]),
+    (key) => !same(key, a, b),
   );
+
+/**
+ * What was typed since `from`, over what the server has now. Lists are put
+ * together: what somebody else added comes in, or a save here would undo it.
+ */
+function mergeDraft(
+  from: Draft,
+  now: Draft,
+  fresh: Draft,
+): { draft: Draft; news: ListNews } {
+  const { rules, news } = mergeRules(from.rules, now.rules, fresh.rules);
+  return {
+    draft: {
+      ...keepTyped(from, now, fresh),
+      rules,
+      groups: mergeNames(from.groups, now.groups, fresh.groups),
+      domains: mergeNames(from.domains, now.domains, fresh.domains),
+    },
+    news,
+  };
+}
+const LISTS: readonly (keyof Draft)[] = ["rules", "groups", "domains"];
+
+/** What somebody else's save brought into the form, in a few words. */
+function newsText(from: Draft, now: Draft, fresh: Draft, news: ListNews) {
+  const theirs = fieldsThatDiffer(fresh, from).filter((k) => k !== "rules");
+  const both = theirs.filter(
+    (k) => !LISTS.includes(k) && !same(k, now, from) && !same(k, now, fresh),
+  );
+  const came = [
+    ...news.added.map((p) => `${p} added`),
+    ...news.changed.map((p) => `${p} changed`),
+    ...news.removed.map((p) => `${p} removed`),
+    ...(news.order ? ["the order of the paths"] : []),
+    ...theirs.filter((k) => !both.includes(k)).map((k) => FIELD_LABELS[k]),
+  ];
+  const mine = [...news.both, ...both.map((k) => FIELD_LABELS[k])];
+  return [
+    came.length > 0 ? `New here: ${came.join(", ")}.` : "",
+    mine.length > 0
+      ? `Changed by both of you, yours is kept: ${mine.join(", ")}.`
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
 
 /** `project` is what `sent` asked for, as far as it says who gets in where. */
 const isAsSent = (project: AegisProject, sent: ProjectPatch) =>
@@ -241,16 +309,23 @@ const isAsSent = (project: AegisProject, sent: ProjectPatch) =>
       "sso_enabled",
       "token_enabled",
       "groups",
-      "public_paths",
+      "rest_access",
       "note",
     ] as const
   ).every((key) => {
     const want = sent[key];
     if (want === undefined) return true;
     return sameJson(project[key], want);
-  });
+  }) &&
+  (!sent.rules || sameJson(plainRules(project.rules), sent.rules));
 
-const CHECKED: readonly CheckedField[] = ["name", "domains", "upstream"];
+const CHECKED: readonly CheckedField[] = [
+  "name",
+  "domains",
+  "upstream",
+  "rules",
+];
+const NO_PROBLEMS: ReadonlyMap<number, string> = new Map();
 
 const panelView = (p: ProjectPayload): PanelProject => ({
   ...p,
@@ -289,8 +364,19 @@ export function ProjectFormScreen({
   // The last saved project: what the form compares against, and the source
   // of the status actions (they never save unsaved form edits).
   const [saved, setSaved] = useState(initial);
+  // A new project starts with the groups that every new one gets.
+  const [firstDraft] = useState<Draft>(() => ({
+    ...draftFrom(initial),
+    ...(initial
+      ? {}
+      : {
+          groups: availableGroups
+            .filter((g) => g.default_projects)
+            .map((g) => g.name),
+        }),
+  }));
   const [draft, setDraft] = useState<Draft>(
-    () => carriedDraft<Draft>(initial?.id) ?? draftFrom(initial),
+    () => carriedDraft<Draft>(initial?.id) ?? firstDraft,
   );
   useEffect(dropCarriedDraft, []);
   // As it is now, for a save that comes back later.
@@ -298,17 +384,19 @@ export function ProjectFormScreen({
   useEffect(() => {
     latest.current = draft;
   });
-  const [env, setEnv] = useState<string[]>(initial?.env ?? []);
-  // The same lines with the secret in them, while it is shown.
-  const [secretEnv, setSecretEnv] = useState<string[] | null>(null);
   const [prevInitial, setPrevInitial] = useState(initial);
   if (prevInitial !== initial) {
     setPrevInitial(initial);
     setSaved(initial);
-    setEnv(initial?.env ?? []);
-    setDraft(keepTyped(draftFrom(saved), draft, draftFrom(initial)));
+    setDraft(
+      mergeDraft(draftFrom(saved), draft, draftFrom(initial, draft.rules))
+        .draft,
+    );
   }
-  const baseline = useMemo(() => draftFrom(saved), [saved]);
+  const baseline = useMemo(
+    () => (saved ? draftFrom(saved) : firstDraft),
+    [saved, firstDraft],
+  );
   const { formRef, errors, refuse, clear, reset } = useFormErrors(CHECKED);
   const [error, setError] = useState<string | null>(null);
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => {
@@ -344,11 +432,18 @@ export function ProjectFormScreen({
   // Nobody gets in: protected with no method or no group.
   const noMethod =
     draft.authMode === "protected" && !draft.mtls && !draft.sso && !draft.token;
-  const noGroups = draft.authMode === "protected" && draft.groups.length === 0;
+  const noGroups =
+    draft.authMode === "protected" &&
+    draft.rest === "groups" &&
+    !opensForGroups(payload);
 
   const panelNow = isPanel ? panelView(payloadFrom(baseline)) : null;
   const saveRisk =
     panelNow && panelRisk(operator, panelNow, panelView(payload));
+  const losses =
+    saved?.auth_mode === "protected" && draft.authMode === "public"
+      ? lostWhenOpen(saved)
+      : "";
   const disableRisk =
     panelNow && panelRisk(operator, panelNow, { ...panelNow, enabled: false });
   // Saved by an older version to ask for all groups. The server keeps that
@@ -357,7 +452,7 @@ export function ProjectFormScreen({
   const allGroupsEnds =
     allGroups &&
     draft.authMode === "protected" &&
-    (["mtls", "sso", "token", "groups"] as const).some((k) =>
+    (["mtls", "sso", "token", "groups", "rest"] as const).some((k) =>
       edited.includes(k),
     );
   const opensToAll =
@@ -388,7 +483,7 @@ export function ProjectFormScreen({
   /** Marks what is wrong with the form; true when nothing is. */
   function check(): boolean {
     setError(null);
-    const problems = projectProblems(draft);
+    const problems = projectProblems(payload);
     if (Object.keys(problems).length === 0) {
       reset();
       return true;
@@ -407,17 +502,14 @@ export function ProjectFormScreen({
     const fresh = await aegisApi.projectGet(saved.id).catch(() => null);
     if (!fresh || !changedMeanwhile(err, saved.version, fresh.project))
       return false;
-    const theirs = draftFrom(fresh.project);
-    const names = fieldsThatDiffer(theirs, baseline).map(
-      (k) => FIELD_LABELS[k],
-    );
+    const typed = latest.current;
+    const theirs = draftFrom(fresh.project, typed.rules);
+    const { draft: merged, news } = mergeDraft(baseline, typed, theirs);
     setSaved(fresh.project);
-    setEnv(fresh.project.env ?? []);
-    setSecretEnv(null);
-    setDraft((now) => keepTyped(baseline, now, theirs));
+    setDraft(merged);
     setPreview(null);
     setError(
-      `Not saved: someone else changed this project meanwhile${names.length ? ` (${names.join(", ")})` : ""}. You see it as it is now, with your own changes kept. Check it, then try again`,
+      `Not saved: someone else changed this project meanwhile. ${newsText(baseline, typed, theirs, news)} Check it, then save again`,
     );
     return true;
   }
@@ -431,7 +523,6 @@ export function ProjectFormScreen({
         id: saved?.id,
       });
       setPreview({ text: res.caddyfile_preview, key });
-      if (!isEdit && res.env) setEnv(res.env);
       requestAnimationFrame(() => {
         const reduce = window.matchMedia(
           "(prefers-reduced-motion: reduce)",
@@ -515,9 +606,10 @@ export function ProjectFormScreen({
           version: saved.version,
         });
         setSaved(res.project);
-        setDraft((now) => keepTyped(draft, now, draftFrom(res.project)));
-        setEnv(res.project.env ?? []);
-        setSecretEnv(null); // it may say something else now
+        setDraft(
+          (now) =>
+            mergeDraft(draft, now, draftFrom(res.project, now.rules)).draft,
+        );
         setPreview(null);
         toast.add({
           type: "success",
@@ -530,7 +622,7 @@ export function ProjectFormScreen({
       } else {
         const project = await create();
         const fresh = draftFrom(project);
-        const typed = keepTyped(draft, latest.current, fresh);
+        const typed = mergeDraft(draft, latest.current, fresh).draft;
         // The new page has no switch for it, only its own Enable button.
         typed.enabled = fresh.enabled;
         if (fieldsThatDiffer(typed, fresh).length > 0)
@@ -579,9 +671,10 @@ export function ProjectFormScreen({
     );
     // Fields not edited here follow what the server has now.
     setSaved(res.project);
-    setDraft((now) => keepTyped(baseline, now, draftFrom(res.project)));
-    setEnv(res.project.env ?? []);
-    setSecretEnv(null); // it may say something else now
+    setDraft(
+      (now) =>
+        mergeDraft(baseline, now, draftFrom(res.project, now.rules)).draft,
+    );
     toast.add({
       type: "success",
       title: res.project.enabled
@@ -597,19 +690,6 @@ export function ProjectFormScreen({
     } catch (err) {
       if (!(await takeOver(err)))
         toast.add({ type: "error", title: plainReason(err) });
-    }
-  }
-
-  async function toggleSecret() {
-    if (!saved || secretEnv) {
-      setSecretEnv(null);
-      return;
-    }
-    try {
-      const res = await aegisApi.projectGet(saved.id, true);
-      setSecretEnv(res.project.env ?? []);
-    } catch (err) {
-      toast.add({ type: "error", title: plainReason(err) });
     }
   }
 
@@ -707,12 +787,13 @@ export function ProjectFormScreen({
             ) : null)}
         </Field>
         <Field>
-          <FieldLabel htmlFor="proj-note">Note</FieldLabel>
+          <FieldLabel htmlFor="proj-note" optional>
+            Note
+          </FieldLabel>
           <Input
             id="proj-note"
             value={draft.note}
             onChange={(e) => set("note", e.target.value)}
-            placeholder="Optional description"
           />
         </Field>
         {!isEdit ? (
@@ -735,30 +816,26 @@ export function ProjectFormScreen({
     </Card>
   );
 
-  // Its own card under Routing, so the two columns stay about as tall as
-  // each other; a public project has no paths to except, so it goes away.
+  // Full width under the two: a row has a path, a choice and groups. A public
+  // project has nothing to tell apart, so it goes away.
   const pathsCard =
     draft.authMode === "protected" ? (
-      <Card>
-        <CardHeader>
-          <CardTitle as="h2">Public paths</CardTitle>
-          <CardDescription>
-            Optional. Paths anyone may reach without signing in, one per line,
-            like a webhook or a health check. Identity headers are still
-            stripped.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <Textarea
-            id="proj-pub-paths"
-            aria-label="Public paths"
-            rows={3}
-            value={draft.publicPaths}
-            onChange={(e) => set("publicPaths", e.target.value)}
-            placeholder={"/webhook/*\n/healthz"}
-          />
-        </CardContent>
-      </Card>
+      <PathRulesCard
+        rules={draft.rules}
+        onRules={(v) => set("rules", v)}
+        rest={draft.rest}
+        onRest={(v) => {
+          set("rest", v);
+          clear("rules");
+        }}
+        groups={draft.groups}
+        onGroups={(v) => set("groups", v)}
+        availableGroups={availableGroups}
+        isPanel={isPanel}
+        problems={errors.rules ? ruleProblems(draft.rules) : NO_PROBLEMS}
+        problem={errors.rules ? (listProblem(payload) ?? undefined) : undefined}
+        allOfThem={allGroups && !allGroupsEnds}
+      />
     ) : null;
 
   const accessCard = (
@@ -768,7 +845,7 @@ export function ProjectFormScreen({
         <CardDescription>
           {draft.authMode === "public"
             ? "Anyone who can reach the domain gets in, without signing in."
-            : "A user gets in with any one of the enabled methods, if they're in at least one allowed group."}
+            : "A user gets in with any one of the enabled methods."}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -826,30 +903,6 @@ export function ProjectFormScreen({
                   );
                 })}
               </div>
-            </Field>
-
-            <Field>
-              <FieldLabel id="proj-groups-label" htmlFor="proj-groups">
-                Allowed groups
-              </FieldLabel>
-              <MultiSelect
-                id="proj-groups"
-                labelledBy="proj-groups-label"
-                icon={<LayersIcon aria-hidden />}
-                noun="groups"
-                placeholder="Select groups…"
-                options={groupOptions(availableGroups)}
-                value={draft.groups}
-                onChange={(v) => set("groups", v)}
-                disabled={availableGroups.length === 0}
-              />
-              <FieldDescription>
-                {availableGroups.length === 0
-                  ? "No groups yet: create one under Groups first."
-                  : allGroups && !allGroupsEnds
-                    ? "Only users in all of these groups get in."
-                    : "A user in any one of these groups gets in."}
-              </FieldDescription>
             </Field>
 
             {allGroupsEnds ? (
@@ -938,6 +991,7 @@ export function ProjectFormScreen({
         actions={
           isEdit && saved ? (
             <div className="flex flex-wrap items-center gap-2">
+              {saved.env.length > 0 ? <ProjectEnv project={saved} /> : null}
               <Button
                 variant="outline-danger"
                 onClick={() => setDeleteOpen(true)}
@@ -998,14 +1052,10 @@ export function ProjectFormScreen({
             stretches, so switching to public leaves no hole beside Routing. */}
           <FormGrid
             className="[&_[data-slot=form-grid]]:items-stretch [&_[data-slot=form-grid]>div]:flex [&_[data-slot=form-grid]>div]:flex-col [&_[data-slot=form-grid]>div>:last-child]:flex-1"
-            left={
-              <>
-                {routingCard}
-                {pathsCard}
-              </>
-            }
+            left={routingCard}
             right={accessCard}
           />
+          {pathsCard}
 
           {preview ? (
             <Card ref={previewRef} className="scroll-mt-4">
@@ -1081,56 +1131,6 @@ export function ProjectFormScreen({
             </Card>
           ) : null}
 
-          {env.length > 0 ? (
-            <Card>
-              <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
-                <div>
-                  <CardTitle as="h2">App environment</CardTitle>
-                  <CardDescription>
-                    Put these lines in the app&apos;s .env. Caddy sends the
-                    secret with every request, so the app can check it before
-                    trusting the user headers. AUTH_MODE is only read by Ashy
-                    apps.
-                  </CardDescription>
-                </div>
-                {saved ? (
-                  <div>
-                    <ActionButton
-                      variant="outline"
-                      className="min-w-34"
-                      icon={
-                        secretEnv ? (
-                          <EyeOffIcon aria-hidden />
-                        ) : (
-                          <EyeIcon aria-hidden />
-                        )
-                      }
-                      onAction={toggleSecret}
-                    >
-                      {secretEnv ? "Hide secret" : "Reveal secret"}
-                    </ActionButton>
-                  </div>
-                ) : null}
-              </CardHeader>
-              <CardContent>
-                <CodeBlock size="sm">
-                  <CodeBlockContent>
-                    {(secretEnv ?? env.map(maskSecret)).join("\n")}
-                  </CodeBlockContent>
-                  {secretEnv ? (
-                    <div className="absolute top-1.5 right-1.5">
-                      <CopyButton
-                        value={secretEnv.join("\n")}
-                        label="App environment"
-                        size="icon-xs"
-                      />
-                    </div>
-                  ) : null}
-                </CodeBlock>
-              </CardContent>
-            </Card>
-          ) : null}
-
           <FormBar
             form={{
               isNew: !isEdit,
@@ -1151,6 +1151,10 @@ export function ProjectFormScreen({
                   setDraft(draftFrom(saved));
                   setError(null);
                   reset();
+                  // The button that was pressed is off now.
+                  requestAnimationFrame(() =>
+                    focusFormBarStatus(formRef.current),
+                  );
                 }}
               >
                 <Undo2Icon aria-hidden />
@@ -1211,12 +1215,12 @@ export function ProjectFormScreen({
               reasons={saveRisk.reasons}
               undo={saveRisk.lockout}
             >
-              The change counts right away.
+              The change counts right away.{losses}
             </LockoutNote>
           ) : enabled ? (
-            "Anyone who can reach it gets in right away, without signing in."
+            `Anyone who can reach it gets in right away, without signing in.${losses}`
           ) : (
-            "Anyone who can reach it gets in without signing in, as soon as the project is enabled."
+            `Anyone who can reach it gets in without signing in, as soon as the project is enabled.${losses}`
           )
         }
         typeToConfirm={saveRisk ? saved?.name : undefined}
@@ -1280,6 +1284,18 @@ export function ProjectFormScreen({
   );
 }
 
+/** What goes for good when a project is opened to everyone. */
+function lostWhenOpen(p: AegisProject) {
+  const rules = p.rules?.length ?? 0;
+  const parts = [
+    ...(rules > 0 ? [plural(rules, "path rule")] : []),
+    ...(p.groups.length > 0 ? ["groups"] : []),
+    "sign-in methods",
+  ];
+  const last = parts.pop();
+  return ` Its ${parts.length > 0 ? `${parts.join(", ")} and ` : ""}${last} are deleted.`;
+}
+
 const namesOf = (p: AegisProject) =>
   p.domains.length > 3
     ? `${p.name} at its ${p.domains.length} domains`
@@ -1293,12 +1309,3 @@ const soonText = (p: AegisProject) =>
 
 const PANEL_DELETED =
   "The panel project is deleted, so Caddy stops serving this panel.";
-
-/** The API hides the secret behind a CLI hint; here a button shows it. */
-function maskSecret(line: string) {
-  return line.replace(/^(PROXY_SECRET=)<.*>$/, "$1••••••••••••");
-}
-
-function groupOptions(groups: AegisGroup[]) {
-  return groups.map((g) => ({ value: g.name, label: g.name }));
-}

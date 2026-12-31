@@ -617,6 +617,11 @@ export function OptionRow({
         translate={mono ? "no" : undefined}
         disabled={disabled}
         onClick={onSelect}
+        onMouseDown={(event) => {
+          // The cursor stays in the search, so typing goes on after a pick.
+          if (inSearchOf(event.currentTarget.closest('[role="listbox"]')))
+            event.preventDefault()
+        }}
         onPointerMove={(event) => {
           if (disabled || event.pointerType === "touch") return
           // A resting mouse: the list moved under it.

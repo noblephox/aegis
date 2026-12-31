@@ -134,7 +134,7 @@ In a terminal, 'aegis users' and 'aegis users alice' open a menu.
 		Short:   "Create a user (asks for the name and groups when not given)",
 		Example: `  sudo aegis users new
   sudo aegis users new alice --groups sudo,ops --note "Primary admin"`,
-		Args: cobra.MaximumNArgs(1),
+		Args: atMostOneArg,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			username := ""
 			if len(args) == 1 {
@@ -148,16 +148,18 @@ In a terminal, 'aegis users' and 'aegis users alice' open a menu.
 			groups := splitCSV(addGroups)
 			if !cmd.Flags().Changed("groups") && canPrompt(f) {
 				var err error
-				if groups, err = askGroups(cmd, f, "Groups", "They decide which projects "+username+" can open.", nil); err != nil {
+				if groups, err = askGroups(cmd, f, "Groups", "They decide which projects "+username+" can open.", defaultGroups(cmd, f, false)); err != nil {
 					return err
 				}
 			}
 			var resp struct {
 				User store.User `json:"user"`
 			}
-			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPost, "/api/v1/users", map[string]any{
-				"username": username, "groups": groups, "note": addNote,
-			}, &resp); err != nil {
+			body := map[string]any{"username": username, "note": addNote}
+			if cmd.Flags().Changed("groups") || canPrompt(f) {
+				body["groups"] = groups
+			}
+			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPost, "/api/v1/users", body, &resp); err != nil {
 				return err
 			}
 			if f.asJSON {

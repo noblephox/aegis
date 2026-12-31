@@ -368,7 +368,7 @@ func TestNewNamesWaitForTheirRecords(t *testing.T) {
 		defer mu.Unlock()
 		return live[host]
 	}
-	if err := l.store.SaveDomain(ctx, store.Domain{Name: "example.org", DNS: store.DNSCloudflare, Token: "t", ZoneID: "z"}); err != nil {
+	if err := l.store.SaveDomain(ctx, store.Domain{Name: "example.org", DNS: store.DNSCloudflare, AutoDNS: true, Token: "t", ZoneID: "z"}); err != nil {
 		t.Fatal(err)
 	}
 	go l.Server.RunSync(ctx)
@@ -558,7 +558,7 @@ func TestDomainAtCloudflare(t *testing.T) {
 // One look that finds no IPv4 address does not take it away from the records.
 func TestAddressIsKeptForAWhile(t *testing.T) {
 	l := newLab(t)
-	four, six := netip.MustParseAddr("1.2.3.4"), netip.MustParseAddr("2001:db8::1")
+	ip4, ip6 := netip.MustParseAddr("1.2.3.4"), netip.MustParseAddr("2001:db8::1")
 	var now []netip.Addr
 	l.Server.dns.publicIPs = func(context.Context) []netip.Addr { return now }
 	look := func(found ...netip.Addr) netip.Addr {
@@ -566,26 +566,26 @@ func TestAddressIsKeptForAWhile(t *testing.T) {
 		l.Server.refreshDNS(context.Background())
 		return l.Server.dns.ips[0]
 	}
-	if got := look(six); got != six { // a server without IPv4
+	if got := look(ip6); got != ip6 { // a server without IPv4
 		t.Fatal(got)
 	}
-	for _, found := range [][]netip.Addr{{four, six}, {six}, {six}, {four}, {six}} {
-		if got := look(found...); got != four {
+	for _, found := range [][]netip.Addr{{ip4, ip6}, {ip6}, {ip6}, {ip4}, {ip6}} {
+		if got := look(found...); got != ip4 {
 			t.Fatalf("%v: %v", found, got)
 		}
 	}
 	now = nil
 	l.Server.refreshDNS(context.Background())
-	if got := look(six); got != four {
+	if got := look(ip6); got != ip4 {
 		t.Fatalf("after a round without any: %v", got)
 	}
-	l.Server.dns.ip4 = netip.Addr{} // the daemon starts again
-	if got := look(six); got != four {
+	l.Server.dns.families = [2]family{} // the daemon starts again
+	if got := look(ip6); got != ip4 {
 		t.Fatalf("after a restart: %v", got)
 	}
-	l.Server.dns.ip4At = time.Now().Add(-ip4Kept)
+	l.Server.dns.families[four].at = time.Now().Add(-addressKept)
 	for range 2 { // and it does not come back
-		if got := look(six); got != six {
+		if got := look(ip6); got != ip6 {
 			t.Fatal(got)
 		}
 	}

@@ -6,10 +6,10 @@
 
 - **1 server = 1 scope:** each server runs its own non-root `aegis` daemon, owning a local ECDSA P-256 CA (`ca.key` `0600`), its SQLite state and the Caddy config it generates.
 - **Stock Caddy v2:** Caddy handles HTTPS/ACME and client certificates (`trust_pool file /var/lib/aegis/ca.pem`) and asks `aegis` about every request (`forward_auth /internal/verify`), so revocation and group changes apply at once.
-- **First-class groups:** groups are managed as their own category (`aegis groups` / **Groups** page). A fresh server starts with zero groups; users with no groups cannot access any protected project, and `aegis init webpanel` creates `sudo` (or your `--group` override) automatically.
+- **First-class groups:** groups are managed as their own category (`aegis groups` / **Groups** page). A fresh server has one, `everyone`. Any group can be added by itself to each new user, each new project or both (`aegis groups edit ops --default-users`); `everyone` is added to both. Users with no groups cannot access any protected project, and `aegis init webpanel` creates `sudo` (or your `--group` override) automatically.
 - **One user, up to three credentials:** every user has zero or more groups and at most one **client certificate** (mtls), one **API token** and one **SSO password**.
 - **CLI (`root`) and web panel:** `sudo aegis ...` needs no credentials and is audited as `root`. The web panel is a normal, editable project (created with `aegis init webpanel` using mTLS + your chosen group, editable afterwards like any other project).
-- **Projects:** `public`, or any mix of `mtls`, `sso` and `token`, allowed strictly by group (`any`), with `--public-path` exceptions (unusual paths, such as those with `..` or `//`, still need sign-in). SSO passwords never reach apps. Every app gets the same headers: `X-Proxy-Secret` on every request, plus `X-Forwarded-User`, `X-Forwarded-Groups` and `X-Auth-Method` (`mtls`, `sso`, `basic`, or `token`) once a user is signed in. `--auth sso` works out of the box via HTTP Basic Auth fallback (browser login prompt); adding the optional SSO portal upgrades all SSO projects to cookie-based sign-in with same-origin `POST /_auth/logout`.
+- **Projects:** `public`, or any mix of `mtls`, `sso` and `token`, allowed strictly by group (`any`), with rules for single paths where needed (see *Rules for paths*). SSO passwords never reach apps. Every app gets the same headers: `X-Proxy-Secret` on every request, plus `X-Forwarded-User`, `X-Forwarded-Groups` and `X-Auth-Method` (`mtls`, `sso`, `basic`, or `token`) once a user is signed in. `--auth sso` works out of the box via HTTP Basic Auth fallback (browser login prompt); adding the optional SSO portal upgrades all SSO projects to cookie-based sign-in with same-origin `POST /_auth/logout`.
 - **Logs with retention:** SQLite audit log, rotating daemon/auth JSONL logs in `/var/log/aegis/aegis.log`, and Caddy rolling JSON access logs in `/var/log/aegis/caddy/access.log` — all governed by configurable max-size and TTL policies (`aegis logs policy` / **Settings**).
 - **CLI = panel:** the CLI and the web panel are thin clients over the same `/api/v1/*` API.
 
@@ -33,7 +33,7 @@ sudo aegis init            # asks for your base domain, e.g. example.com
 `sudo aegis` opens a full-screen app for all of this (`sudo aegis menu` has plain menus instead). Most commands that are missing a name or a value ask for it, for example `sudo aegis projects edit`. In scripts nothing asks; pass everything as below.
 
 ```sh
-sudo aegis groups new ops                # create a group (fresh server starts with none)
+sudo aegis groups new ops                # create a group (a fresh server has `everyone`)
 sudo aegis users new                     # asks for the name and groups (optional)
 sudo aegis users alice --auth mtls -o .  # client certificate (alice.p12)
 sudo aegis users alice --auth sso        # SSO password (works via HTTP Basic Auth, or the portal in step 3)
@@ -80,7 +80,9 @@ sudo aegis projects edit grafana --remove-domain grafana.example.com
 sudo aegis projects edit grafana --domains grafana.example.org,stats.example.com   # the whole list; "" for none
 ```
 
-Caddy gets the certificates by itself. People sign in once for all domains, and signing out ends it on all. At Cloudflare, Aegis touches only the records it made, and leaves its proxy (the orange cloud) off: behind that, client certificates never arrive.
+Caddy gets the certificates by itself, through port 80. For a domain at Cloudflare, Aegis can get one for all its names from Let's Encrypt instead, with DNS records: then port 80 can stay closed, and new names work at once. You can also keep the DNS records of such a domain in your own hands. Aegis finds the server's IPv4 and IPv6 address itself, and you can type or turn off either.
+
+People sign in once for all domains, and signing out ends it on all. At Cloudflare, Aegis touches only the records it made, and leaves its proxy (the orange cloud) off: behind that, client certificates never arrive.
 
 ### Apps on other servers
 
@@ -112,6 +114,23 @@ Caddy then sees the address of that service instead of the visitor's. Tell it wh
 
 `trusted_proxies_strict` matters: without it a visitor can invent an address. List only addresses that really belong to that service. Aegis decides by the site name of the request itself, never by `X-Forwarded-Host`.
 
+## Rules for paths
+
+A project's groups may open all of it. Rules make exceptions for single paths:
+
+```sh
+sudo aegis projects paths set grafana '/admin/*' --groups sudo,ops   # only these groups
+sudo aegis projects paths set grafana /healthz --anyone              # no sign-in
+sudo aegis projects paths grafana                                    # the list
+sudo aegis projects paths move grafana /healthz 1                    # to the top
+```
+
+- **The first rule that fits counts**, from top to bottom. `*`, all other paths, is always the last.
+- A rule for groups on `/admin` covers everything below it, and is the same as one on `/admin/*`. A rule for anyone covers only what it says. Letter case does not matter. In rules for groups, `*` can only be at the end.
+- An address that can be read in two ways (`..`, `//`, `;`, an encoded slash) has to pass every rule for groups.
+- The rules look at the address only. An app that shows the same page at two addresses needs a rule for both, and what `/api/*` gives away is not guarded by a rule for `/admin/*`.
+- Changing the rules closes the open WebSockets of the server's sites, which apps open again by themselves.
+
 ## Upgrade, back up, restore
 
 ### Upgrade
@@ -129,7 +148,7 @@ If you use the web panel or the SSO portal, update them too:
 sudo aegis modules update
 ```
 
-To go back to an older version, name it. The installer then prints how to bring the panel and the portal to the same one; a newer panel does not work with an older server. Versions before 2.3 know one domain for each project and no other servers: projects on other servers, and all domains of a project but the first, are not reachable until you update again.
+To go back to an older version, name it. The installer then prints how to bring the panel and the portal to the same one; a newer panel does not work with an older server. **Versions before 2.4 know no path rules for groups:** there, `/admin/*` is open to everybody who may open the rest of the project. Before you go back to one, take away the groups that must not get in. Versions before 2.3 know one domain for each project and no other servers: projects on other servers, and all domains of a project but the first, are not reachable until you update again.
 
 ```sh
 curl -fsSL https://github.com/noblephox/aegis/releases/latest/download/install.sh | sudo bash -s -- --version v2.1.1
@@ -163,7 +182,7 @@ This starts Aegis again. The data from before is kept in a dated folder, `/var/l
    ```
 
 3. If you use the web panel or the SSO portal, install them again: `sudo aegis modules install panel`, `sudo aegis modules install sso`. They keep the restored settings. With other servers, also `sudo aegis modules install tunnel --endpoint <address of the new server>`; if its address is not the former one, give each of them a new command: `sudo aegis servers token <server>`.
-4. Start your apps, then point the domains to the new server. Do not run both servers at once: with a domain at Cloudflare, both would change its records.
+4. Start your apps, then point the domains to the new server. Do not run both servers at once: with a domain at Cloudflare, both would change its records. If you typed the address of the server, type the new one: a typed address is in the backup. Certificates from Cloudflare are not: Aegis asks for new ones.
 
 Client certificates, passwords and API tokens go on working.
 

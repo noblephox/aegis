@@ -26,6 +26,9 @@ export type SelectOption = {
   separator?: boolean
 }
 
+/** The tags of a form field: a hundred picks do not grow it, the list has them all. */
+const MAX_TAGS = 6
+
 function optionText(option: SelectOption): string {
   return (
     option.text ??
@@ -35,7 +38,7 @@ function optionText(option: SelectOption): string {
 
 /**
  * Select over a fixed list, with facet counts: a filter in a `FilterField`,
- * or a form field, which shows every pick as a tag and wraps. The list,
+ * or a form field, which shows its picks as tags, six and then "+N", and wraps. The list,
  * search box, rows and keyboard are the kit's one listbox (`option-list.tsx`).
  * - Multi-select (`multiple={true}`): left checkbox + subtle selected row tint
  *   + flush-right plain counts. Several picks mean "any of these" (OR); a
@@ -126,6 +129,8 @@ export function MultiSelect({
         ? textOf(value[0])
         : `${textOf(value[0])} +${num(value.length - 1)}`
   const asTags = !field && multiple && value.length > 0
+  // Never "+1": the one it hides takes no more room.
+  const tagsShown = value.length > MAX_TAGS + 1 ? MAX_TAGS : value.length
   const standaloneValues =
     !field && value.length > 0 ? value.map(textOf).join(", ") : ""
 
@@ -219,11 +224,14 @@ export function MultiSelect({
           </span>
         ) : asTags ? (
           <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1 py-1">
-            {value.map((v) => (
+            {value.slice(0, tagsShown).map((v) => (
               <Tag key={v} size="compact">
                 {textOf(v)}
               </Tag>
             ))}
+            {value.length > tagsShown ? (
+              <Tag size="compact">{`+${num(value.length - tagsShown)}`}</Tag>
+            ) : null}
           </span>
         ) : (
           <span className="min-w-0 truncate">{textOf(value[0])}</span>

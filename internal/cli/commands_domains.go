@@ -27,6 +27,14 @@ type domainInfo struct {
 	DNS     string       `json:"dns"`
 	Token   *dns.Access  `json:"cloudflare,omitempty"`
 	Hosts   []domainHost `json:"hosts"`
+
+	AutoDNS      bool   `json:"auto_dns"`
+	Certificates string `json:"certificates"`
+	Certificate  *struct {
+		State    string `json:"state"`
+		Detail   string `json:"detail,omitempty"`
+		NotAfter string `json:"not_after,omitempty"`
+	} `json:"certificate"`
 }
 
 type domainsResp struct {
@@ -47,11 +55,15 @@ A name has to lead to this server. There are two ways:
   manual       you make the DNS records; Aegis says which, and checks them
   cloudflare   Aegis makes and removes them, with a Cloudflare API token
 
-Certificates need no setup: Caddy gets one for every name by itself.`,
+Certificates need no setup: Caddy gets one for every name by itself, through
+port 80 or 443. For a domain at Cloudflare, Aegis can get them through DNS
+instead, which works with both closed to the internet:
+  aegis domains edit <domain> --certificates cloudflare`,
 		Example: `  sudo aegis domains
   sudo aegis domains show example.org
   sudo aegis domains add example.org
   sudo aegis domains add example.org --cloudflare
+  sudo aegis domains edit example.org --certificates cloudflare
   sudo aegis projects edit grafana --add-domain grafana.example.org`,
 		RunE: func(cmd *cobra.Command, _ []string) error { return listDomains(cmd, f) },
 	}
@@ -97,7 +109,10 @@ for, or read from --token-file.`,
 				cloudflare = how == store.DNSCloudflare
 			}
 			// Only --manual itself makes Aegis forget the token of a domain that is there.
-			body := map[string]any{"dns": store.DNSManual, "new": !manual}
+			body := map[string]any{"dns": store.DNSManual}
+			if !manual {
+				body["new"] = true
+			}
 			if cloudflare {
 				token, err := readSecret(secretPrompt{label: "Cloudflare API token (Zone / DNS / Edit)", noun: "tokens"}, tokenFile)
 				if err != nil {
@@ -121,7 +136,7 @@ for, or read from --token-file.`,
 			} else {
 				target := "this server's public address"
 				if len(resp.ServerIPs) > 0 {
-					target = resp.ServerIPs[0]
+					target = strings.Join(resp.ServerIPs, " and ")
 				}
 				fmt.Printf("%s is ready. Point its names to %s, for example with one record for all: *.%s\n", name, target, name)
 			}
@@ -149,7 +164,11 @@ for, or read from --token-file.`,
 				return err
 			}
 			if f.asJSON {
-				return printDone("domain.remove", args[0], nil)
+				var extra map[string]any
+				if left.Warning != "" {
+					extra = map[string]any{"warning": left.Warning}
+				}
+				return printDone("domain.remove", args[0], extra)
 			}
 			fmt.Printf("Removed the domain %s\n", args[0])
 			if left.Warning != "" {
@@ -159,7 +178,35 @@ for, or read from --token-file.`,
 		},
 	}
 	addYesFlag(rm, &yes)
-	doms.AddCommand(add, rm)
+	var autoDNS bool
+	var certificates string
+	edit := &cobra.Command{
+		Use:   "edit <domain>",
+		Short: "Change the settings of a domain at Cloudflare",
+		Example: `  sudo aegis domains edit example.org --auto-dns=false
+  sudo aegis domains edit example.org --certificates cloudflare`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			body := map[string]any{}
+			if cmd.Flags().Changed("auto-dns") {
+				body["auto_dns"] = autoDNS
+			}
+			if cmd.Flags().Changed("certificates") {
+				body["certificates"] = certificates
+			}
+			if len(body) == 0 {
+				return fmt.Errorf("nothing to change: pass --auto-dns or --certificates")
+			}
+			body["new"] = false
+			path := "/api/v1/domains/" + url.PathEscape(args[0])
+			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPut, path, body, nil); err != nil {
+				return err
+			}
+			return showDomain(cmd, f, args[0])
+		},
+	}
+	edit.Flags().BoolVar(&autoDNS, "auto-dns", true, "Aegis makes the records with a project and removes them with it")
+	edit.Flags().StringVar(&certificates, "certificates", "", "How certificates are got: port80 or cloudflare")
+	doms.AddCommand(add, edit, rm)
 	return doms
 }
 
@@ -232,7 +279,26 @@ func showDomain(cmd *cobra.Command, f *appFlags, name string) error {
 	}
 	fmt.Println()
 	if d.DNS == store.DNSCloudflare {
-		fmt.Println("DNS records: Aegis makes them at Cloudflare")
+		if d.AutoDNS {
+			fmt.Println("DNS records: Aegis makes them at Cloudflare")
+		} else {
+			fmt.Println("DNS records: you make them (automatic records are off)")
+		}
+		if d.Certificates == store.CertificatesCloudflare {
+			fmt.Println("Certificates: through Cloudflare")
+		} else {
+			fmt.Println("Certificates: through port 80")
+		}
+		if c := d.Certificate; c != nil {
+			until := ""
+			if len(c.NotAfter) >= 10 {
+				until = ", valid until " + c.NotAfter[:10]
+			}
+			fmt.Printf("Certificate: %s%s\n", c.State, until)
+			if c.Detail != "" {
+				fmt.Println(c.Detail)
+			}
+		}
 		if t := d.Token; t != nil {
 			fmt.Printf("Token: %s\n", tokenWords[t.State])
 			if t.ExpiresOn != nil {

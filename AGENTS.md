@@ -18,7 +18,8 @@ Single-server zero-trust reverse-proxy CA and Caddy access control (`aegis` Go d
 - `internal/daemon/` — Idempotent bootstrap (used by `aegis init`) and systemd daemon runner (`aegis serve`, with periodic session/audit/log pruning).
 - `internal/cli/` — Thin Cobra CLI over `/run/aegis/aegis.sock` (`--json` everywhere): setup is `aegis init`, `aegis init webpanel` (creates `sudo` or `--group` override and registers the panel as a normal editable project), `aegis init sso`; management via `aegis groups`, `aegis users`, `aegis projects`, `aegis audit`, `aegis logs`. Optional modules (`panel`, `sso`, `tunnel`) are installed with `aegis modules` (`modules.go`), as root through Docker; the daemon never touches Docker.
 - `tui/` — `aegis-ui`, the full-screen app that `sudo aegis` opens (Rust, ratcn): same socket and API as the CLI, and `aegis modules ... --json` for modules.
-- `internal/dns/` — Where names lead, and the records of domains managed at Cloudflare (only those Aegis made).
+- `internal/dns/` — Where names lead, the records of domains managed at Cloudflare (only those Aegis made), and the addresses of this server.
+- `internal/certs/` — Certificates from Let's Encrypt for domains at Cloudflare (ACME with DNS records), as files that Caddy reads.
 - `internal/tunnel/` — Tunnel to other servers: hub (`aegis tunnel run`, own service and user), agent (`aegis agent`), AmneziaWG in user space.
 - `scripts/install-agent.sh` — Installs or updates the agent on another server.
 - `deploy.go` — Embeds the modules' compose files into the CLI.

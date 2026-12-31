@@ -24,12 +24,25 @@ import {
   type AegisDomain,
   type DomainsResponse,
 } from "@/lib/aegis-api";
-import { plainSaveReason } from "@/lib/plain-error";
+import { isConflict, plainSaveReason } from "@/lib/plain-error";
 import { isDomain } from "@/lib/project-check";
 
 type Dns = AegisDomain["dns"];
 
 const TOKENS = "https://dash.cloudflare.com/profile/api-tokens";
+
+/** Who proves to the certificate authority that a name is ours. */
+export const CERTIFICATE_WAYS: {
+  value: AegisDomain["certificates"];
+  label: string;
+}[] = [
+  { value: "cloudflare", label: "Cloudflare" },
+  { value: "port80", label: "Port 80" },
+];
+export const certificateHint = (way: AegisDomain["certificates"]) =>
+  way === "cloudflare"
+    ? "Aegis gets them through a DNS record. Port 80 can stay closed."
+    : "Caddy gets them. Port 80 has to be open to the internet.";
 
 /** A new domain (`name` is typed), or the Cloudflare token of one that is here. */
 export type Editing = {
@@ -46,6 +59,7 @@ export function DomainDialog({
   returnFocus,
   onClose,
   onSaved,
+  onConflict,
 }: {
   editing: Editing | null;
   /** The domains that are here. */
@@ -55,10 +69,14 @@ export function DomainDialog({
   returnFocus?: string;
   onClose: () => void;
   onSaved: (data: DomainsResponse, name: string) => void;
+  /** Somebody else changed it meanwhile; the dialog stays and says so. */
+  onConflict?: () => void;
 }) {
   const domain = editing?.domain ?? null;
   const [name, setName] = useState("");
   const [dns, setDns] = useState<Dns>("manual");
+  const [certificates, setCertificates] =
+    useState<AegisDomain["certificates"]>("port80");
   const [token, setToken] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -70,6 +88,7 @@ export function DomainDialog({
     setShown(editing);
     setName(editing.name ?? "");
     setDns(editing.domain ? "cloudflare" : "manual");
+    setCertificates("port80");
     setToken("");
     setError(null);
   }
@@ -114,6 +133,7 @@ export function DomainDialog({
         dns,
         new: domain === null,
         ...(dns === "cloudflare" ? { token: token.trim() } : {}),
+        ...(dns === "cloudflare" && !domain ? { certificates } : {}),
       });
       toast.add({
         type: "success",
@@ -124,6 +144,7 @@ export function DomainDialog({
       onSaved(saved, target);
     } catch (err) {
       setError(plainSaveReason(err));
+      if (isConflict(err)) onConflict?.();
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -182,14 +203,14 @@ export function DomainDialog({
                     setError(null);
                   }}
                   options={[
-                    { value: "manual", label: "I make them" },
-                    { value: "cloudflare", label: "Aegis, at Cloudflare" },
+                    { value: "cloudflare", label: "Aegis makes them" },
+                    { value: "manual", label: "By hand" },
                   ]}
                 />
                 <FieldDescription>
                   {dns === "cloudflare"
-                    ? "Aegis makes a record for every name that a project uses, and removes only those it made."
-                    : `Point each name to ${ips[0] ?? "this server's public address"}, or all at once with one record for *.${name.trim() || "example.org"}.`}
+                    ? "At Cloudflare: Aegis makes a record for every name that a project uses, and removes only those it made."
+                    : `Point each name to ${ips.join(" and ") || "this server's public address"}, or all at once with one record for *.${name.trim() || "example.org"}.`}
                 </FieldDescription>
               </Field>
             )}
@@ -228,6 +249,21 @@ export function DomainDialog({
                     Open Cloudflare
                   </Button>
                 </div>
+              </Field>
+            ) : null}
+            {dns === "cloudflare" && !shown?.domain ? (
+              <Field>
+                <FieldLabel id="domain-certs-label">Certificates</FieldLabel>
+                <Segmented<AegisDomain["certificates"]>
+                  label="Certificates"
+                  labelledBy="domain-certs-label"
+                  value={certificates}
+                  onChange={setCertificates}
+                  options={CERTIFICATE_WAYS}
+                />
+                <FieldDescription>
+                  {certificateHint(certificates)}
+                </FieldDescription>
               </Field>
             ) : null}
           </DialogBody>

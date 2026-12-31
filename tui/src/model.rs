@@ -1,6 +1,6 @@
 //! What the daemon tells, as its management API sends it.
 
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::time;
 
@@ -33,8 +33,11 @@ pub struct Project {
     #[serde(deserialize_with = "or_default")]
     pub groups: Vec<String>,
     pub groups_match: String,
+    /// The first that fits a path counts.
     #[serde(deserialize_with = "or_default")]
-    pub public_paths: Vec<String>,
+    pub rules: Vec<PathRule>,
+    /// Who opens what no rule names: "anyone", or else `groups`.
+    pub rest_access: String,
     pub note: String,
     pub version: i64,
     pub caddyfile_preview: String,
@@ -47,7 +50,80 @@ pub struct Project {
     pub env: Vec<String>,
 }
 
+/// Who may open a path.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct PathRule {
+    pub path: String,
+    pub access: String,
+    #[serde(deserialize_with = "or_default")]
+    pub groups: Vec<String>,
+}
+
+const ANYONE: &str = "(anyone)";
+const NOBODY: &str = "(nobody)";
+
+impl PathRule {
+    pub fn is_open(&self) -> bool {
+        self.access == "anyone"
+    }
+
+    fn who(&self) -> String {
+        if self.is_open() {
+            ANYONE.to_string()
+        } else if self.groups.is_empty() {
+            NOBODY.to_string()
+        } else {
+            self.groups.join(",")
+        }
+    }
+
+    /// "/admin/* ops,sudo; /healthz (anyone)", in order.
+    pub fn parse_all(text: &str) -> Result<Vec<PathRule>, String> {
+        text.split(';')
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(|t| {
+                let (path, who) = t
+                    .split_once(char::is_whitespace)
+                    .ok_or_else(|| format!("Say who may open {t}: groups, {ANYONE} or {NOBODY}"))?;
+                let who = who.trim();
+                let groups = match who {
+                    ANYONE | NOBODY => vec![],
+                    _ => who
+                        .split([',', ' '])
+                        .filter(|g| !g.is_empty())
+                        .map(String::from)
+                        .collect(),
+                };
+                Ok(PathRule {
+                    path: path.to_string(),
+                    access: if who == ANYONE { "anyone" } else { "groups" }.to_string(),
+                    groups,
+                })
+            })
+            .collect()
+    }
+}
+
 impl Project {
+    pub fn rest_is_open(&self) -> bool {
+        self.rest_access == "anyone"
+    }
+
+    /// Every rule as it can be typed; "*" only when anyone may open the rest.
+    pub fn rules_text(&self) -> String {
+        let mut all: Vec<String> = self
+            .rules
+            .iter()
+            .map(|r| format!("{} {}", r.path, r.who()))
+            .collect();
+        if self.rest_is_open() {
+            all.push(format!("* {ANYONE}"));
+        }
+        all.join("; ")
+    }
+
     /// What stops working without it, as the start of a sentence or two.
     pub fn goes_down(&self) -> String {
         let all: Vec<String> = self
@@ -89,6 +165,7 @@ impl Project {
     /// group and a credential of the right kind that is still valid.
     pub fn anyone_can_sign_in(&self, users: &[User]) -> bool {
         self.is_public()
+            || self.rest_is_open()
             || users.iter().any(|u| {
                 let has = |g: &String| u.groups.contains(g);
                 let member = if self.groups_match == "all" {
@@ -186,6 +263,9 @@ impl User {
 pub struct Group {
     pub name: String,
     pub description: String,
+    /// Whether each new user, or project, gets it.
+    pub default_users: bool,
+    pub default_projects: bool,
     pub created_at: String,
 }
 
@@ -444,11 +524,66 @@ pub struct Domain {
     pub dns: String,
     /// What the Cloudflare token can do, once it was checked.
     pub cloudflare: Option<DomainToken>,
+    /// Aegis writes the records, and gets the certificates, through Cloudflare.
+    pub auto_dns: bool,
+    /// `port80` or `cloudflare`.
+    pub certificates: String,
+    pub certificate: Option<DomainCertificate>,
     #[serde(deserialize_with = "or_default")]
     pub hosts: Vec<HostState>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct DomainCertificate {
+    /// `ok`, `waiting` or `failed`.
+    pub state: String,
+    pub detail: String,
+}
+
+/// The IPv4 or IPv6 address of this server.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Address {
+    /// `auto`, `set` or `off`.
+    pub mode: String,
+    /// The one that was typed.
+    pub address: String,
+}
+
+impl Address {
+    /// As it can be typed: auto, off or the address.
+    pub fn text(&self) -> String {
+        if self.mode == "set" {
+            self.address.clone()
+        } else if self.mode.is_empty() {
+            "auto".to_string()
+        } else {
+            self.mode.clone()
+        }
+    }
+
+    pub fn body(text: &str) -> serde_json::Value {
+        match text {
+            "auto" | "" => serde_json::json!({ "mode": "auto" }),
+            "off" => serde_json::json!({ "mode": "off" }),
+            ip => serde_json::json!({ "mode": "set", "address": ip }),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Addresses {
+    pub ipv4: Address,
+    pub ipv6: Address,
+}
+
 impl Domain {
+    pub fn certs_at_cloudflare(&self) -> bool {
+        self.certificates == "cloudflare"
+    }
+
     pub fn is_cloudflare(&self) -> bool {
         self.dns == "cloudflare"
     }
@@ -464,6 +599,7 @@ pub struct DomainList {
     pub other_hosts: Vec<HostState>,
     #[serde(deserialize_with = "or_default")]
     pub server_ips: Vec<String>,
+    pub addresses: Addresses,
 }
 
 impl DomainList {
@@ -537,7 +673,33 @@ pub struct Store {
     pub logs: LogStorage,
 }
 
+impl Group {
+    pub fn added_to(&self) -> &'static str {
+        match (self.default_users, self.default_projects) {
+            (true, true) => "every new user and project",
+            (true, false) => "every new user",
+            (false, true) => "every new project",
+            _ => "nothing by itself",
+        }
+    }
+}
+
 impl Store {
+    /// The groups that every new user, or project, gets.
+    pub fn default_groups(&self, projects: bool) -> Vec<String> {
+        self.groups
+            .iter()
+            .filter(|g| {
+                if projects {
+                    g.default_projects
+                } else {
+                    g.default_users
+                }
+            })
+            .map(|g| g.name.clone())
+            .collect()
+    }
+
     pub fn group_users(&self, group: &str) -> Vec<&str> {
         self.users
             .iter()
@@ -549,7 +711,10 @@ impl Store {
     pub fn group_projects(&self, group: &str) -> Vec<&str> {
         self.projects
             .iter()
-            .filter(|p| p.groups.iter().any(|g| g == group))
+            .filter(|p| {
+                let ruled = p.rules.iter().flat_map(|r| &r.groups);
+                p.groups.iter().chain(ruled).any(|g| g == group)
+            })
             .map(|p| p.name.as_str())
             .collect()
     }

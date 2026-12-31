@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 
 import { accessOf } from "@/lib/access";
 import type { AegisProject, AegisUser } from "@/lib/aegis-api";
+import { partsText } from "@/lib/path-rules";
 
 const project = (name: string, more: Partial<AegisProject>) =>
   ({
@@ -11,6 +12,8 @@ const project = (name: string, more: Partial<AegisProject>) =>
     auth_mode: "protected",
     groups: ["ops"],
     groups_match: "any",
+    rules: [],
+    rest_access: "groups",
     mtls_enabled: false,
     sso_enabled: true,
     token_enabled: false,
@@ -56,4 +59,28 @@ it("does not count what has expired", () => {
     ["both", null],
     ["api", "The API token has expired"],
   ]);
+});
+
+it("counts a project that opens only in part, and says through which group", () => {
+  const rule = (path: string, ...groups: string[]) => ({
+    path,
+    access: "groups" as const,
+    groups,
+  });
+  const user = { groups: ["dev"], sso: {} } as AegisUser;
+  const found = accessOf(
+    user,
+    [
+      project("api", { rules: [rule("/api/*", "dev", "qa")] }),
+      project("admin", { groups: ["dev"], rules: [rule("/admin/*", "ops")] }),
+      project("other", { rules: [rule("/x/*", "ops")] }),
+    ],
+    NOW,
+  );
+  expect(found.map((a) => [a.project.name, partsText(a.parts), a.via])).toEqual(
+    [
+      ["api", "Only /api/*", ["dev"]],
+      ["admin", "All but /admin/*", ["dev"]],
+    ],
+  );
 });

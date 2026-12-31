@@ -264,7 +264,14 @@ function CredentialDialog<T>({
           onOpenChange={setConfirming}
           title={`${title}?`}
           description={
-            <LockoutNote reasons={reasons} next={next}>
+            <LockoutNote
+              reasons={reasons}
+              next={next}
+              title={
+                kind === "sso" ? "This signs you out of the panel" : undefined
+              }
+              undo={kind !== "sso"}
+            >
               {description}
             </LockoutNote>
           }
@@ -330,7 +337,7 @@ export function CertificateDialog({ onIssued, ...shared }: Shared) {
           ? `${user.username}'s current certificate stops working at once.`
           : `A client certificate for ${user.username}, signed by this server.`
       }
-      action={rotate ? "Rotate cert" : "Issue cert"}
+      action={rotate ? "Rotate certificate" : "Issue certificate"}
       check={() => (days ? null : "Enter how many days it is valid.")}
       issue={async () => {
         const opts = { days: Math.round(days ?? 90), passwordless };

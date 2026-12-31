@@ -9,8 +9,8 @@ use crate::{
     files::{self, Bundle, Certificate},
     http::{Client, HttpError, escape},
     model::{
-        self, AuditEntry, CaKey, DomainList, ExternalSite, Group, LogEvent, LogStorage, Project,
-        ServerList, Sso, Status, Store, User,
+        self, Address, AuditEntry, CaKey, DomainList, ExternalSite, Group, LogEvent, LogStorage,
+        Project, ServerList, Sso, Status, Store, User,
     },
     time,
 };
@@ -255,11 +255,18 @@ pub enum Action {
         name: String,
         cloudflare: bool,
         token: Option<String>,
+        /// Aegis makes the records; it gets the certificates through Cloudflare.
+        settings: [bool; 2],
         /// Refused when the domain is there already.
         new: bool,
     },
     RemoveDomain {
         name: String,
+    },
+    /// "auto", "off" or an address, of each that changed.
+    SaveAddresses {
+        v4: Option<String>,
+        v6: Option<String>,
     },
     /// A one-time token for a server, which is new unless `again`.
     ServerToken {
@@ -315,10 +322,14 @@ pub enum Action {
     CreateGroup {
         name: String,
         description: String,
+        /// Whether each new user, and each new project, gets it.
+        defaults: [bool; 2],
     },
     EditGroup {
         name: String,
         description: String,
+        /// Whether each new user, and each new project, gets it.
+        defaults: [bool; 2],
     },
     DeleteGroup {
         name: String,
@@ -477,12 +488,17 @@ pub fn perform(c: &Client, action: Action) -> Result<Outcome> {
             name,
             cloudflare,
             token,
+            settings: [auto_dns, certs],
             new,
         } => {
             let mut body =
                 json!({ "dns": if cloudflare { "cloudflare" } else { "manual" }, "new": new });
             if let Some(token) = token {
                 body["token"] = token.into();
+            }
+            if cloudflare {
+                body["auto_dns"] = auto_dns.into();
+                body["certificates"] = if certs { "cloudflare" } else { "port80" }.into();
             }
             let path = format!("/api/v1/domains/{}", escape(&name));
             let list: DomainList = decode(&send("PUT", &path, Some(body))?)?;
@@ -494,6 +510,16 @@ pub fn perform(c: &Client, action: Action) -> Result<Outcome> {
             };
             out.warn = bad > 0;
             out.select = Some(Select::Domain(name));
+        }
+        Action::SaveAddresses { v4, v6 } => {
+            let mut body = json!({});
+            for (key, new) in [("ipv4", v4), ("ipv6", v6)] {
+                if let Some(new) = new {
+                    body[key] = Address::body(&new);
+                }
+            }
+            send("PUT", "/api/v1/addresses", Some(body))?;
+            out.toast = "Saved the addresses".to_string();
         }
         Action::RemoveDomain { name } => {
             let path = format!("/api/v1/domains/{}", escape(&name));
@@ -639,14 +665,22 @@ pub fn perform(c: &Client, action: Action) -> Result<Outcome> {
             let r: Done = decode(&send("DELETE", &user_path(&user, "/sessions"), None)?)?;
             out.toast = format!("Signed {user} out of {} session(s)", r.revoked);
         }
-        Action::CreateGroup { name, description } => {
-            let body = json!({ "name": name, "description": description });
+        Action::CreateGroup {
+            name,
+            description,
+            defaults: [users, projects],
+        } => {
+            let body = json!({ "name": name, "description": description, "default_users": users, "default_projects": projects });
             send("POST", "/api/v1/groups", Some(body))?;
             out.toast = format!("Created group {name}");
             out.select = Some(Select::Group(name));
         }
-        Action::EditGroup { name, description } => {
-            let body = json!({ "description": description });
+        Action::EditGroup {
+            name,
+            description,
+            defaults: [users, projects],
+        } => {
+            let body = json!({ "description": description, "default_users": users, "default_projects": projects });
             send("PUT", &group_path(&name), Some(body))?;
             out.toast = format!("Saved group {name}");
         }

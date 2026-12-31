@@ -33,6 +33,7 @@ import { RowMenu, rowMenuOpeners } from "@/components/kit/row-menu";
 import { SearchInput } from "@/components/kit/search-input";
 import { SelectField } from "@/components/kit/select-field";
 import { EmptyState, NoMatches } from "@/components/kit/states";
+import { Tag } from "@/components/kit/tag";
 import { Time } from "@/components/kit/time";
 import { Button } from "@/components/ui/button";
 import {
@@ -45,6 +46,7 @@ import {
 } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
 import { useRowSelection } from "@/hooks/use-row-selection";
 import { useSearchState } from "@/hooks/use-search-state";
@@ -67,6 +69,53 @@ const USAGE_OPTIONS = [
 const NO_FILTERS = { q: "", usage: "" };
 
 const inUse = (g: AegisGroup) => g.user_count > 0 || g.project_count > 0;
+
+type Defaults = Pick<AegisGroup, "default_users" | "default_projects">;
+const NO_DEFAULTS: Defaults = { default_users: false, default_projects: false };
+
+/** An older Aegis does not send them. */
+const defaultsOf = (g: AegisGroup): Defaults => ({
+  default_users: Boolean(g.default_users),
+  default_projects: Boolean(g.default_projects),
+});
+const changedDefaults = (a: Defaults, b: Defaults) =>
+  a.default_users !== Boolean(b.default_users) ||
+  a.default_projects !== Boolean(b.default_projects);
+const defaultTags = (g: Defaults) => [
+  ...(g.default_users ? ["New users"] : []),
+  ...(g.default_projects ? ["New projects"] : []),
+];
+
+/** What is added to the group from now on; who is in it already stays. */
+function DefaultSwitches({
+  id,
+  value,
+  onChange,
+}: {
+  id: string;
+  value: Defaults;
+  onChange: (value: Defaults) => void;
+}) {
+  return (
+    <>
+      {(
+        [
+          ["default_users", "Add to every new user"],
+          ["default_projects", "Add to every new project"],
+        ] as const
+      ).map(([key, label]) => (
+        <Field key={key} orientation="horizontal">
+          <Switch
+            id={`${id}-${key}`}
+            checked={value[key]}
+            onCheckedChange={(on) => onChange({ ...value, [key]: on })}
+          />
+          <FieldLabel htmlFor={`${id}-${key}`}>{label}</FieldLabel>
+        </Field>
+      ))}
+    </>
+  );
+}
 
 /** "alice, bob, carol and 59 more" */
 function someOf(names: readonly string[], most = 6) {
@@ -114,12 +163,14 @@ export function GroupsScreen({
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState("");
   const [newDesc, setNewDesc] = useState("");
+  const [newDefaults, setNewDefaults] = useState(NO_DEFAULTS);
   const [createErr, setCreateErr] = useState<string | null>(null);
   const [createBusy, setCreateBusy] = useState(false);
   const createBusyRef = useRef(false);
 
   const [editTarget, setEditTarget] = useState<AegisGroup | null>(null);
   const [editDesc, setEditDesc] = useState("");
+  const [editDefaults, setEditDefaults] = useState(NO_DEFAULTS);
   const [editErr, setEditErr] = useState<string | null>(null);
   const [editBusy, setEditBusy] = useState(false);
   const editBusyRef = useRef(false);
@@ -127,14 +178,22 @@ export function GroupsScreen({
   const createChanges = [
     ...(newName.trim() ? ["Name"] : []),
     ...(newDesc.trim() ? ["Description"] : []),
+    ...(changedDefaults(newDefaults, NO_DEFAULTS) ? ["Defaults"] : []),
   ];
   const createGuard = useCloseGuard({
     open: createOpen,
     onOpenChange: setCreateOpen,
     dirty: createChanges.length > 0,
   });
-  const editChanged =
-    editTarget !== null && editDesc.trim() !== editTarget.description.trim();
+  const editChanges = editTarget
+    ? [
+        ...(editDesc.trim() !== editTarget.description.trim()
+          ? ["Description"]
+          : []),
+        ...(changedDefaults(editDefaults, editTarget) ? ["Defaults"] : []),
+      ]
+    : [];
+  const editChanged = editChanges.length > 0;
   const editGuard = useCloseGuard({
     open: editTarget !== null,
     onOpenChange: (open) => {
@@ -237,12 +296,13 @@ export function GroupsScreen({
             onSelect: () => setMembers(g),
           },
           {
-            label: "Edit description",
+            label: "Edit",
             icon: PencilIcon,
             onSelect: () => {
               setEditErr(null);
               setEditTarget(g);
               setEditDesc(g.description);
+              setEditDefaults(defaultsOf(g));
             },
           },
           {
@@ -274,6 +334,24 @@ export function GroupsScreen({
             {row.original.description || "—"}
           </span>
         ),
+      },
+      {
+        id: "defaults",
+        accessorFn: (g) => defaultTags(g).join(", "),
+        header: "Default for",
+        meta: { width: "fit", priority: 2 },
+        cell: ({ row }) => {
+          const tags = defaultTags(row.original);
+          return tags.length === 0 ? (
+            <span className="text-muted-foreground">—</span>
+          ) : (
+            <div className="flex items-center gap-1">
+              {tags.map((tag) => (
+                <Tag key={tag}>{tag}</Tag>
+              ))}
+            </div>
+          );
+        },
       },
       {
         accessorKey: "user_count",
@@ -318,6 +396,7 @@ export function GroupsScreen({
       const res = await aegisApi.groupCreate({
         name: newName.trim(),
         description: newDesc.trim(),
+        ...newDefaults,
       });
       toast.add({
         type: "success",
@@ -341,12 +420,22 @@ export function GroupsScreen({
       setEditTarget(null);
       return;
     }
+    const was = defaultsOf(editTarget);
     editBusyRef.current = true;
     setEditErr(null);
     setEditBusy(true);
     try {
       await aegisApi.groupUpdate(editTarget.name, {
-        description: editDesc.trim(),
+        ...(editDesc.trim() !== editTarget.description.trim()
+          ? { description: editDesc.trim() }
+          : {}),
+        // One alone: somebody may have changed the other meanwhile.
+        ...(editDefaults.default_users !== was.default_users
+          ? { default_users: editDefaults.default_users }
+          : {}),
+        ...(editDefaults.default_projects !== was.default_projects
+          ? { default_projects: editDefaults.default_projects }
+          : {}),
       });
       toast.add({
         type: "success",
@@ -481,6 +570,9 @@ export function GroupsScreen({
             mono
             name={g.name}
             facts={[
+              ...(defaultTags(g).length > 0
+                ? [`Default for ${defaultTags(g).join(", ").toLowerCase()}`]
+                : []),
               plural(g.user_count, "user"),
               plural(g.project_count, "project"),
               ...(g.description ? [g.description] : []),
@@ -532,6 +624,7 @@ export function GroupsScreen({
           if (open) return;
           setNewName("");
           setNewDesc("");
+          setNewDefaults(NO_DEFAULTS);
           setCreateErr(null);
         }}
       >
@@ -577,6 +670,11 @@ export function GroupsScreen({
                   }}
                 />
               </Field>
+              <DefaultSwitches
+                id="new-group"
+                value={newDefaults}
+                onChange={setNewDefaults}
+              />
             </DialogBody>
             <DialogFooter>
               <Button
@@ -632,6 +730,14 @@ export function GroupsScreen({
                   }}
                 />
               </Field>
+              <DefaultSwitches
+                id="edit-group"
+                value={editDefaults}
+                onChange={(next) => {
+                  setEditDefaults(next);
+                  setEditErr(null);
+                }}
+              />
             </DialogBody>
             <DialogFooter>
               <Button
@@ -647,7 +753,7 @@ export function GroupsScreen({
               </ActionButton>
             </DialogFooter>
           </form>
-          <LeaveGuardDialog guard={editGuard} changes={["Description"]} />
+          <LeaveGuardDialog guard={editGuard} changes={editChanges} />
         </DialogContent>
       </Dialog>
 

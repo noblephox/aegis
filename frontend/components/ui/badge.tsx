@@ -11,9 +11,9 @@ const badgeVariants = cva(
         default:
           "border-transparent bg-primary text-primary-foreground [a]:not-aria-disabled:not-data-disabled:hover:bg-primary-hover [button]:not-disabled:not-aria-disabled:not-data-disabled:hover:bg-primary-hover focus-visible:border-transparent focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground focus-visible:outline-solid",
         secondary:
-          "border-border bg-pill bg-clip-border text-label-fg [a]:not-aria-disabled:not-data-disabled:hover:bg-hover [a]:not-aria-disabled:not-data-disabled:hover:text-foreground [button]:not-disabled:not-aria-disabled:not-data-disabled:hover:bg-hover [button]:not-disabled:not-aria-disabled:not-data-disabled:hover:text-foreground",
+          "border-pill-line bg-pill bg-clip-border text-foreground [a]:not-aria-disabled:not-data-disabled:hover:bg-hover [a]:not-aria-disabled:not-data-disabled:hover:text-foreground [button]:not-disabled:not-aria-disabled:not-data-disabled:hover:bg-hover [button]:not-disabled:not-aria-disabled:not-data-disabled:hover:text-foreground",
         destructive:
-          "border-danger-edge bg-danger-pill bg-clip-border text-danger-fg focus-visible:border-danger-line focus-visible:ring-danger-ring [a]:not-aria-disabled:not-data-disabled:hover:bg-danger-bg-hover [button]:not-disabled:not-aria-disabled:not-data-disabled:hover:bg-danger-bg-hover",
+          "border-danger-pill-line bg-danger-pill bg-clip-border text-danger-fg focus-visible:border-danger-line focus-visible:ring-danger-ring [a]:not-aria-disabled:not-data-disabled:hover:bg-danger-bg-hover [button]:not-disabled:not-aria-disabled:not-data-disabled:hover:bg-danger-bg-hover",
         outline:
           "border-input bg-transparent text-foreground [a]:not-aria-disabled:not-data-disabled:hover:bg-hover [a]:not-aria-disabled:not-data-disabled:hover:text-foreground [button]:not-disabled:not-aria-disabled:not-data-disabled:hover:bg-hover [button]:not-disabled:not-aria-disabled:not-data-disabled:hover:text-foreground",
         ghost:

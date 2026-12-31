@@ -149,6 +149,8 @@ pub fn declare_projects(
         };
         let groups_str = if p.is_public() {
             "n/a (public)".to_string()
+        } else if p.rest_is_open() {
+            "anyone, except as the paths say".to_string()
         } else if p.groups.is_empty() {
             "none (nobody can open it)".to_string()
         } else if p.groups_match == "all" && p.groups.len() > 1 {
@@ -187,8 +189,8 @@ pub fn declare_projects(
         for h in bad.filter(|h| h.is_problem() && p.domains.contains(&h.host)) {
             rows.push(format!("DNS:      {} is {}; see Domains", h.host, h.state));
         }
-        if !p.public_paths.is_empty() {
-            rows.push(format!("Open:     {}", p.public_paths.join(" ")));
+        if !p.rules.is_empty() {
+            rows.push(format!("Paths:    {}", p.rules_text()));
         }
         if !p.note.is_empty() {
             rows.push(format!("Note:     {}", p.note));

@@ -148,13 +148,14 @@ pub fn declare_groups(
         let compact_det = det_area.height < 14;
         if compact_det {
             format!(
-                "Group: {}\nDesc:  {}\nSince: {}\nMembers ({}): {}\nProjects ({}): {}",
+                "Group: {}\nDesc:  {}\nAdded to: {}\nSince: {}\nMembers ({}): {}\nProjects ({}): {}",
                 g.name,
                 if g.description.is_empty() {
                     "-"
                 } else {
                     &g.description
                 },
+                g.added_to(),
                 since,
                 members.len(),
                 if members.is_empty() {
@@ -171,13 +172,14 @@ pub fn declare_groups(
             )
         } else {
             format!(
-                "Group:       {}\nDescription: {}\nCreated:     {}\n\nMembers ({}):\n  {}\n\nProjects ({}):\n  {}",
+                "Group:       {}\nDescription: {}\nAdded to:    {}\nCreated:     {}\n\nMembers ({}):\n  {}\n\nProjects ({}):\n  {}",
                 g.name,
                 if g.description.is_empty() {
                     "-"
                 } else {
                     &g.description
                 },
+                g.added_to(),
                 since,
                 members.len(),
                 if members.is_empty() {

@@ -22,12 +22,14 @@ func newGroupsCmd(f *appFlags) *cobra.Command {
 		Aliases: []string{"group"},
 		Short:   "Manage access-control groups (assigned to users and projects)",
 		Long: `Groups are a fixed category managed independently from users and projects.
-By default a fresh server has no groups. Users without groups cannot access
+A fresh server has one group, everyone: each new user and each new project
+gets it. Any group can be such a default, for users, for projects or both. Users without groups cannot access
 any protected project; aegis init webpanel creates the sudo group (or your
 --group override) automatically.
 
   aegis groups list
   aegis groups new ops --description "Operations team"
+  aegis groups edit ops --default-users
   aegis groups ops
   aegis groups delete ops`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -66,9 +68,9 @@ any protected project; aegis init webpanel creates the sudo group (or your
 				return nil
 			}
 			tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-			fmt.Fprintln(tw, "NAME\tUSERS\tPROJECTS\tDESCRIPTION")
+			fmt.Fprintln(tw, "NAME\tUSERS\tPROJECTS\tADDED TO NEW\tDESCRIPTION")
 			for _, g := range resp.Groups {
-				fmt.Fprintf(tw, "%s\t%d\t%d\t%s\n", g.Name, g.UserCount, g.ProjectCount, orDash(g.Description))
+				fmt.Fprintf(tw, "%s\t%d\t%d\t%s\t%s\n", g.Name, g.UserCount, g.ProjectCount, addedTo(g), orDash(g.Description))
 			}
 			return tw.Flush()
 		},
@@ -83,13 +85,14 @@ any protected project; aegis init webpanel creates the sudo group (or your
 	})
 
 	var newDesc string
+	var newForUsers, newForProjects bool
 	newCmd := &cobra.Command{
 		Use:     "new [name]",
 		Aliases: []string{"add"},
 		Short:   "Create a new group",
 		Example: `  sudo aegis groups new ops
   sudo aegis groups new ops --description "Operations team"`,
-		Args: cobra.MaximumNArgs(1),
+		Args: atMostOneArg,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := ""
 			if len(args) == 1 {
@@ -106,7 +109,7 @@ any protected project; aegis init webpanel creates the sudo group (or your
 			}
 			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPost, "/api/v1/groups", map[string]any{
 				"name":        name,
-				"description": newDesc,
+				"description": newDesc, "default_users": newForUsers, "default_projects": newForProjects,
 			}, &resp); err != nil {
 				return err
 			}
@@ -118,17 +121,30 @@ any protected project; aegis init webpanel creates the sudo group (or your
 		},
 	}
 	newCmd.Flags().StringVarP(&newDesc, "description", "d", "", "Optional short description")
+	newCmd.Flags().BoolVar(&newForUsers, "default-users", false, "Add it to every new user")
+	newCmd.Flags().BoolVar(&newForProjects, "default-projects", false, "Add it to every new project")
 	grpCmd.AddCommand(newCmd)
 
 	var editDesc string
+	var editForUsers, editForProjects bool
 	editCmd := &cobra.Command{
 		Use:     "edit <name>",
 		Aliases: []string{"update"},
-		Short:   "Update a group's description",
+		Short:   "Change a group: its description, and whether new users or projects get it",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !cmd.Flags().Changed("description") {
+			changes := map[string]any{}
+			if cmd.Flags().Changed("default-users") {
+				changes["default_users"] = editForUsers
+			}
+			if cmd.Flags().Changed("default-projects") {
+				changes["default_projects"] = editForProjects
+			}
+			if len(changes) == 0 || cmd.Flags().Changed("description") {
+				changes["description"] = &editDesc
+			}
+			if len(changes) == 1 && changes["description"] != nil && !cmd.Flags().Changed("description") {
 				if !canPrompt(f) {
-					return fmt.Errorf("nothing to change: pass --description")
+					return fmt.Errorf("nothing to change: pass --description, --default-users or --default-projects")
 				}
 				var cur struct {
 					Group store.GroupDetail `json:"group"`
@@ -144,9 +160,7 @@ any protected project; aegis init webpanel creates the sudo group (or your
 			var resp struct {
 				Group store.Group `json:"group"`
 			}
-			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPut, "/api/v1/groups/"+url.PathEscape(args[0]), map[string]any{
-				"description": editDesc,
-			}, &resp); err != nil {
+			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPut, "/api/v1/groups/"+url.PathEscape(args[0]), changes, &resp); err != nil {
 				return err
 			}
 			if f.asJSON {
@@ -157,6 +171,8 @@ any protected project; aegis init webpanel creates the sudo group (or your
 		},
 	}
 	editCmd.Flags().StringVarP(&editDesc, "description", "d", "", "New description")
+	editCmd.Flags().BoolVar(&editForUsers, "default-users", false, "Add it to every new user (=false: no longer)")
+	editCmd.Flags().BoolVar(&editForProjects, "default-projects", false, "Add it to every new project (=false: no longer)")
 	grpCmd.AddCommand(editCmd)
 
 	var force, yes bool
@@ -209,10 +225,24 @@ func showGroup(cmd *cobra.Command, f *appFlags, name string) error {
 	if g.Description != "" {
 		fmt.Printf("  Description: %s\n", g.Description)
 	}
+	fmt.Printf("  Added to:    %s\n", addedTo(g.Group))
 	fmt.Printf("  Created:     %s\n", fmtDate(g.CreatedAt))
 	fmt.Printf("  Users (%d):   %s\n", g.UserCount, listOr(g.Users, "-"))
 	fmt.Printf("  Projects (%d): %s\n", g.ProjectCount, listOr(g.Projects, "-"))
 	return nil
+}
+
+// addedTo says what gets the group by itself.
+func addedTo(g store.Group) string {
+	switch {
+	case g.DefaultUsers && g.DefaultProjects:
+		return "users, projects"
+	case g.DefaultUsers:
+		return "users"
+	case g.DefaultProjects:
+		return "projects"
+	}
+	return "-"
 }
 
 // ---------- logs ----------

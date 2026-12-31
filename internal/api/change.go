@@ -164,6 +164,9 @@ func (s *Server) applyAccess(ctx context.Context, fn accessChange) error {
 		}
 	}()
 	if err != nil {
+		if s.dropCertificates(err) { // the next try of the same change works
+			s.syncSoon()
+		}
 		return err
 	}
 	free()
@@ -179,6 +182,7 @@ func (s *Server) applyAccess(ctx context.Context, fn accessChange) error {
 	applied.Done()
 	saved = true
 	s.dnsSoon()
+	s.certsSoon()
 	s.tunnelSoon()
 	// Caddy has closed the WebSockets already, but whoever came back before
 	// the database had the change got in once more.
@@ -304,7 +308,13 @@ func (s *Server) syncNow(ctx context.Context) error {
 		s.syncer.Failed(err)
 		return err
 	}
-	return s.syncer.Sync(ctx, want)
+	err = s.syncer.Sync(ctx, want)
+	if s.dropCertificates(err) { // rather Caddy's own certificates than no site at all
+		if want, err = s.want(ctx, s.store); err == nil {
+			err = s.syncer.Sync(ctx, want)
+		}
+	}
+	return err
 }
 
 // ---------- Waiting for a new SSO portal ----------
@@ -326,22 +336,30 @@ func PortalProof(secret string) string {
 }
 
 // RunPortalWatch asks for a portal that was set up and has not answered yet,
-// and lets the SSO projects use it as soon as it does.
+// and lets the SSO projects use it as soon as it does. Later it only notes
+// whether something answers there: an active portal stays in use.
 func (s *Server) RunPortalWatch(ctx context.Context) {
 	ticker := time.NewTicker(portalEvery)
 	defer ticker.Stop()
+	silent := 0
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			cfg, err := s.store.GetSSOConfig(ctx)
-			if err != nil || cfg.State != store.SSOWaiting {
+			if err != nil || cfg.State == store.SSOOff {
 				continue
 			}
 			err = askPortal(ctx, cfg)
-			if err == nil {
+			switch {
+			case cfg.State == store.SSOWaiting && err == nil:
 				err = s.activatePortal(ctx, cfg)
+			case cfg.State == store.SSOWaiting:
+			case !errors.Is(err, errNoAnswer): // one of your own need not say who it is
+				err, silent = nil, 0
+			case silent < 2: // an update restarts it
+				err, silent = nil, silent+1
 			}
 			reason := ""
 			if err != nil {
@@ -351,6 +369,9 @@ func (s *Server) RunPortalWatch(ctx context.Context) {
 		}
 	}
 }
+
+// errNoAnswer is what askPortal wraps when nothing listens there.
+var errNoAnswer = errors.New("Nothing answers")
 
 func askPortal(ctx context.Context, cfg store.SSOConfig) error {
 	addr := fmt.Sprintf("127.0.0.1:%d", cfg.PortalPort)
@@ -362,7 +383,7 @@ func askPortal(ctx context.Context, cfg store.SSOConfig) error {
 	}
 	resp, err := http.DefaultTransport.RoundTrip(req) // follows no redirect
 	if err != nil {
-		return fmt.Errorf("Nothing answers at %s yet.", addr)
+		return fmt.Errorf("%w at %s.", errNoAnswer, addr)
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
@@ -399,10 +420,11 @@ func (s *Server) activatePortal(ctx context.Context, seen store.SSOConfig) error
 	})
 }
 
-// ssoConfig is the stored config plus why the portal is still waited for.
+// ssoConfig is the stored config plus why the portal is still waited for, or
+// that nothing answers there.
 func (s *Server) ssoConfig(ctx context.Context) (store.SSOConfig, error) {
 	cfg, err := s.store.GetSSOConfig(ctx)
-	if cfg.State == store.SSOWaiting {
+	if cfg.State != store.SSOOff {
 		if reason := s.portalReason.Load(); reason != nil && *reason != "" {
 			cfg.Reason = *reason
 		}
@@ -435,21 +457,25 @@ func diff(fields ...field) map[string]any {
 
 // ---------- Who can open what ----------
 
-// doors lists where u gets in, and how: "<project id>/<method>".
+// doors lists where u gets in, and how: "<project id>/<path>/<method>".
 func doors(projects []store.Project, u *store.User) []string {
 	var out []string
 	for i := range projects {
 		p := &projects[i]
-		if !p.Enabled || p.AuthMode == store.AuthModePublic || !auth.IsAuthorized(u, p) {
+		if !p.Enabled || p.AuthMode == store.AuthModePublic {
 			continue
 		}
+		places := auth.OpensSome(u, p)
 		for method, open := range map[string]bool{
 			"mtls":  p.MTLSEnabled && u.MTLS != nil,
 			"sso":   p.SSOEnabled && u.SSO != nil,
 			"token": p.TokenEnabled && u.Token != nil,
 		} {
-			if open {
-				out = append(out, fmt.Sprintf("%d/%s", p.ID, method))
+			if !open {
+				continue
+			}
+			for _, place := range places {
+				out = append(out, fmt.Sprintf("%d/%s/%s", p.ID, place, method))
 			}
 		}
 	}
@@ -503,7 +529,8 @@ func lostHost(ctx context.Context, t *store.Store, before, after store.Project) 
 	if !before.Enabled || !after.Enabled || after.AuthMode == store.AuthModePublic || sameAccess(inputOf(before), inputOf(after)) {
 		return "", nil
 	}
-	if before.AuthMode == store.AuthModePublic {
+	// Which path a connection was opened at is not known here.
+	if before.AuthMode == store.AuthModePublic || !sameRules(inputOf(before), inputOf(after)) {
 		return strings.Join(before.Domains, ","), nil
 	}
 	users, err := t.ListUsers(ctx)

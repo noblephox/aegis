@@ -62,6 +62,7 @@
   --color-info-label: var(--info-label);
   --color-danger-label: var(--danger-label);
   --color-ok-icon: var(--ok-icon);
+  --color-ok-pill-icon: var(--ok-pill-icon);
   --color-warn-icon: var(--warn-icon);
   --color-info-icon: var(--info-icon);
   --color-danger-icon: var(--danger-icon);
@@ -106,14 +107,17 @@
   /* Opaque row hover: prevents GPU compositing seam
      artifacts on translucent rows with positioned children (buttons, sr-only links). */
   --color-table-hover: var(--table-hover);
-  /* Neutral pill fill (docs/DESIGN_GUIDELINES.md §6, "What Sits in a Cell"):
-     see-through in Dark, so it lifts off a lit row as off a resting one;
-     white in Light. A badge of a status has the same with its own ink. */
+  /* A badge or a tag (docs/DESIGN_GUIDELINES.md §6, "What Sits in a Cell"): fill
+     and edge are shares of the text colour, see-through, so it stands off a lit
+     row as off a resting one, and more in a control. A status has its own ink. */
   --color-pill: var(--pill-bg);
   --color-pill-line: var(--pill-line);
   --color-warn-pill: var(--warn-pill);
   --color-info-pill: var(--info-pill);
   --color-danger-pill: var(--danger-pill);
+  --color-warn-pill-line: var(--warn-pill-line);
+  --color-info-pill-line: var(--info-pill-line);
+  --color-danger-pill-line: var(--danger-pill-line);
   /* Stepped neutral chip fill (e.g. ComboboxChip, Button variant="label");
      recesses onto --seg-track-bg inside Dark/Night active tabs. */
   --color-label: var(--label);
@@ -1264,25 +1268,6 @@ textarea:-webkit-autofill:focus {
   }
 }
 
-/* Neutral bordered pills, ComboboxChips, and ActivityFeed icon tiles inside
-   status boxes wear the status box's edge token instead of neutral grey --border. */
-.bg-ok-bg :is([data-slot="tag"], [data-slot="badge"], [data-overflow-more="label"], [data-slot="delta"], span[data-slot="entity-chip"], [data-slot="combobox-chip"]).border-border,
-:is(.bg-ok-bg [data-slot="activity-feed"], .bg-ok-bg[data-slot="activity-feed"]) > li > span.border-border {
-  border-color: var(--ok-edge);
-}
-.bg-warn-bg :is([data-slot="tag"], [data-slot="badge"], [data-overflow-more="label"], [data-slot="delta"], span[data-slot="entity-chip"], [data-slot="combobox-chip"]).border-border,
-:is(.bg-warn-bg [data-slot="activity-feed"], .bg-warn-bg[data-slot="activity-feed"]) > li > span.border-border {
-  border-color: var(--warn-edge);
-}
-.bg-info-bg :is([data-slot="tag"], [data-slot="badge"], [data-overflow-more="label"], [data-slot="delta"], span[data-slot="entity-chip"], [data-slot="combobox-chip"]).border-border,
-:is(.bg-info-bg [data-slot="activity-feed"], .bg-info-bg[data-slot="activity-feed"]) > li > span.border-border {
-  border-color: var(--info-edge);
-}
-.bg-danger-bg :is([data-slot="tag"], [data-slot="badge"], [data-overflow-more="label"], [data-slot="delta"], span[data-slot="entity-chip"], [data-slot="combobox-chip"]).border-border,
-:is(.bg-danger-bg [data-slot="activity-feed"], .bg-danger-bg[data-slot="activity-feed"]) > li > span.border-border {
-  border-color: var(--danger-edge);
-}
-
 .surface > :is(table, ul, div) :is(
   tbody > tr.row-host:last-child,
   ul > li:last-child > .row-host:not([data-slot="tree-row"]),
@@ -1676,7 +1661,8 @@ ul.surface > :is(.row-host:first-child, li:first-child > .row-host) [data-row-li
           [data-slot="badge"],
           [data-slot="tag"],
           [data-slot="overflow-list"],
-          .cell-line
+          .cell-line,
+          .grid
         )
       ),
     [data-slot="table-row"]:not([data-multiline])
@@ -1723,11 +1709,15 @@ ul.surface > :is(.row-host:first-child, li:first-child > .row-host) [data-row-li
       padding-block: calc((1.5rem - 1cap) / 2);
       row-gap: 1.5rem;
     }
+    /* A cell with lines of its own (`.grid`: NameStack) is left alone too: from
+       version 162 Firefox trims each of them with the cell and cuts them. */
     /* Expand the overflow:hidden clip box of truncated/clamped items so
-       ascenders and descenders (g, y, p, q, _) are never sliced by text-box trim. */
+       ascenders and descenders (g, y, p, q, _) are never sliced by text-box trim.
+       Only the lines trimmed above: one that stands over another keeps its full
+       height (NameStack), and the margin would pull the two into each other. */
     [data-slot="table-row"]:not([data-multiline])
       > [data-slot="table-cell"]
-      .truncate:not([data-slot="entity-chip"] *),
+      .truncate:not([data-slot="entity-chip"] *, [data-slot="name-stack"] *, .grid > *),
     [data-slot="table-row"]:not([data-multiline])
       > [data-slot="table-cell"]
       > [data-cell-wrap="truncate"]:not(
@@ -1736,7 +1726,8 @@ ul.surface > :is(.row-host:first-child, li:first-child > .row-host) [data-row-li
           [data-slot="badge"],
           [data-slot="tag"],
           [data-slot="overflow-list"],
-          .cell-line
+          .cell-line,
+          .grid
         )
       ),
     [data-slot="table-row"]:not([data-multiline])
@@ -1747,7 +1738,8 @@ ul.surface > :is(.row-host:first-child, li:first-child > .row-host) [data-row-li
           [data-slot="badge"],
           [data-slot="tag"],
           [data-slot="overflow-list"],
-          .cell-line
+          .cell-line,
+          .grid
         )
       ) {
       padding-block: 0.25rem;
@@ -2564,7 +2556,7 @@ html[data-sidebar-auto-fold="1"]
   border-color: color-mix(in srgb, var(--line-ink) var(--line-a), var(--surface));
 }
 
-/* Badges & neutral tags: always brighter than local surface behind them */
+/* A badge's word stands in the middle by its capitals. */
 [data-slot="badge"] > span:not(.sr-only),
 [data-slot="tag"] > span {
   text-box-trim: trim-both;
@@ -2573,10 +2565,6 @@ html[data-sidebar-auto-fold="1"]
 [data-slot="tag"] > span {
   padding-block: 0.1875rem;
   margin-block: -0.1875rem;
-}
-:root :is([data-slot="tag"]:not(.border-transparent), [data-slot="badge"].bg-pill) {
-  border-color: var(--pill-line);
-  color: color-mix(in oklab, var(--foreground) 80%, var(--muted-foreground));
 }
 
 /* ── Card internals (#4 Instrument Cluster + Action Cards 15px/13px + #11 Borderless Split-Tick Plate + #8 Kickers) ── */
@@ -2739,6 +2727,7 @@ html[data-sidebar-auto-fold="1"]
   line-height: 1.125rem;
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
+  width: 100%;
   min-width: 12.25rem;
 }
 [data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border.border-border:not(.border-dashed, .bg-control-readonly, .bg-muted) > .text-right > div {
@@ -2762,6 +2751,7 @@ html[data-sidebar-auto-fold="1"]
 @media (min-width: 40rem) {
   [data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border.border-border:not(.border-dashed, .bg-control-readonly, .bg-muted) > .text-right {
     align-self: stretch;
+    width: auto;
     padding-inline-start: 1.125rem;
   }
   [data-slot="card"]:not([data-widget="kpi-card"]) > [data-slot="card-content"] > div.rounded-lg.border.border-border:not(.border-dashed, .bg-control-readonly, .bg-muted) > .text-right::before {
@@ -2871,8 +2861,8 @@ html[data-sidebar-auto-fold="1"]
   }
 }
 
-/* ── ItemList 2-Up Hairline Directory on wide cards (odd last item stays 1-col with empty right space) ── */
-[data-slot="card"] > [data-slot="card-content"]:has(> [data-slot="item-list"]) {
+/* ── ItemList 2-Up Hairline Directory on wide cards, unless `columns={1}` (odd last item stays 1-col with empty right space) ── */
+[data-slot="card"] > [data-slot="card-content"]:has(> [data-slot="item-list"]:not([data-columns="1"])) {
   container: item-list-host / inline-size;
 }
 @container item-list-host (min-width: 50rem) {

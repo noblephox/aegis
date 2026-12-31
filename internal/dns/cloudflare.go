@@ -16,7 +16,8 @@ import (
 	"time"
 )
 
-// A variable, so that a build for trying things out can have another one.
+// A variable, so that a build for trying things out can have another one:
+// go build -ldflags "-X github.com/noblephox/aegis/internal/dns.cloudflareAPI=http://127.0.0.1:8053".
 var cloudflareAPI = "https://api.cloudflare.com/client/v4"
 
 // Cloudflare is one API token.
@@ -182,4 +183,28 @@ func (c Cloudflare) Save(ctx context.Context, zone string, r Record) error {
 func (c Cloudflare) Delete(ctx context.Context, zone, id string) error {
 	_, err := c.call(ctx, http.MethodDelete, "/zones/"+zone+"/dns_records/"+id, nil, nil, nil)
 	return err
+}
+
+// ---------- Proofs for certificates ----------
+
+const proofPrefix = "_acme-challenge."
+
+// AddProof makes the TXT record that shows a certificate authority who has
+// the domain.
+func (c Cloudflare) AddProof(ctx context.Context, zone, name, value, mark string) error {
+	_, err := c.call(ctx, http.MethodPost, "/zones/"+zone+"/dns_records", nil,
+		map[string]any{"type": "TXT", "name": name, "content": `"` + value + `"`, "ttl": proofTTL, "comment": markWord + mark}, nil)
+	return err
+}
+
+const proofTTL = 60 // the shortest that Cloudflare takes
+
+// ClearProofs deletes the TXT records that AddProof made for a domain, also
+// those of a daemon that died before it could.
+func (c Cloudflare) ClearProofs(ctx context.Context, zone, domain, mark string) error {
+	all, err := c.AllRecords(ctx, zone, url.Values{"type": {"TXT"}})
+	if err != nil {
+		return err
+	}
+	return c.deleteOwn(ctx, zone, domain, mark, all, func(r Record) bool { return r.Type == "TXT" && strings.HasPrefix(r.Name, proofPrefix) })
 }

@@ -112,7 +112,7 @@ func TestSyncTouchesOnlyItsOwn(t *testing.T) {
 	zone := found.ID
 	ips := []netip.Addr{netip.MustParseAddr("1.2.3.4")}
 	hosts := []string{"app.example.org", "taken.example.org", "right.example.org", "orange.example.org", "moved.example.org"}
-	got := Sync(ctx, cf, zone, "example.org", "me", hosts, ips)
+	got := Sync(ctx, cf, zone, "example.org", "me", hosts, ips, nil)
 	want := map[string]string{"app.example.org": OK, "taken.example.org": Wrong, "right.example.org": OK, "orange.example.org": Wrong, "moved.example.org": OK}
 	for h, state := range want {
 		if got[h].State != state {
@@ -125,17 +125,17 @@ func TestSyncTouchesOnlyItsOwn(t *testing.T) {
 	}
 	// Without its own address it changes nothing, and with a bad token it says so.
 	before := f.list()
-	if got := Sync(ctx, cf, zone, "example.org", "me", hosts, nil); got["app.example.org"].State != Unknown || f.list() != before {
+	if got := Sync(ctx, cf, zone, "example.org", "me", hosts, nil, []string{"A", "AAAA"}); got["app.example.org"].State != Unknown || f.list() != before {
 		t.Fatalf("%+v", got)
 	}
-	if got := Sync(ctx, Cloudflare{Token: "bad", Base: srv.URL}, zone, "example.org", "me", hosts, ips); got["app.example.org"].State != Failed {
+	if got := Sync(ctx, Cloudflare{Token: "bad", Base: srv.URL}, zone, "example.org", "me", hosts, ips, nil); got["app.example.org"].State != Failed {
 		t.Fatalf("%+v", got)
 	}
 	if _, err := cf.FindZone(ctx, "example.net"); err == nil || !strings.Contains(err.Error(), "does not see") {
 		t.Fatal(err)
 	}
 	// The server got another address: its records follow.
-	Sync(ctx, cf, zone, "example.org", "me", []string{"app.example.org"}, []netip.Addr{netip.MustParseAddr("5.6.7.8")})
+	Sync(ctx, cf, zone, "example.org", "me", []string{"app.example.org"}, []netip.Addr{netip.MustParseAddr("5.6.7.8")}, nil)
 	if s := f.list(); !strings.Contains(s, "app.example.org A 5.6.7.8") || strings.Contains(s, "moved") {
 		t.Fatal(s)
 	}
@@ -192,5 +192,120 @@ func TestCheck(t *testing.T) {
 	}
 	if got := Check(context.Background(), "here", nil); got.State != Unknown {
 		t.Errorf("%+v", got)
+	}
+}
+
+func TestSyncBothFamilies(t *testing.T) {
+	four, six := netip.MustParseAddr("1.2.3.4"), netip.MustParseAddr("2001:db8::1")
+	f := &fakeCloudflare{records: []Record{
+		{ID: "1", Type: "A", Name: "a.example.org", Content: "1.2.3.4", Comment: "managed by aegis me"}, // from before
+		{ID: "2", Type: "AAAA", Name: "half.example.org", Content: "2001:db8::1"},
+		{ID: "3", Type: "AAAA", Name: "taken.example.org", Content: "2001:db8::9"},
+		{ID: "4", Type: "A", Name: "taken.example.org", Content: "1.2.3.4", Comment: "managed by aegis me"},
+	}}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	cf, hosts := Cloudflare{Token: "good", Base: srv.URL}, []string{"a.example.org", "half.example.org", "taken.example.org"}
+	const foreign = "half.example.org AAAA 2001:db8::1; taken.example.org A 1.2.3.4; taken.example.org AAAA 2001:db8::9"
+	for _, step := range []struct {
+		ips   []netip.Addr
+		leave []string
+		want  string
+	}{
+		{[]netip.Addr{four, six}, nil, "a.example.org A 1.2.3.4; a.example.org AAAA 2001:db8::1; half.example.org A 1.2.3.4; " + foreign},
+		{[]netip.Addr{six}, []string{"A"}, "a.example.org A 1.2.3.4; a.example.org AAAA 2001:db8::1; half.example.org A 1.2.3.4; " + foreign},
+		{nil, []string{"A", "AAAA"}, "a.example.org A 1.2.3.4; a.example.org AAAA 2001:db8::1; half.example.org A 1.2.3.4; " + foreign},
+		{[]netip.Addr{six}, nil, "a.example.org AAAA 2001:db8::1; half.example.org AAAA 2001:db8::1; taken.example.org AAAA 2001:db8::9"},
+	} {
+		got := Sync(context.Background(), cf, "z1", "example.org", "me", hosts, step.ips, step.leave)
+		if s := f.list(); s != step.want {
+			t.Fatalf("%v:\n got %s\nwant %s", step.ips, s, step.want)
+		}
+		want := map[string]string{"a.example.org": OK, "half.example.org": OK, "taken.example.org": Wrong}
+		for h, st := range got {
+			if len(step.ips) == 0 {
+				want[h] = Unknown
+			}
+			if st.State != want[h] {
+				t.Errorf("%v %s: %+v", step.ips, h, st)
+			}
+		}
+	}
+	if h := Hint("a", []netip.Addr{four, six}); h != "Make these DNS records: a  A  1.2.3.4 and a  AAAA  2001:db8::1" {
+		t.Fatal(h)
+	}
+}
+
+func TestProofs(t *testing.T) {
+	f := &fakeCloudflare{records: []Record{
+		{ID: "1", Type: "TXT", Name: "_acme-challenge.example.org", Content: "theirs"},
+		{ID: "2", Type: "A", Name: "a.example.org", Content: "1.2.3.4", Comment: "managed by aegis me"},
+	}}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	cf, ctx := Cloudflare{Token: "good", Base: srv.URL}, context.Background()
+	for _, v := range []string{"one", "two"} {
+		if err := cf.AddProof(ctx, "z1", "_acme-challenge.example.org", v, "me"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(f.records) != 4 {
+		t.Fatal(f.list())
+	}
+	if err := cf.ClearProofs(ctx, "z1", "example.org", "me"); err != nil || len(f.records) != 2 {
+		t.Fatal(err, f.list())
+	}
+	_ = cf.AddProof(ctx, "z1", "_acme-challenge.example.org", "one", "me")
+	if err := Clear(ctx, cf, "z1", "example.org", "me"); err != nil || f.list() != "_acme-challenge.example.org TXT theirs" {
+		t.Fatal(err, f.list())
+	}
+}
+
+func TestParseAddress(t *testing.T) {
+	for in, six := range map[string]bool{"203.0.113.5": false, "10.0.0.5": false, "2001:db8::1": true, "fd00::1": true} {
+		if _, err := ParseAddress(in, six); err != nil {
+			t.Error(err)
+		}
+		if _, err := ParseAddress(in, !six); err == nil {
+			t.Errorf("%s is of both families", in)
+		}
+	}
+	for _, in := range []string{"", "x", "127.0.0.1", "0.0.0.0", "0.1.2.3", "255.255.255.255", "224.0.0.1", "169.254.1.1", "1.2.3.4:443"} {
+		if _, err := ParseAddress(in, false); err == nil {
+			t.Errorf("%q is accepted", in)
+		}
+	}
+	for _, in := range []string{"::", "::1", "fe80::1", "fe80::1%eth0", "ff02::1", "::ffff:1.2.3.4"} {
+		if _, err := ParseAddress(in, true); err == nil {
+			t.Errorf("%q is accepted", in)
+		}
+	}
+}
+
+func TestLeadsHere(t *testing.T) {
+	oldAddrs, oldAt := interfaceAddrs, certificateAt
+	defer func() { interfaceAddrs, certificateAt = oldAddrs, oldAt }()
+	interfaceAddrs = func() ([]net.Addr, error) {
+		return []net.Addr{&net.IPNet{IP: net.ParseIP("10.0.0.5"), Mask: net.CIDRMask(24, 32)}, &net.IPNet{IP: net.ParseIP("1.2.3.4"), Mask: net.CIDRMask(24, 32)}}, nil
+	}
+	shows := map[string]string{localHTTPS: "ours", "5.5.5.5:443": "ours", "6.6.6.6:443": "theirs", "[2001:db8::1]:443": "ours"}
+	certificateAt = func(_ context.Context, address, name string) ([]byte, error) {
+		if c, ok := shows[address]; ok && name == "a.example.org" {
+			return []byte(c), nil
+		}
+		return nil, fmt.Errorf("no answer")
+	}
+	for ip, want := range map[string]string{"1.2.3.4": Here, "10.0.0.5": Here, "5.5.5.5": Here, "6.6.6.6": Other, "7.7.7.7": Unconfirmed, "192.168.1.1": Unconfirmed, "2001:db8::1": Here} {
+		got := LeadsHere(context.Background(), netip.MustParseAddr(ip), "a.example.org")
+		if got.State != want || Private(netip.MustParseAddr(ip)) != strings.Contains(got.Detail, "private address") {
+			t.Errorf("%s: %+v", ip, got)
+		}
+	}
+	if got := LeadsHere(context.Background(), netip.MustParseAddr("6.6.6.6"), ""); got.State != Unconfirmed {
+		t.Errorf("without a site: %+v", got)
+	}
+	delete(shows, localHTTPS)
+	if got := LeadsHere(context.Background(), netip.MustParseAddr("6.6.6.6"), "a.example.org"); got.State != Unconfirmed {
+		t.Errorf("without Caddy: %+v", got)
 	}
 }

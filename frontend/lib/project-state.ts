@@ -1,5 +1,6 @@
 import type { AegisProject, DomainsResponse } from "@/lib/aegis-api";
 import { usedNames } from "@/lib/names";
+import { opensForGroups } from "@/lib/path-rules";
 
 /**
  * Whether people can open the project, as far as its own settings and the DNS
@@ -34,9 +35,9 @@ function noDns(p: AegisProject, names: DomainsResponse): boolean {
 
 /** Why nobody gets into a protected project, or null. */
 export function whyClosed(p: AegisProject): string | null {
-  if (p.auth_mode !== "protected") return null;
+  if (p.auth_mode !== "protected" || p.rest_access === "anyone") return null;
   const noMethod = !p.mtls_enabled && !p.sso_enabled && !p.token_enabled;
-  const noGroup = p.groups.length === 0;
+  const noGroup = !opensForGroups(p);
   if (noMethod && noGroup) return "It has no group and no sign-in method";
   if (noMethod) return "It has no sign-in method";
   return noGroup ? "No group is allowed in" : null;

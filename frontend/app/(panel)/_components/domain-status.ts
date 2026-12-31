@@ -21,7 +21,22 @@ export const DOMAIN_STATUS = defineStatuses({
   pending: { tone: "warn", label: "Not at Cloudflare" },
   lost: { tone: "danger", label: "No DNS" },
   partly: { tone: "danger", label: "Some without DNS" },
+  certificate: { tone: "danger", label: "No certificate" },
   unknown: { tone: "neutral", label: "Not known" },
+});
+
+/** Whether an address leads to this server. */
+export const ADDRESS_STATUS = defineStatuses({
+  here: { tone: "ok", label: "Leads here" },
+  unconfirmed: { tone: "warn", label: "Can't confirm" },
+  other: { tone: "danger", label: "Leads elsewhere" },
+});
+
+/** A certificate that comes through Cloudflare. */
+export const CERTIFICATE_STATUS = defineStatuses({
+  ok: { tone: "ok", label: "Works" },
+  waiting: { tone: "info", label: "In a moment" },
+  failed: { tone: "danger", label: "Failed" },
 });
 
 /** What a Cloudflare token can do. */

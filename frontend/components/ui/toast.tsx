@@ -338,7 +338,7 @@ function ToastIcon({ type }: { type: string | undefined }) {
         aria-hidden="true"
       />
     )
-    chipClass = "border border-border bg-pill bg-clip-border text-label-fg"
+    chipClass = "border border-pill-line bg-pill bg-clip-border text-foreground"
   }
 
   if (!icon) {

@@ -475,6 +475,18 @@ fn attention(st: &AppState) -> Vec<(Level, String)> {
             dated(format!("{name}'s token"), at, SOON_DAYS, Level::Warning);
         }
     }
+    for d in st.store.domains.iter().flat_map(|l| &l.domains) {
+        if let Some(c) = d
+            .certificate
+            .as_ref()
+            .filter(|c| d.certs_at_cloudflare() && c.state == "failed")
+        {
+            out.push((
+                Level::Danger,
+                format!("{} gets no certificate: {}", d.name, c.detail),
+            ));
+        }
+    }
     if !status.caddy_reachable {
         out.push((Level::Danger, "Caddy cannot be reached".to_string()));
     }
@@ -484,6 +496,15 @@ fn attention(st: &AppState) -> Vec<(Level, String)> {
             format!(
                 "Caddy has not taken the last change: {}",
                 status.caddy_sync.reason
+            ),
+        ));
+    }
+    if status.sso.is_active() && !status.sso.reason.is_empty() {
+        out.push((
+            Level::Danger,
+            format!(
+                "Nobody can sign in with SSO: {} Run: sudo aegis modules install sso",
+                status.sso.reason
             ),
         ));
     }

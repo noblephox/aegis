@@ -96,7 +96,8 @@ type Hub struct {
 
 type routeSocket struct {
 	Route
-	ln net.Listener
+	ln    net.Listener
+	conns map[net.Conn]bool // Caddy's, under way; nil once the route is gone
 }
 
 func NewHub(dir string) *Hub {
@@ -437,6 +438,13 @@ func (h *Hub) setRoutes(next []Route) error {
 		if !slices.Contains(next, r.Route) {
 			_ = r.ln.Close()
 			delete(h.routes, name)
+			// Caddy keeps connections open, and would go on with the former app.
+			h.mu.Lock()
+			for c := range r.conns {
+				_ = c.Close()
+			}
+			r.conns = nil
+			h.mu.Unlock()
 			h.note(name, nil)
 		}
 	}
@@ -457,7 +465,8 @@ func (h *Hub) setRoutes(next []Route) error {
 			_ = ln.Close()
 			return err
 		}
-		h.routes[r.Socket] = &routeSocket{r, ln}
+		rs := &routeSocket{r, ln, map[net.Conn]bool{}}
+		h.routes[r.Socket] = rs
 		go func() {
 			for {
 				c, err := ln.Accept()
@@ -468,7 +477,7 @@ func (h *Hub) setRoutes(next []Route) error {
 					time.Sleep(50 * time.Millisecond)
 					continue
 				}
-				go h.carry(r, c)
+				go h.carry(rs, c)
 			}
 		}()
 	}
@@ -486,15 +495,34 @@ func (h *Hub) note(socket string, err error) {
 }
 
 // carry takes one connection of Caddy to the server.
-func (h *Hub) carry(r Route, local net.Conn) {
+func (h *Hub) carry(rs *routeSocket, local net.Conn) {
+	r := rs.Route
 	h.mu.Lock()
-	l := h.link
+	l, gone := h.link, rs.conns == nil
+	if !gone {
+		rs.conns[local] = true
+	}
 	h.mu.Unlock()
-	if l == nil {
+	if l == nil || gone {
 		_ = local.Close()
 		return
 	}
+	defer func() {
+		h.mu.Lock()
+		delete(rs.conns, local)
+		h.mu.Unlock()
+	}()
 	far, rest, err := open(context.Background(), l, r)
+	h.mu.Lock()
+	gone = rs.conns == nil
+	h.mu.Unlock()
+	if gone { // while it was opened
+		if err == nil {
+			_ = far.Close()
+		}
+		_ = local.Close()
+		return
+	}
 	h.note(r.Socket, err)
 	if err != nil {
 		_ = local.Close()

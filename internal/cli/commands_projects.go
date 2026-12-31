@@ -133,7 +133,7 @@ Ashy apps; other apps can ignore it.`,
 		Use:     "add [name]",
 		Aliases: []string{"new"},
 		Short:   "Add a project and reload Caddy (asks for what is not given)",
-		Args:    cobra.MaximumNArgs(1),
+		Args:    atMostOneArg,
 		Example: `  sudo aegis projects add grafana --domains grafana.example.com --upstream 127.0.0.1:3000 --auth sso --groups ops
   sudo aegis projects add status --domains status.example.com,status.example.org --upstream 127.0.0.1:5000 --auth public
   sudo aegis projects add console --domains ops.example.com --upstream 127.0.0.1:3200 --auth mtls,sso`,
@@ -146,10 +146,7 @@ Ashy apps; other apps can ignore it.`,
 			if err != nil {
 				return err
 			}
-			var resp struct {
-				Project projectItemResp `json:"project"`
-			}
-			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPost, "/api/v1/projects", map[string]any{
+			payload := map[string]any{
 				"name":          name,
 				"domains":       splitCSV(addDomains),
 				"server":        addServer,
@@ -158,11 +155,16 @@ Ashy apps; other apps can ignore it.`,
 				"mtls_enabled":  mtls,
 				"sso_enabled":   ssoOn,
 				"token_enabled": tok,
-				"groups":        splitCSV(addGroups),
-				"groups_match":  store.MatchAny,
 				"public_paths":  splitCSV(addPubPaths),
 				"note":          addNote,
-			}, &resp); err != nil {
+			}
+			if cmd.Flags().Changed("groups") || addGroups != nil {
+				payload["groups"] = splitCSV(addGroups)
+			}
+			var resp struct {
+				Project projectItemResp `json:"project"`
+			}
+			if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPost, "/api/v1/projects", payload, &resp); err != nil {
 				return err
 			}
 			if f.asJSON {
@@ -185,7 +187,7 @@ Ashy apps; other apps can ignore it.`,
 	addCmd.Flags().StringVar(&addServer, "server", "", "Server that the app runs on (default: this one)")
 	addCmd.Flags().StringVar(&addUpstream, "upstream", "", "Address of the app on its server (e.g. 127.0.0.1:3000)")
 	addCmd.Flags().StringVar(&addAuth, "auth", "mtls", "public, or any of mtls,sso,token (comma-separated)")
-	addCmd.Flags().StringSliceVarP(&addGroups, "groups", "g", nil, "Comma-separated groups allowed in (empty denies everyone on protected projects)")
+	addCmd.Flags().StringSliceVarP(&addGroups, "groups", "g", nil, "Comma-separated groups allowed in (default: those for new projects; \"\" lets nobody in)")
 	addCmd.Flags().StringSliceVar(&addPubPaths, "public-path", nil, "Path pattern that skips auth (e.g. /webhook/*); repeatable")
 	addCmd.Flags().StringVar(&addNote, "note", "", "Free-text note")
 	projCmd.AddCommand(addCmd)
@@ -290,7 +292,7 @@ Ashy apps; other apps can ignore it.`,
 	editCmd.Flags().StringVar(&edUpstream, "upstream", "", "Local address to proxy to (e.g. 127.0.0.1:3000)")
 	editCmd.Flags().StringVar(&edAuth, "auth", "", "public, or any of mtls,sso,token (comma-separated)")
 	editCmd.Flags().StringSliceVarP(&edGroups, "groups", "g", nil, "Comma-separated groups allowed in; replaces the list")
-	editCmd.Flags().StringSliceVar(&edPubPaths, "public-path", nil, "Path pattern that skips auth; replaces the list")
+	editCmd.Flags().StringSliceVar(&edPubPaths, "public-path", nil, "Path pattern that skips auth; replaces those (see also: aegis projects paths)")
 	editCmd.Flags().StringVar(&edNote, "note", "", "Free-text note; replaces the current one")
 	projCmd.AddCommand(editCmd)
 
@@ -344,6 +346,7 @@ Ashy apps; other apps can ignore it.`,
 	addYesFlag(removeCmd, &rmYes)
 	projCmd.AddCommand(removeCmd)
 
+	projCmd.AddCommand(newPathsCmd(f))
 	return projCmd
 }
 
@@ -438,14 +441,16 @@ func showProject(cmd *cobra.Command, f *appFlags, name string) error {
 		if p.GroupsMatch == "all" {
 			need = "all"
 		}
-		if len(p.Groups) == 0 {
+		if p.RestAccess == store.AccessAnyone {
+			fmt.Printf("  All others:   anyone, no sign-in\n")
+		} else if len(p.Groups) == 0 {
 			fmt.Printf("  Groups:       none (no access)\n")
 		} else {
 			fmt.Printf("  Groups:       %s (users need %s of them)\n", strings.Join(p.Groups, ", "), need)
 		}
 	}
-	if len(p.PublicPaths) > 0 {
-		fmt.Printf("  Public paths: %s\n", strings.Join(p.PublicPaths, ", "))
+	if len(p.Rules) > 0 {
+		fmt.Printf("  Paths:        %s\n", describePaths(p.Project))
 	}
 	fmt.Printf("  App env:      sudo aegis projects env %s\n", shellArg(p.Name))
 	if p.Note != "" {
@@ -502,7 +507,7 @@ func completeNewProject(cmd *cobra.Command, f *appFlags, args []string, domains 
 		}
 	}
 	if full && !cmd.Flags().Changed("groups") && *authSpec != "public" {
-		if *groups, err = askGroups(cmd, f, "Groups allowed in", "With none, nobody gets in.", nil); err != nil {
+		if *groups, err = askGroups(cmd, f, "Groups allowed in", "With none, nobody gets in.", defaultGroups(cmd, f, true)); err != nil {
 			return "", err
 		}
 	}
@@ -522,7 +527,7 @@ func printProjectChange(before, after store.Project) {
 	add("Upstream", describeUpstream(before), describeUpstream(after))
 	add("Auth", describeAuth(before), describeAuth(after))
 	add("Groups", describeGroups(before), describeGroups(after))
-	add("Public paths", listOr(before.PublicPaths, "none"), listOr(after.PublicPaths, "none"))
+	add("Paths", describePaths(before), describePaths(after))
 	add("Note", orDash(before.Note), orDash(after.Note))
 	if len(changes) == 0 {
 		fmt.Printf("No change: %s already had these settings (auth: %s, groups: %s)\n", after.Name, describeAuth(after), describeGroups(after))
@@ -583,6 +588,9 @@ func describeAuth(p store.Project) string {
 func describeGroups(p store.Project) string {
 	if p.AuthMode == store.AuthModePublic {
 		return "-"
+	}
+	if p.RestAccess == store.AccessAnyone {
+		return "anyone, with rules"
 	}
 	if len(p.Groups) == 0 {
 		return "none"

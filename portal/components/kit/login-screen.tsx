@@ -203,7 +203,8 @@ export function LoginScreen({
           }
           refuse({
             title:
-              caught.status === 401
+              // The service's own words say it already.
+              caught.status === 401 && !caught.message
                 ? "Invalid credentials"
                 : "Could not sign in",
             description: caught.message,

@@ -25,7 +25,7 @@ export const metadata: Metadata = {
 export default async function DeniedPage({
   searchParams,
 }: {
-  searchParams: Promise<{ next?: string | string[] }>;
+  searchParams: Promise<{ next?: string | string[]; page?: string | string[] }>;
 }) {
   const auth = getAuthConfig();
   const params = await searchParams;
@@ -34,6 +34,8 @@ export default async function DeniedPage({
     safeReturnUrl(rawNext, { fallback: "", scope: auth.scope }),
     publicOriginFrom(await headers()),
   );
+  // The site has rules for single paths: its other pages may open.
+  const onePage = params.page === "1";
   // Only a full address on the server's own domain has a host to name.
   const host = returnHostOf(next);
   // A site on another domain is reached through the handoff, which names none.
@@ -54,11 +56,12 @@ export default async function DeniedPage({
       >
         <p>
           This account cannot open{" "}
+          {onePage ? (host ? "that page of " : "that page") : ""}
           {host ? (
             <span className="font-mono text-foreground" translate="no">
               {host}
             </span>
-          ) : (
+          ) : onePage ? null : (
             "that site"
           )}
           .

@@ -64,6 +64,7 @@ import {
   type JoinCommand,
   type ServersResponse,
 } from "@/lib/aegis-api";
+import { nameList } from "@/lib/selection";
 import { nameProblem } from "@/lib/identifier";
 import { plainReason, plainSaveReason, plainThrow } from "@/lib/plain-error";
 
@@ -183,7 +184,10 @@ export function ServersScreen({
                     toast.add({
                       type: "error",
                       title: `${s.name} is still in use`,
-                      description: `By ${s.projects.map((p) => p.name).join(", ")}. Move them to another server first.`,
+                      description: `By ${nameList(
+                        s.projects.map((p) => p.name),
+                        3,
+                      )}. Move them to another server first.`,
                     });
                 }}
               />

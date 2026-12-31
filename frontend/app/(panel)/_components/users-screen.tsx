@@ -22,6 +22,7 @@ import { DialogError } from "@/components/kit/form-errors";
 import { LeaveGuardDialog, useCloseGuard } from "@/components/kit/leave-guard";
 import { MultiSelect } from "@/components/kit/multi-select";
 import { OverflowList } from "@/components/kit/overflow-list";
+import { NameStack } from "@/components/kit/name-stack";
 import { PageHeader } from "@/components/kit/page-header";
 import { PhoneRow } from "@/components/kit/phone-row";
 import { SearchInput } from "@/components/kit/search-input";
@@ -254,14 +255,18 @@ export function UsersScreen({
 
   const [createOpen, setCreateOpen] = useState(false);
   const [newUsername, setNewUsername] = useState("");
-  const [newGroups, setNewGroups] = useState<string[]>([]);
+  // `null`: as they came, the groups that every new user gets.
+  const [newGroups, setNewGroups] = useState<string[] | null>(null);
+  const groupsForNew =
+    newGroups ??
+    groupsCatalog.filter((g) => g.default_users).map((g) => g.name);
   const [newNote, setNewNote] = useState("");
   const [createErr, setCreateErr] = useState<string | null>(null);
   const [createBusy, setCreateBusy] = useState(false);
   const createBusyRef = useRef(false);
   const typed = [
     ...(newUsername.trim() ? ["Username"] : []),
-    ...(newGroups.length > 0 ? ["Groups"] : []),
+    ...(newGroups !== null ? ["Groups"] : []),
     ...(newNote.trim() ? ["Note"] : []),
   ];
   const createGuard = useCloseGuard({
@@ -414,21 +419,15 @@ export function UsersScreen({
         accessorKey: "username",
         header: "User",
         cell: ({ row }) => (
-          <div className="grid min-w-0">
-            <span className="truncate font-mono font-medium">
-              {row.original.username}
-            </span>
-            {row.original.note ? (
-              <span className="truncate text-xs text-muted-foreground">
-                {row.original.note}
-              </span>
-            ) : null}
-          </div>
+          <NameStack mono note={row.original.note}>
+            {row.original.username}
+          </NameStack>
         ),
       },
       {
         id: "groups",
         header: "Groups",
+        meta: { grow: 3 },
         cell: ({ row }) => {
           const groups = row.original.groups;
           if (groups.length === 0) {
@@ -496,7 +495,7 @@ export function UsersScreen({
     try {
       const res = await aegisApi.userCreate({
         username: newUsername.trim(),
-        groups: newGroups,
+        groups: groupsForNew,
         note: newNote.trim(),
       });
       toast.add({
@@ -508,6 +507,18 @@ export function UsersScreen({
       router.replace(`/users/${encodeURIComponent(res.user.username)}`);
     } catch (err) {
       setCreateErr(plainSaveReason(err));
+      // A group may be gone: what is offered and picked follows.
+      void aegisApi
+        .groupsList()
+        .then(({ groups }) => {
+          setGroupsCatalog(groups);
+          setNewGroups(
+            (picked) =>
+              picked?.filter((g) => groups.some((one) => one.name === g)) ??
+              null,
+          );
+        })
+        .catch(() => {});
       createBusyRef.current = false;
       setCreateBusy(false);
     }
@@ -599,7 +610,7 @@ export function UsersScreen({
         onOpenChangeComplete={(open) => {
           if (open) return;
           setNewUsername("");
-          setNewGroups([]);
+          setNewGroups(null);
           setNewNote("");
           setCreateErr(null);
         }}
@@ -646,7 +657,7 @@ export function UsersScreen({
                   noun="groups"
                   placeholder="No groups"
                   options={pickGroupOptions}
-                  value={newGroups}
+                  value={groupsForNew}
                   onChange={setNewGroups}
                   disabled={pickGroupOptions.length === 0}
                 />

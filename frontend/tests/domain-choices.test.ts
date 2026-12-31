@@ -81,6 +81,8 @@ it("knows whose a name is", () => {
           name: "example.com",
           primary: true,
           dns: "manual",
+          auto_dns: true,
+          certificates: "port80",
           hosts: [
             { host: "auth.example.com", project: "", state: "ok" },
             { host: "wiki.example.com", project: "wiki", state: "ok" },

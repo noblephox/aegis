@@ -19,8 +19,14 @@ const panel: PanelProject = {
   sso_enabled: true,
   token_enabled: false,
   groups: ["sudo"],
-  public_paths: [],
+  rules: [],
+  rest_access: "groups",
 };
+const anyone = (path: string) => ({
+  path,
+  access: "anyone" as const,
+  groups: [],
+});
 const open: PanelProject = {
   ...panel,
   auth_mode: "public",
@@ -36,7 +42,9 @@ describe("panelRisk", () => {
       panelRisk(op, panel, { ...panel, groups: ["sudo", "dev"] }),
     ).toBeNull();
     expect(panelRisk(op, panel, { ...panel, sso_enabled: false })).toBeNull();
-    expect(panelRisk(op, { ...panel, public_paths: ["/x"] }, panel)).toBeNull();
+    expect(
+      panelRisk(op, { ...panel, rules: [anyone("/x")] }, panel),
+    ).toBeNull();
     expect(panelRisk(null, open, open)).toBeNull();
     const more = { ...panel, domains: [...panel.domains, "b.example.com"] };
     expect(panelRisk(op, panel, more)).toBeNull();
@@ -45,6 +53,8 @@ describe("panelRisk", () => {
     const risk = panelRisk(op, panel, open);
     expect(risk?.title).toBe("Anyone could manage Aegis");
     expect(risk?.lockout).toBe(false);
+    const rest = panelRisk(op, panel, { ...panel, rest_access: "anyone" });
+    expect(rest?.title).toBe("Anyone could manage Aegis");
   });
   it.each([
     ["groups", { groups: ["dev"] }],
@@ -53,7 +63,13 @@ describe("panelRisk", () => {
     ["upstream", { upstream: "127.0.0.1:3999" }],
     ["domain", { domains: ["new.example.com"] }],
     ["no domain", { domains: [] }],
-    ["public path", { public_paths: ["/api/*"] }],
+    ["path for anyone", { rules: [anyone("/api/*")] }],
+    [
+      "path for a group",
+      {
+        rules: [{ path: "/api/*", access: "groups" as const, groups: ["dev"] }],
+      },
+    ],
     ["disable", { enabled: false }],
   ])("asks about %s", (_, change) => {
     const risk = panelRisk(op, panel, { ...panel, ...change });

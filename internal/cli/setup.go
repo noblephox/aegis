@@ -634,6 +634,9 @@ func portalLine(s store.SSOConfig) string {
 	case s.State == store.SSOWaiting:
 		return fmt.Sprintf("https://%s does not answer yet, so people sign in at the browser's password prompt\n"+
 			"                   (start it: cd /opt/aegis-sso && sudo docker compose up -d; it then takes over by itself)", s.Host)
+	case s.Enabled && s.Reason != "":
+		return fmt.Sprintf("https://%s does not answer, so nobody can sign in with SSO\n"+
+			"                   (start it: sudo aegis modules install sso)", s.Host)
 	case s.Enabled:
 		return fmt.Sprintf("https://%s (cookie scope %s)", s.Host, s.CookieDomain)
 	}
@@ -678,6 +681,10 @@ func newSSOCmd(f *appFlags) *cobra.Command {
 				}
 			} else {
 				fmt.Println("SSO portal: enabled")
+				if cfg.Reason != "" {
+					fmt.Printf("  Not answering:    %s Nobody can sign in with SSO until it runs.\n", cfg.Reason)
+					fmt.Println("  Next step:        sudo aegis modules install sso (starts it again)")
+				}
 			}
 			fmt.Printf("  Host:             https://%s\n", cfg.Host)
 			fmt.Printf("  Upstream:         127.0.0.1:%d\n", cfg.PortalPort)

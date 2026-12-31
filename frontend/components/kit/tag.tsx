@@ -18,8 +18,8 @@ export const TAG_CLASS =
  * only when its own parent is narrower than it.
  *
  * - `fill` (default): a descriptive word (a type, a plan, an environment,
- *   a kind). A bordered rounded pill (`border-border bg-pill`), white in Light, and
- *   see-through in Dark, so it lifts off a lit row as off a resting one.
+ *   a kind). A bordered rounded pill (`border-pill-line bg-pill`), see-through, so
+ *   it stands off a lit row as off a resting one, and clearer still in a field.
  * - `dashed`: "not the normal case" (off, expired, removed, not judged): plain
  *   grey text, no fill and no outline.
  */
@@ -47,7 +47,7 @@ export function Tag({
       className={cn(
         TAG_CLASS,
         variant === "fill"
-          ? "border border-border bg-pill bg-clip-border text-label-fg has-data-[icon=inline-end]:pe-[calc(var(--pill-px)-0.125rem)] has-data-[icon=inline-start]:ps-[calc(var(--pill-px)-0.125rem)] has-[>svg:first-child:not(:last-child)]:ps-[calc(var(--pill-px)-0.125rem)] has-[>svg:last-child:not(:first-child)]:pe-[calc(var(--pill-px)-0.125rem)]"
+          ? "border border-pill-line bg-pill bg-clip-border text-foreground has-data-[icon=inline-end]:pe-[calc(var(--pill-px)-0.125rem)] has-data-[icon=inline-start]:ps-[calc(var(--pill-px)-0.125rem)] has-[>svg:first-child:not(:last-child)]:ps-[calc(var(--pill-px)-0.125rem)] has-[>svg:last-child:not(:first-child)]:pe-[calc(var(--pill-px)-0.125rem)]"
           : "border border-transparent px-0 text-muted-foreground",
         isNumericValue(children) && "tabular-nums",
         mono && "font-mono",

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   CloudIcon,
@@ -11,10 +11,15 @@ import {
 } from "lucide-react";
 
 import {
+  CERTIFICATE_WAYS,
   DomainDialog,
+  certificateHint,
   type Editing,
 } from "@/app/(panel)/_components/domain-dialog";
-import { TOKEN_STATUS } from "@/app/(panel)/_components/domain-status";
+import {
+  CERTIFICATE_STATUS,
+  TOKEN_STATUS,
+} from "@/app/(panel)/_components/domain-status";
 import { NamesTable } from "@/app/(panel)/_components/domains-screen";
 import { ActionButton } from "@/components/kit/action-button";
 import { ConfirmDialog } from "@/components/kit/confirm-dialog";
@@ -26,6 +31,7 @@ import { PageHeader, Section } from "@/components/kit/page-header";
 import { PhoneRow } from "@/components/kit/phone-row";
 import { FilterBar, FilterField } from "@/components/kit/filter-bar";
 import { SearchInput } from "@/components/kit/search-input";
+import { Segmented } from "@/components/kit/segmented";
 import { SelectField } from "@/components/kit/select-field";
 import { EmptyState, NoMatches } from "@/components/kit/states";
 import { StatusBadge } from "@/components/kit/status-badge";
@@ -39,15 +45,27 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { toast } from "@/components/ui/toast";
 import { usePoll } from "@/hooks/use-poll";
 import { useSearchState } from "@/hooks/use-search-state";
-import { aegisApi, type DnsRecord, type DomainDetail } from "@/lib/aegis-api";
-import { plural } from "@/lib/format";
+import { recordTypes } from "@/lib/addresses";
+import {
+  aegisApi,
+  type AegisDomain,
+  type DnsRecord,
+  type DomainDetail,
+} from "@/lib/aegis-api";
+import { nameList } from "@/lib/selection";
 import { leadsAway, nameAdvice, projectsOf } from "@/lib/names";
-import { plainReason, plainThrow } from "@/lib/plain-error";
+import {
+  isConflict,
+  isNotFound,
+  plainReason,
+  plainThrow,
+} from "@/lib/plain-error";
 
-const recordType = (ip: string) => (ip.includes(":") ? "AAAA" : "A");
+type DomainChoice = Partial<Pick<AegisDomain, "auto_dns" | "certificates">>;
 
 export function DomainDetailScreen({
   initial,
@@ -90,7 +108,41 @@ export function DomainDetailScreen({
   const problems = domain.hosts.filter(
     (h) => (leadsAway(h) || h.state === "new") && nameAdvice(h),
   );
-  const ip = server_ips[0];
+
+  // Named choices count at once; the last one asked for wins.
+  const [choosing, setChoosing] = useState<DomainChoice | null>(null);
+  const auto = choosing?.auto_dns ?? domain.auto_dns !== false;
+  const way = choosing?.certificates ?? domain.certificates ?? "port80";
+  const saving = useRef(false);
+  const next = useRef<DomainChoice | null>(null);
+  async function choose(change: DomainChoice) {
+    setChoosing((now) => ({ ...now, ...change }));
+    next.current = { ...next.current, ...change };
+    if (saving.current) return;
+    saving.current = true;
+    try {
+      while (next.current) {
+        const change: DomainChoice = next.current;
+        next.current = null;
+        await aegisApi.domainSet(name, {
+          dns: "cloudflare",
+          new: false,
+          ...change,
+        });
+      }
+      await look(false).catch(() => {});
+      toast.add({ type: "success", title: `Saved ${name}` });
+    } catch (err) {
+      next.current = null;
+      toast.add({ type: "error", title: plainReason(err) });
+      if (isNotFound(err)) router.push("/domains");
+      // Somebody else changed it: show it as it is now.
+      if (isConflict(err)) await look(false).catch(() => {});
+    } finally {
+      saving.current = false;
+      setChoosing(null);
+    }
+  }
   return (
     <>
       <SetCrumb segment={name} label={name} />
@@ -108,7 +160,7 @@ export function DomainDetailScreen({
                   toast.add({
                     type: "error",
                     title: `${name} is still in use`,
-                    description: `By ${projectsOf(domain).join(", ")}. Take its names off there first.`,
+                    description: `By ${nameList(projectsOf(domain), 3)}. Take its names off there first.`,
                   });
               }}
             >
@@ -134,7 +186,9 @@ export function DomainDetailScreen({
               {!connected
                 ? "Make this DNS record yourself, or connect Cloudflare and Aegis makes them."
                 : (token?.detail ??
-                  "Aegis makes a DNS record for every name that a project uses.")}
+                  (auto
+                    ? "Aegis makes a DNS record for every name that a project uses."
+                    : "You make the DNS records. Aegis only reads them."))}
             </CardDescription>
           </div>
           <div className="flex max-w-full flex-wrap items-center gap-2">
@@ -187,9 +241,7 @@ export function DomainDetailScreen({
               </>
             ) : (
               <>
-                <Definition label="Type">
-                  {ip ? recordType(ip) : "A"}
-                </Definition>
+                <Definition label="Type">{recordTypes(server_ips)}</Definition>
                 <Definition label="Name" mono>
                   <span className="inline-flex items-center gap-1">
                     <span>*.{name}</span>
@@ -203,16 +255,78 @@ export function DomainDetailScreen({
               </>
             )}
             <Definition label="Points to" mono>
-              {ip ? (
-                <span className="inline-flex items-center gap-1">
-                  <span>{ip}</span>
-                  <CopyButton value={ip} label="address" size="icon-xs" />
+              {server_ips.length > 0 ? (
+                <span className="grid gap-1">
+                  {server_ips.map((ip) => (
+                    <span
+                      key={ip}
+                      className="inline-flex min-w-0 items-center gap-1"
+                    >
+                      <span className="min-w-0 wrap-anywhere">{ip}</span>
+                      <CopyButton value={ip} label="address" size="icon-xs" />
+                    </span>
+                  ))}
                 </span>
               ) : (
                 "This server"
               )}
             </Definition>
           </DefinitionList>
+          {connected ? (
+            <div className="mt-4 grid gap-x-8 gap-y-4 border-t pt-4 @min-[40rem]/page:grid-cols-2">
+              <Field>
+                <FieldLabel id="auto-dns-label">DNS records</FieldLabel>
+                <Segmented<"auto" | "hand">
+                  label="DNS records"
+                  labelledBy="auto-dns-label"
+                  value={auto ? "auto" : "hand"}
+                  onChange={(v) => void choose({ auto_dns: v === "auto" })}
+                  options={[
+                    { value: "auto", label: "Aegis makes them" },
+                    { value: "hand", label: "By hand" },
+                  ]}
+                />
+                <FieldDescription>
+                  {auto
+                    ? "Added with a project and removed with it."
+                    : "Make one for each name yourself."}
+                </FieldDescription>
+              </Field>
+              <Field>
+                <FieldLabel id="certificates-label">Certificates</FieldLabel>
+                <div className="flex flex-wrap items-center gap-3">
+                  <Segmented<AegisDomain["certificates"]>
+                    label="Certificates"
+                    labelledBy="certificates-label"
+                    value={way}
+                    onChange={(v) => void choose({ certificates: v })}
+                    options={CERTIFICATE_WAYS}
+                  />
+                  {way === "cloudflare" && domain.certificate ? (
+                    <StatusBadge
+                      look={CERTIFICATE_STATUS[domain.certificate.state]}
+                    />
+                  ) : null}
+                </div>
+                <FieldDescription>
+                  {way === "cloudflare" && domain.certificate ? (
+                    <>
+                      {domain.certificate.not_after ? (
+                        <>
+                          Good until{" "}
+                          <Time iso={domain.certificate.not_after} mode="day" />
+                          .{" "}
+                        </>
+                      ) : null}
+                      {domain.certificate.detail || "Aegis renews it."}
+                    </>
+                  ) : (
+                    certificateHint(way)
+                  )}
+                </FieldDescription>
+              </Field>
+            </div>
+          ) : null}
         </CardContent>
       </Card>
 
@@ -251,11 +365,7 @@ export function DomainDetailScreen({
       </Section>
 
       {connected ? (
-        <Section
-          id="records"
-          title="All DNS records"
-          note={records.length > 0 ? plural(records.length, "record") : null}
-        >
+        <Section id="records" title="All DNS records">
           <RecordsTable
             records={records}
             problem={
@@ -274,6 +384,7 @@ export function DomainDetailScreen({
         ips={server_ips}
         onClose={() => setEditing(null)}
         onSaved={() => void look(false).catch(() => {})}
+        onConflict={() => void look(false).catch(() => {})}
       />
 
       <ConfirmDialog
@@ -282,12 +393,17 @@ export function DomainDetailScreen({
           if (!open) setAsking(null);
         }}
         title={`Disconnect ${name} from Cloudflare?`}
-        description="Aegis forgets the token. The records it made stay, and from now on you change them."
+        description={`Aegis forgets the token. The records it made stay, and from now on you change them.${
+          way === "cloudflare"
+            ? " Certificates then come through port 80, which has to be open to the internet."
+            : ""
+        }`}
         action="Disconnect"
         onConfirm={async () => {
           try {
-            await aegisApi.domainSet(name, { dns: "manual" });
+            await aegisApi.domainSet(name, { dns: "manual", new: false });
           } catch (err) {
+            if (isConflict(err)) await look(false).catch(() => {});
             throw plainThrow(err);
           }
           toast.add({ type: "success", title: `Disconnected ${name}` });
@@ -380,7 +496,7 @@ function RecordsTable({
         id: "proxied",
         accessorFn: (r) => (r.proxied ? "Proxied" : "Direct"),
         header: "Proxy",
-        meta: { width: "fit", priority: 3 },
+        meta: { width: "w-24", priority: 3 },
         cell: ({ row }) =>
           row.original.proxied ? (
             <Tag>Proxied</Tag>

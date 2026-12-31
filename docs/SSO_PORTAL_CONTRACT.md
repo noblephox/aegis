@@ -91,11 +91,12 @@ The portal MUST:
 1. If anonymous (no verified `X-Forwarded-User` + `X-Auth-Method == "sso"`): redirect to `/login`.
 2. If signed in: show the signed-in username and a **Sign out** button that sends `POST /_auth/logout` (same-origin), then navigates to `/login`.
 
-#### `GET /denied` (query param: `?next=<url>`)
+#### `GET /denied` (query params: `?next=<url>`, `&page=1`)
 
 Aegis's `/internal/verify` redirects page loads here when the visitor's SSO portal session is valid but their groups do not open the project. Custom portals need this page too. The portal MUST:
 1. If anonymous (as for `GET /`): redirect to `/login`, with `next` passed on.
-2. Say who is signed in, and name the host of `next` only after validating it as for `/login`.
+2. With `page=1` say that this one page is closed, not the whole site: a rule for its path refused this user, who may open other parts.
+   Say who is signed in, and name the host of `next` only after validating it as for `/login`.
 3. Offer a sign-out (`POST /_auth/logout`), so the visitor can sign in as someone else.
 4. **Never go to `next` by itself:** Aegis would send the browser straight back.
 

@@ -33,10 +33,10 @@ func TestStoreUnifiedIdentityAndConstraints(t *testing.T) {
 		t.Fatalf("InsertCAKey: %v", err)
 	}
 
-	// Fresh database starts with zero groups.
+	// Fresh database starts with the group for all.
 	initialGroups, err := st.ListGroups(ctx)
-	if err != nil || len(initialGroups) != 0 {
-		t.Fatalf("expected 0 initial groups, got %d (%v)", len(initialGroups), err)
+	if err != nil || len(initialGroups) != 1 || initialGroups[0].Name != EveryoneGroup || !initialGroups[0].DefaultUsers || !initialGroups[0].DefaultProjects {
+		t.Fatalf("initial groups %+v (%v)", initialGroups, err)
 	}
 
 	// Assigning an unknown group fails with ErrGroupNotFound.

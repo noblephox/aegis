@@ -252,6 +252,59 @@ func TestJoinThenCarry(t *testing.T) {
 	until(t, "the server is back", func() bool { return w.hub.State().Peers["home"].Connected })
 }
 
+// Caddy keeps its connections: another address, or a rule that is gone, has to
+// count for those too.
+func TestOpenConnectionsFollow(t *testing.T) {
+	w := newWorld(t)
+	app := func(name string) string {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		go func() {
+			_ = http.Serve(ln, http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(rw, name) }))
+		}()
+		return ln.Addr().String()
+	}
+	stop := w.run(t)
+	defer stop()
+	w.accept(t)
+	until(t, "the server is connected", func() bool { return w.hub.State().Peers["home"].Connected })
+	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, "unix", filepath.Join(w.dir, "a.sock"))
+	}}}
+	get := func() string {
+		res, err := client.Get("http://app/")
+		if err != nil {
+			return ""
+		}
+		defer res.Body.Close()
+		body, _ := io.ReadAll(res.Body)
+		return string(body)
+	}
+	for _, name := range []string{"one", "two"} {
+		w.cfg.Routes = []Route{{Socket: "a.sock", Server: ServerAddr(1), Target: app(name)}}
+		if err := w.hub.Apply(w.cfg); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if got := get(); got != name {
+				t.Fatalf("%q answers, not %q", got, name)
+			}
+		}
+	}
+	st, err := LoadAgent(w.agent.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Allow = nil
+	if err := st.Save(w.agent.Path); err != nil {
+		t.Fatal(err)
+	}
+	until(t, "the app is closed", func() bool { return get() == "" })
+}
+
 func TestTokenWorksOnce(t *testing.T) {
 	w := newWorld(t)
 	st, _ := LoadAgent(w.agent.Path)

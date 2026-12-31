@@ -310,7 +310,7 @@ export function NotificationsBell({
           <div className="flex min-w-0 items-center gap-2">
             <p className="text-sm font-medium">{label}</p>
             {unread > 0 ? (
-              <span className="inline-flex h-5 items-center justify-center rounded-full border border-border bg-pill bg-clip-border px-1.5 py-0.5 text-xs leading-none font-medium text-label-fg tabular-nums">
+              <span className="inline-flex h-5 items-center justify-center rounded-full border border-pill-line bg-pill bg-clip-border px-1.5 py-0.5 text-xs leading-none font-medium text-foreground tabular-nums">
                 {num(unread)}
                 <span className="sr-only"> unread</span>
               </span>

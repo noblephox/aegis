@@ -184,7 +184,7 @@ func TestCLIUserFlows(t *testing.T) {
 	mustOK(t, aegis(t, sock, "", "user", "add", "zz-cli-test"))
 	r = aegis(t, sock, "", "user", "show", "zz-cli-test")
 	mustOK(t, r)
-	if !strings.Contains(r.stdout, "Groups: -") || !strings.Contains(r.stdout, "Status: enabled") {
+	if !strings.Contains(r.stdout, "Groups: everyone") || !strings.Contains(r.stdout, "Status: enabled") {
 		t.Fatalf("show output: %q", r.stdout)
 	}
 	mustFail(t, aegis(t, sock, "", "user", "edit", "zz-cli-test"), "nothing to change")
@@ -428,6 +428,8 @@ func TestCLIProjectNamesAndChanges(t *testing.T) {
 
 	// What `projects add` needs is named when it can't be asked for.
 	mustFail(t, aegis(t, sock, "", "projects", "add"), "missing <name>")
+	mustFail(t, aegis(t, sock, "", "projects", "paths"), "missing <name-or-domain>")
+	mustFail(t, aegis(t, sock, "", "projects", "add", "a", "b"), `unexpected argument "b"`)
 	mustFail(t, aegis(t, sock, "", "projects", "add", "x"), "--upstream is required")
 	r := aegis(t, sock, "", "projects", "add", "My Grafana", "--host", "grafana.example.com", "--upstream", "127.0.0.1:3000", "--auth", "mtls", "--groups", "ops")
 	mustOK(t, r)

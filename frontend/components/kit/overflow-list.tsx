@@ -324,7 +324,7 @@ function MoreControl({
         suppressHydrationWarning
         className={cn(
           TAG_CLASS,
-          "touch-hit relative cursor-default border border-border bg-pill bg-clip-border text-label-fg tabular-nums outline-hidden focus-visible:ring-2 focus-visible:ring-halo",
+          "touch-hit relative cursor-default border border-pill-line bg-pill bg-clip-border text-foreground tabular-nums outline-hidden focus-visible:ring-2 focus-visible:ring-halo",
           className
         )}
       >

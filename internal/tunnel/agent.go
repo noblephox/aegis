@@ -250,7 +250,10 @@ func (a *Agent) answer(c net.Conn) {
 			_ = app.Close()
 			break
 		}
+		done := make(chan struct{})
+		go a.watch(app, done)
 		pipe(c, r, app, app)
+		close(done)
 		return
 	default:
 		fmt.Fprint(c, "error unknown request\n")
@@ -258,6 +261,30 @@ func (a *Agent) answer(c net.Conn) {
 	_ = c.SetDeadline(time.Now().Add(lineWait))
 	_, _ = c.Read(make([]byte, 1)) // the other side closes when it has read
 	_ = c.Close()
+}
+
+const ruleCheck = 2 * time.Second
+
+// watch closes a connection to an app that is no longer allowed.
+func (a *Agent) watch(app net.Conn, done <-chan struct{}) {
+	to, err := netip.ParseAddrPort(app.RemoteAddr().String())
+	if err != nil {
+		return
+	}
+	to = netip.AddrPortFrom(to.Addr().Unmap(), to.Port())
+	tick := time.NewTicker(ruleCheck)
+	defer tick.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-tick.C:
+			if st, err := LoadAgent(a.Path); err == nil && !allowed(st.Allow, to) {
+				_ = app.Close()
+				return
+			}
+		}
+	}
 }
 
 // open connects to target if a rule allows it. The rules are read each time,

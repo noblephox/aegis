@@ -18,21 +18,23 @@ import (
 
 // projectPayload names the fields to set; an edit leaves the others alone.
 type projectPayload struct {
-	Name         *string  `json:"name"`
-	Domain       *string  `json:"domain"`  // from clients that know only one; see mergeDomains
-	Domains      listPart `json:"domains"` // may be empty
-	Server       *string  `json:"server"`  // "" is this machine
-	Upstream     *string  `json:"upstream"`
-	Enabled      *bool    `json:"enabled"`
-	AuthMode     *string  `json:"auth_mode"` // "public" | "protected"
-	MTLSEnabled  *bool    `json:"mtls_enabled"`
-	SSOEnabled   *bool    `json:"sso_enabled"`
-	TokenEnabled *bool    `json:"token_enabled"`
-	Groups       listPart `json:"groups"`
-	GroupsMatch  string   `json:"groups_match"` // see mergeProject
-	PublicPaths  listPart `json:"public_paths"`
-	Note         *string  `json:"note"`
-	Version      *int64   `json:"version"` // of the state that was edited
+	Name         *string           `json:"name"`
+	Domain       *string           `json:"domain"`  // from clients that know only one; see mergeDomains
+	Domains      listPart          `json:"domains"` // may be empty
+	Server       *string           `json:"server"`  // "" is this machine
+	Upstream     *string           `json:"upstream"`
+	Enabled      *bool             `json:"enabled"`
+	AuthMode     *string           `json:"auth_mode"` // "public" | "protected"
+	MTLSEnabled  *bool             `json:"mtls_enabled"`
+	SSOEnabled   *bool             `json:"sso_enabled"`
+	TokenEnabled *bool             `json:"token_enabled"`
+	Groups       listPart          `json:"groups"`
+	GroupsMatch  string            `json:"groups_match"` // see mergeProject
+	Rules        *[]store.PathRule `json:"rules"`
+	RestAccess   *string           `json:"rest_access"`
+	PublicPaths  listPart          `json:"public_paths"` // from clients that know no rules
+	Note         *string           `json:"note"`
+	Version      *int64            `json:"version"` // of the state that was edited
 }
 
 // listPart is a list that may be left out; null is an empty one.
@@ -45,6 +47,9 @@ func (l *listPart) UnmarshalJSON(raw []byte) error {
 	l.named = true
 	return json.Unmarshal(raw, &l.items)
 }
+
+// projectBody has room for all rules with all their groups.
+const projectBody = 1 << 20
 
 func setIf[T any](dst *T, v *T) {
 	if v != nil {
@@ -157,21 +162,26 @@ func (s *Server) mergeProject(ctx context.Context, t *store.Store, base store.Pr
 	setIf(&in.TokenEnabled, body.TokenEnabled)
 	switch in.AuthMode {
 	case store.AuthModePublic:
+		if body.Rules != nil && len(*body.Rules) > 0 {
+			return fail(badRequest(errors.New("a public project has no rules: anyone may open every path. To close only some, make it protected and set rest_access to anyone")))
+		}
 		in.MTLSEnabled, in.SSOEnabled, in.TokenEnabled = false, false, false
-		in.Groups, in.PublicPaths = []string{}, []string{}
+		in.Groups, in.Rules, in.RestAccess = []string{}, []store.PathRule{}, store.AccessGroups
 	case store.AuthModeProtected:
 		if !in.MTLSEnabled && !in.SSOEnabled && !in.TokenEnabled {
 			return fail(badRequest(errors.New("protected project must enable at least one auth method (mtls, sso, or token)")))
 		}
-		if isNew || body.Groups.named {
+		if body.Groups.named {
 			if in.Groups, err = caddy.NormalizeGroups(body.Groups.items); err != nil {
 				return fail(badRequest(err))
 			}
-		}
-		if isNew || body.PublicPaths.named {
-			if in.PublicPaths, err = caddy.NormalizePublicPaths(body.PublicPaths.items); err != nil {
-				return fail(badRequest(err))
+		} else if isNew {
+			if in.Groups, err = t.DefaultGroups(ctx, true); err != nil {
+				return fail(err)
 			}
+		}
+		if in.Rules, in.RestAccess, err = mergeRules(base, body); err != nil {
+			return fail(badRequest(err))
 		}
 	default:
 		return fail(badRequest(errors.New("auth mode must be public or protected")))
@@ -181,7 +191,7 @@ func (s *Server) mergeProject(ctx context.Context, t *store.Store, base store.Pr
 	if wantMatch != "" && wantMatch != store.MatchAny && !(wantMatch == store.MatchAll && base.GroupsMatch == store.MatchAll) {
 		return fail(badRequest(errors.New("groups_match must be 'any'")))
 	}
-	if base.GroupsMatch != store.MatchAll || !sameAccess(base, in) {
+	if base.GroupsMatch != store.MatchAll || !sameDoors(base, in) {
 		in.GroupsMatch = store.MatchAny
 	}
 	if base.GroupsMatch == store.MatchAll && in.GroupsMatch == store.MatchAny && len(in.Groups) > 1 {
@@ -200,7 +210,81 @@ func (s *Server) mergeProject(ctx context.Context, t *store.Store, base store.Pr
 	return in, notice, nil
 }
 
+// mergeRules puts the rules of a request in place of the present ones. The public
+// paths of an older client stand for the rules for anyone: those it still names
+// keep their place, new ones go to the top, where they always were in effect.
+func mergeRules(base store.ProjectInput, body projectPayload) ([]store.PathRule, string, error) {
+	rules, rest := base.Rules, base.RestAccess
+	if body.Rules != nil {
+		rules = *body.Rules
+	} else if body.PublicPaths.named {
+		paths, err := caddy.NormalizePublicPaths(body.PublicPaths.items)
+		if err != nil {
+			return nil, "", err
+		}
+		kept := []store.PathRule{}
+		for _, r := range rules {
+			i := slices.Index(paths, r.Path)
+			if r.Access != store.AccessAnyone || i >= 0 {
+				kept = append(kept, r)
+			}
+			if i >= 0 {
+				paths = slices.Delete(paths, i, i+1)
+			}
+		}
+		added := []store.PathRule{}
+		for _, p := range paths {
+			added = append(added, store.PathRule{Path: p, Access: store.AccessAnyone})
+		}
+		rules = append(added, kept...)
+	}
+	rules, err := caddy.NormalizeRules(rules)
+	if err != nil {
+		return nil, "", err
+	}
+	setIf(&rest, body.RestAccess)
+	switch rest {
+	case "":
+		rest = store.AccessGroups
+	case store.AccessGroups:
+	case store.AccessAnyone:
+		if !slices.ContainsFunc(rules, func(r store.PathRule) bool { return r.Access == store.AccessGroups }) {
+			return nil, "", errors.New("anyone could open everything: make the project public instead, or give a path to groups")
+		}
+	default:
+		return nil, "", errors.New("rest_access must be groups or anyone")
+	}
+	return rules, rest, nil
+}
+
+// panelStaysGuarded: the panel's API goes by the groups of the project alone, and
+// a panel that is open in part gives nobody anything.
+func panelStaysGuarded(ctx context.Context, t *store.Store, id int64, in store.ProjectInput) error {
+	panel, err := t.GetPanelProject(ctx)
+	if errors.Is(err, store.ErrNotFound) || err == nil && panel.ID != id {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if in.RestAccess == store.AccessAnyone || slices.ContainsFunc(in.Rules, func(r store.PathRule) bool { return r.Access == store.AccessGroups }) {
+		return badRequest(errors.New("this is the panel's own project: it can't have paths with their own groups"))
+	}
+	return nil
+}
+
 func sameAccess(a, b store.ProjectInput) bool {
+	return sameDoors(a, b) && sameRules(a, b)
+}
+
+func sameRules(a, b store.ProjectInput) bool {
+	return (a.RestAccess == store.AccessAnyone) == (b.RestAccess == store.AccessAnyone) &&
+		slices.EqualFunc(a.Rules, b.Rules, func(x, y store.PathRule) bool {
+			return x.Path == y.Path && x.Access == y.Access && slices.Equal(sorted(x.Groups), sorted(y.Groups))
+		})
+}
+
+func sameDoors(a, b store.ProjectInput) bool {
 	return a.AuthMode == b.AuthMode && a.MTLSEnabled == b.MTLSEnabled && a.SSOEnabled == b.SSOEnabled &&
 		a.TokenEnabled == b.TokenEnabled && !lost(a.Groups, b.Groups) && !lost(b.Groups, a.Groups)
 }
@@ -210,7 +294,7 @@ func inputOf(p store.Project) store.ProjectInput {
 		Name: p.Name, Domains: p.Domains, Server: p.Server, Upstream: p.Upstream, Enabled: p.Enabled,
 		AuthMode: p.AuthMode, MTLSEnabled: p.MTLSEnabled, SSOEnabled: p.SSOEnabled, TokenEnabled: p.TokenEnabled,
 		Groups: p.Groups, GroupsMatch: p.GroupsMatch, ProxySecret: p.ProxySecret,
-		PublicPaths: p.PublicPaths, Note: p.Note,
+		Rules: p.Rules, RestAccess: p.RestAccess, Note: p.Note,
 	}
 }
 
@@ -225,9 +309,32 @@ func projectDiff(a, b store.ProjectInput) map[string]any {
 		field{"auth", authWords(a), authWords(b)},
 		field{"groups", sorted(a.Groups), sorted(b.Groups)},
 		field{"groups_match", a.GroupsMatch, b.GroupsMatch},
-		field{"public_paths", sorted(a.PublicPaths), sorted(b.PublicPaths)},
+		field{"rules", ruleWords(a.Rules), ruleWords(b.Rules)},
+		field{"rest_access", restWord(a), restWord(b)},
 		field{"note", a.Note, b.Note},
 	)
+}
+
+// ruleWords are the rules in order: "/admin/* ops,sudo".
+func ruleWords(rules []store.PathRule) []string {
+	out := []string{}
+	for _, r := range rules {
+		who := strings.Join(sorted(r.Groups), ",")
+		if r.Access == store.AccessAnyone {
+			who = store.AccessAnyone
+		} else if who == "" {
+			who = "nobody"
+		}
+		out = append(out, r.Path+" "+who)
+	}
+	return out
+}
+
+func restWord(in store.ProjectInput) string {
+	if in.RestAccess == store.AccessAnyone {
+		return store.AccessAnyone
+	}
+	return store.AccessGroups
 }
 
 func sorted(items []string) []string {
@@ -256,6 +363,9 @@ func authWords(in store.ProjectInput) string {
 func findProject(ctx context.Context, t *store.Store, key string) (*store.Project, error) {
 	p, err := t.GetProjectByNameOrDomain(ctx, key)
 	if errors.Is(err, store.ErrNotFound) {
+		if _, err := strconv.Atoi(key); err == nil { // nobody was ever shown this number
+			return nil, &apiError{status: http.StatusNotFound, detail: "This project is not here any more."}
+		}
 		return nil, &apiError{status: http.StatusNotFound, detail: fmt.Sprintf("Project %s not found.", key)}
 	}
 	return p, err
@@ -356,7 +466,7 @@ func (s *Server) handleProjectPreview(w http.ResponseWriter, r *http.Request) {
 		projectPayload
 		ID int64 `json:"id"` // of the project that is edited
 	}
-	if err := decodeJSON(r, &body, 32*1024); err != nil {
+	if err := decodeJSON(r, &body, projectBody); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -389,7 +499,8 @@ func (s *Server) handleProjectPreview(w http.ResponseWriter, r *http.Request) {
 		Groups:       in.Groups,
 		GroupsMatch:  in.GroupsMatch,
 		ProxySecret:  in.ProxySecret,
-		PublicPaths:  in.PublicPaths,
+		Rules:        in.Rules,
+		RestAccess:   in.RestAccess,
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"caddyfile_preview": caddy.RenderProjectPreview(previewProj, params),
@@ -400,7 +511,7 @@ func (s *Server) handleProjectPreview(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleProjectCreate(w http.ResponseWriter, r *http.Request) {
 	var body projectPayload
-	if err := decodeJSON(r, &body, 32*1024); err != nil {
+	if err := decodeJSON(r, &body, projectBody); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -426,7 +537,7 @@ func (s *Server) handleProjectCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		return t.RecordAudit(ctx, actorFrom(r), "project.create", "project", p.Name, map[string]any{
 			"name": p.Name, "upstream": p.Upstream, "server": p.Server, "domains": p.Domains, "enabled": p.Enabled, "auth": authWords(in),
-			"groups": p.Groups, "public_paths": p.PublicPaths,
+			"groups": p.Groups, "rules": ruleWords(p.Rules), "rest_access": p.RestAccess,
 		})
 	})
 	if !ok {
@@ -440,7 +551,7 @@ func (s *Server) handleProjectCreate(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleProjectUpdate(w http.ResponseWriter, r *http.Request) {
 	var body projectPayload
-	if err := decodeJSON(r, &body, 32*1024); err != nil {
+	if err := decodeJSON(r, &body, projectBody); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -475,6 +586,9 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, edit func
 		}
 		var in store.ProjectInput
 		if in, notice, err = s.mergeProject(ctx, t, inputOf(*before), body); err != nil {
+			return "", err
+		}
+		if err := panelStaysGuarded(ctx, t, before.ID, in); err != nil {
 			return "", err
 		}
 		changes := projectDiff(inputOf(*before), in)

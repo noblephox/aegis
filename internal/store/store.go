@@ -357,7 +357,10 @@ CREATE INDEX IF NOT EXISTS idx_audit_log_ts ON audit_log(timestamp DESC);
 	if err := s.migrateVersions(); err != nil {
 		return err
 	}
-	return s.migrateDomainsAndServers()
+	if err := s.migrateDomainsAndServers(); err != nil {
+		return err
+	}
+	return s.migrateRulesAndDefaults()
 }
 
 // migrateVersions adds the counter that tells two edits of one user or
@@ -1601,22 +1604,25 @@ func (s *Store) CreateProject(ctx context.Context, in ProjectInput) (*Project, e
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := requireGroupsExist(ctx, tx, in.Groups); err != nil {
+	if err := requireGroupsExist(ctx, tx, append(ruleGroups(in.Rules), in.Groups...)); err != nil {
 		return nil, err
 	}
 	if in.GroupsMatch == "" {
 		in.GroupsMatch = MatchAny
+	}
+	if in.RestAccess == "" {
+		in.RestAccess = AccessGroups
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	res, err := tx.ExecContext(ctx, `
 		INSERT INTO projects(
 			name, domain, upstream, enabled, is_system_panel,
 			auth_mode, mtls_enabled, sso_enabled, token_enabled,
-			groups_match, proxy_secret, note, created_at, updated_at, server_id
-		) VALUES(?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT id FROM servers WHERE name = ?))`,
+			groups_match, proxy_secret, note, created_at, updated_at, server_id, rest_access
+		) VALUES(?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT id FROM servers WHERE name = ?), ?)`,
 		in.Name, legacyDomain(in), in.Upstream, boolInt(in.Enabled),
 		in.AuthMode, boolInt(in.MTLSEnabled), boolInt(in.SSOEnabled), boolInt(in.TokenEnabled),
-		in.GroupsMatch, in.ProxySecret, in.Note, now, now, in.Server,
+		in.GroupsMatch, in.ProxySecret, in.Note, now, now, in.Server, in.RestAccess,
 	)
 	if err != nil {
 		if isUniqueConstraint(err) {
@@ -1633,10 +1639,8 @@ func (s *Store) CreateProject(ctx context.Context, in ProjectInput) (*Project, e
 			return nil, err
 		}
 	}
-	for _, p := range dedupeSort(in.PublicPaths) {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO project_public_paths(project_id, pattern) VALUES(?, ?)`, id, p); err != nil {
-			return nil, err
-		}
+	if err := saveRules(ctx, tx, id, in.Rules); err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -1652,11 +1656,14 @@ func (s *Store) UpdateProject(ctx context.Context, id int64, in ProjectInput) (*
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := requireGroupsExist(ctx, tx, in.Groups); err != nil {
+	if err := requireGroupsExist(ctx, tx, append(ruleGroups(in.Rules), in.Groups...)); err != nil {
 		return nil, err
 	}
 	if in.GroupsMatch == "" {
 		in.GroupsMatch = MatchAny
+	}
+	if in.RestAccess == "" {
+		in.RestAccess = AccessGroups
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	res, err := tx.ExecContext(ctx, `
@@ -1664,11 +1671,11 @@ func (s *Store) UpdateProject(ctx context.Context, id int64, in ProjectInput) (*
 			name = ?, domain = ?, upstream = ?, enabled = ?, is_system_panel = 0,
 			auth_mode = ?, mtls_enabled = ?, sso_enabled = ?, token_enabled = ?,
 			groups_match = ?, proxy_secret = ?, note = ?, version = version + 1, updated_at = ?,
-			server_id = (SELECT id FROM servers WHERE name = ?)
+			server_id = (SELECT id FROM servers WHERE name = ?), rest_access = ?
 		WHERE id = ?`,
 		in.Name, legacyDomain(in), in.Upstream, boolInt(in.Enabled),
 		in.AuthMode, boolInt(in.MTLSEnabled), boolInt(in.SSOEnabled), boolInt(in.TokenEnabled),
-		in.GroupsMatch, in.ProxySecret, in.Note, now, in.Server, id,
+		in.GroupsMatch, in.ProxySecret, in.Note, now, in.Server, in.RestAccess, id,
 	)
 	if err != nil {
 		if isUniqueConstraint(err) {
@@ -1691,13 +1698,8 @@ func (s *Store) UpdateProject(ctx context.Context, id int64, in ProjectInput) (*
 			return nil, err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM project_public_paths WHERE project_id = ?`, id); err != nil {
+	if err := saveRules(ctx, tx, id, in.Rules); err != nil {
 		return nil, err
-	}
-	for _, p := range dedupeSort(in.PublicPaths) {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO project_public_paths(project_id, pattern) VALUES(?, ?)`, id, p); err != nil {
-			return nil, err
-		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -1827,11 +1829,11 @@ func (s *Store) getProjectWhere(ctx context.Context, where string, args ...any) 
 		SELECT id, name, upstream, enabled,
 			auth_mode, mtls_enabled, sso_enabled, token_enabled,
 			groups_match, proxy_secret, note, version, created_at, updated_at,
-			COALESCE(server_id, 0), COALESCE((SELECT name FROM servers WHERE id = server_id), '')
+			COALESCE(server_id, 0), COALESCE((SELECT name FROM servers WHERE id = server_id), ''), rest_access
 		FROM projects `+where, args...).Scan(
 		&p.ID, &p.Name, &p.Upstream, &en,
 		&p.AuthMode, &mtls, &sso, &tok,
-		&p.GroupsMatch, &p.ProxySecret, &p.Note, &p.Version, &ca, &ua, &p.ServerID, &p.Server,
+		&p.GroupsMatch, &p.ProxySecret, &p.Note, &p.Version, &ca, &ua, &p.ServerID, &p.Server, &p.RestAccess,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -1856,7 +1858,7 @@ func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
 		SELECT id, name, upstream, enabled,
 			auth_mode, mtls_enabled, sso_enabled, token_enabled,
 			groups_match, proxy_secret, note, version, created_at, updated_at,
-			COALESCE(server_id, 0), COALESCE((SELECT name FROM servers WHERE id = server_id), '')
+			COALESCE(server_id, 0), COALESCE((SELECT name FROM servers WHERE id = server_id), ''), rest_access
 		FROM projects ORDER BY lower(name), id`)
 	if err != nil {
 		return nil, err
@@ -1869,7 +1871,7 @@ func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
 		if err := rows.Scan(
 			&p.ID, &p.Name, &p.Upstream, &en,
 			&p.AuthMode, &mtls, &sso, &tok,
-			&p.GroupsMatch, &p.ProxySecret, &p.Note, &p.Version, &ca, &ua, &p.ServerID, &p.Server,
+			&p.GroupsMatch, &p.ProxySecret, &p.Note, &p.Version, &ca, &ua, &p.ServerID, &p.Server, &p.RestAccess,
 		); err != nil {
 			_ = rows.Close()
 			return nil, err
@@ -1930,24 +1932,10 @@ func (s *Store) hydrateProjectQ(ctx context.Context, q querier, p *Project) erro
 	}
 	_ = rows.Close()
 
-	prows, err := q.QueryContext(ctx, `SELECT pattern FROM project_public_paths WHERE project_id = ? ORDER BY pattern ASC`, p.ID)
-	if err != nil {
+	if p.Rules, err = listRules(ctx, q, p.ID); err != nil {
 		return err
 	}
-	p.PublicPaths = []string{}
-	for prows.Next() {
-		var pat string
-		if err := prows.Scan(&pat); err != nil {
-			_ = prows.Close()
-			return err
-		}
-		p.PublicPaths = append(p.PublicPaths, pat)
-	}
-	if err := prows.Err(); err != nil {
-		_ = prows.Close()
-		return err
-	}
-	_ = prows.Close()
+	p.PublicPaths = publicPaths(p.Rules)
 	return nil
 }
 

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -76,6 +77,7 @@ func newLab(t *testing.T) *lab {
 	l.Server = NewServer(Config{
 		DataDir: l.dir, ListenAddr: "127.0.0.1:18081", ListenPort: 18081, InternalSecret: "int-sec", BackendToken: "tok",
 	}, st, client, caddy.NewSyncer(caddyfile, l.managed, client, false), auth.NewVerifier(st, "int-sec"), nil)
+	l.Server.dns.answers = func(context.Context, netip.Addr) bool { return true }
 	l.caddyUp()
 	t.Cleanup(l.caddyDown)
 	must(l.syncNow(ctx))
@@ -358,7 +360,7 @@ func TestProjectAuditNamesEveryChange(t *testing.T) {
 	l.do(201, "POST", "/projects", appPublic)
 	l.do(200, "PUT", "/projects/App", `{"domain":"b.example.com","upstream":"127.0.0.1:3001","auth_mode":"protected","token_enabled":true,"groups":["ops"],"public_paths":["/api/*"]}`)
 	want := `project.update {"auth":{"from":"public","to":"token"},"domains":{"from":["app.example.com"],"to":["b.example.com"]},` +
-		`"groups":{"from":[],"to":["ops"]},"public_paths":{"from":[],"to":["/api/*"]},"upstream":{"from":"127.0.0.1:3000","to":"127.0.0.1:3001"}}`
+		`"groups":{"from":[],"to":["ops"]},"rules":{"from":[],"to":["/api/* anyone"]},"upstream":{"from":"127.0.0.1:3000","to":"127.0.0.1:3001"}}`
 	if a := l.lastAudit(); a != want {
 		t.Fatalf("audit\n%s\nwant\n%s", a, want)
 	}
@@ -460,6 +462,17 @@ func TestNewPortalIsWaitedFor(t *testing.T) {
 	}
 	if a := l.lastAudit(); a != `sso.active {"state":{"from":"waiting","to":"active"}}` {
 		t.Fatalf("audit %s", a)
+	}
+	// One that stops stays in use, but Aegis says so.
+	portal.Close()
+	silent := func() bool {
+		r := l.do(200, "GET", "/sso", "")
+		return r["state"] == "active" && strings.Contains(fmt.Sprint(r["reason"]), "Nothing answers")
+	}
+	for end := time.Now().Add(5 * portalEvery); !silent(); time.Sleep(200 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("nobody says that the portal is gone")
+		}
 	}
 	// Moving an active portal keeps it active, and what is not named.
 	r = l.do(200, "PUT", "/sso", `{"host":"login.example.com"}`)
@@ -631,4 +644,15 @@ func TestAuditOfOneTarget(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
+}
+
+func TestRulesOfPublicProject(t *testing.T) {
+	l, _ := newZoneLab(t)
+	rules := `"rules":[{"path":"/admin/*","access":"groups","groups":[]}]`
+	l.do(200, "PUT", "/domains/example.org", `{"dns":"manual"}`)
+	l.do(400, "POST", "/projects", `{"name":"a","domains":["a.example.org"],"upstream":"127.0.0.1:1","auth_mode":"public",`+rules+`}`)
+	l.do(201, "POST", "/projects", `{"name":"a","domains":["a.example.org"],"upstream":"127.0.0.1:1","auth_mode":"public"}`)
+	l.do(400, "PUT", "/projects/a", `{`+rules+`}`)
+	l.do(200, "PUT", "/projects/a", `{"auth_mode":"protected","sso_enabled":true,"rest_access":"anyone",`+rules+`}`)
+	l.do(200, "PUT", "/projects/a", `{"auth_mode":"public","rules":[]}`)
 }

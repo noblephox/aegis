@@ -38,8 +38,10 @@ pub fn declare_domains(
     .areas(area);
 
     let checking = ctx.state().domains_loading || ctx.state().check_domains;
-    let [add, _, check, _] = Layout::horizontal([
+    let [add, _, check, _, addresses, _] = Layout::horizontal([
         Constraint::Length(14),
+        Constraint::Length(1),
+        Constraint::Length(13),
         Constraint::Length(1),
         Constraint::Length(13),
         Constraint::Min(0),
@@ -64,6 +66,14 @@ pub fn declare_domains(
         )
         .on_press(|| Msg::CheckDomains),
         check,
+    );
+    nav_comp(
+        ctx,
+        nav,
+        2,
+        "dom_addresses",
+        styled_button("Addresses", ButtonVariant::Secondary).on_press(|| Msg::EditAddresses),
+        addresses,
     );
 
     let [left, right] =
@@ -197,7 +207,17 @@ fn declare_detail(
                     t.detail.clone(),
                     Style::default().fg(solve_readable_fg(theme.destructive, theme.surface, theme)),
                 )),
-                None => lines.push(Line::raw("Aegis keeps the records at Cloudflare.")),
+                None if d.auto_dns => {
+                    lines.push(Line::raw("Aegis keeps the records at Cloudflare."))
+                }
+                None => lines.push(Line::raw("At Cloudflare; you make the records.")),
+            }
+            if let Some(c) = &d.certificate {
+                let more = if c.detail.is_empty() { "" } else { ": " };
+                lines.push(Line::raw(format!(
+                    "Certificate through Cloudflare {}{more}{}",
+                    c.state, c.detail
+                )));
             }
             lines.push(Line::styled(format!("They lead to {ips}"), muted));
         }
@@ -228,7 +248,7 @@ fn declare_detail(
         nav,
         3,
         "dom_edit",
-        styled_button("Change DNS", ButtonVariant::Secondary).on_press(|| Msg::EditDomain),
+        styled_button("Edit Domain", ButtonVariant::Secondary).on_press(|| Msg::EditDomain),
         edit,
     );
     if !d.primary {

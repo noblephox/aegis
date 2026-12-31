@@ -121,7 +121,7 @@ export function EntityChip({
         aria-label={ariaLabel}
         data-slot="entity-chip"
         className={cn(
-          "inline-flex h-6 w-fit max-w-full min-w-0 items-center gap-1 rounded-md border border-border bg-pill bg-clip-border px-1.5 align-middle text-xs leading-4 font-medium whitespace-nowrap text-label-fg transition-[background-color,border-color] duration-150",
+          "inline-flex h-6 w-fit max-w-full min-w-0 items-center gap-1 rounded-md border border-pill-line bg-pill bg-clip-border px-1.5 align-middle text-xs leading-4 font-medium whitespace-nowrap text-foreground transition-[background-color,border-color] duration-150",
           muted && "border-dashed text-muted-foreground",
           className
         )}

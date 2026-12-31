@@ -2,8 +2,9 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { AtSignIcon, GlobeIcon, PlusIcon } from "lucide-react";
+import { AtSignIcon, GlobeIcon, PlusIcon, RefreshCwIcon } from "lucide-react";
 
+import { AddressesCard } from "@/app/(panel)/_components/addresses-card";
 import {
   DomainDialog,
   type Editing,
@@ -13,6 +14,7 @@ import {
   NAME_STATUS,
 } from "@/app/(panel)/_components/domain-status";
 import { useOpenNew } from "@/app/(panel)/_components/use-open-new";
+import { ActionButton } from "@/components/kit/action-button";
 import { DataTable, type Columns } from "@/components/kit/data-table";
 import { NameLine } from "@/components/kit/name-line";
 import { OverflowList } from "@/components/kit/overflow-list";
@@ -22,6 +24,7 @@ import { EmptyState } from "@/components/kit/states";
 import { StatusBadge, statusOf } from "@/components/kit/status-badge";
 import { Tag } from "@/components/kit/tag";
 import { Button } from "@/components/ui/button";
+import { toast } from "@/components/ui/toast";
 import { usePoll } from "@/hooks/use-poll";
 import {
   aegisApi,
@@ -31,9 +34,18 @@ import {
 } from "@/lib/aegis-api";
 import { plural } from "@/lib/format";
 import { domainHref, domainState, projectsOf } from "@/lib/names";
+import { plainReason } from "@/lib/plain-error";
+
+/** For a phone, in words: the portal is no project. */
+function usedBy(d: AegisDomain) {
+  const projects = new Set(d.hosts.map((h) => h.project).filter(Boolean)).size;
+  const portal = d.hosts.some((h) => !h.project);
+  if (projects === 0) return portal ? "SSO portal" : "No projects";
+  return plural(projects, "project") + (portal ? " and SSO portal" : "");
+}
 
 const dnsOf = (d: AegisDomain) =>
-  d.dns === "cloudflare" ? "Cloudflare" : "By hand";
+  d.dns === "cloudflare" && d.auto_dns !== false ? "Cloudflare" : "By hand";
 
 export function DomainsScreen({
   initial,
@@ -54,6 +66,14 @@ export function DomainsScreen({
   if (poll.data && poll.requestedAt && poll.requestedAt > own.at)
     setOwn({ data: poll.data, at: poll.requestedAt });
   const { data } = own;
+  async function refresh() {
+    const at = Date.now();
+    try {
+      setOwn({ data: await aegisApi.domainsList(true), at });
+    } catch (err) {
+      toast.add({ type: "error", title: plainReason(err) });
+    }
+  }
 
   // A dialog with typed text goes one step back in the history as it closes,
   // which would undo opening the new domain: it is opened after that.
@@ -134,12 +154,36 @@ export function DomainsScreen({
       <PageHeader
         title="Domains"
         actions={
-          <Button onClick={() => setAdding({ domain: null })}>
-            <PlusIcon aria-hidden />
-            Add domain
-          </Button>
+          <div className="flex items-center gap-2">
+            <ActionButton
+              variant="outline"
+              icon={<RefreshCwIcon aria-hidden />}
+              onAction={refresh}
+            >
+              Refresh
+            </ActionButton>
+            <Button onClick={() => setAdding({ domain: null })}>
+              <PlusIcon aria-hidden />
+              Add domain
+            </Button>
+          </div>
         }
       />
+
+      {data.addresses ? (
+        <AddressesCard
+          addresses={data.addresses}
+          onSaved={(addresses) => {
+            setOwn({ data: { ...data, addresses }, at: Date.now() });
+            // The names may lead here now, or no longer.
+            const at = Date.now();
+            void aegisApi
+              .domainsList()
+              .then((fresh) => setOwn({ data: fresh, at }))
+              .catch(() => {});
+          }}
+        />
+      ) : null}
 
       <DataTable
         urlState
@@ -153,13 +197,7 @@ export function DomainsScreen({
           <PhoneRow
             name={d.name}
             badge={<StatusBadge look={DOMAIN_STATUS[domainState(d)]} />}
-            facts={[
-              dnsOf(d),
-              projectsOf(d).length > 0
-                ? plural(projectsOf(d).length, "project")
-                : "No projects",
-              ...(d.primary ? ["Primary"] : []),
-            ]}
+            facts={[dnsOf(d), usedBy(d), ...(d.primary ? ["Primary"] : [])]}
           />
         )}
         sortOptions={[]}

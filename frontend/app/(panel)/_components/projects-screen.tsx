@@ -35,6 +35,7 @@ import {
   type DomainsResponse,
   type ExternalSite,
 } from "@/lib/aegis-api";
+import { groupsOf } from "@/lib/path-rules";
 import { plainReason } from "@/lib/plain-error";
 import { projectState, type ProjectState } from "@/lib/project-state";
 
@@ -110,7 +111,7 @@ function ProjectPhoneRow({ row }: { row: ProjectRow }) {
     ...(p.sso_enabled ? ["SSO"] : []),
     ...(p.token_enabled ? ["Token"] : []),
   ].join(", ");
-  const groups = p.groups.join(", ");
+  const groups = groupsOf(p).join(", ");
   return (
     <PhoneRow
       name={p.name}
@@ -122,6 +123,7 @@ function ProjectPhoneRow({ row }: { row: ProjectRow }) {
         ...(p.auth_mode === "public"
           ? ["Public"]
           : [
+              ...(p.rest_access === "anyone" ? ["Partly public"] : []),
               !groups
                 ? "No groups"
                 : p.groups_match === "all" && p.groups.length > 1
@@ -179,7 +181,7 @@ export function ProjectsScreen({
   const groupOptions = useMemo(() => {
     const counts = new Map<string, number>();
     for (const p of managed) {
-      for (const g of p.groups) {
+      for (const g of groupsOf(p)) {
         counts.set(g, (counts.get(g) ?? 0) + 1);
       }
     }
@@ -231,14 +233,15 @@ export function ProjectsScreen({
         if (!matchesAuth) return false;
       }
       if (groupFilters.length > 0) {
-        if (!p || !groupFilters.some((g) => p.groups.includes(g))) return false;
+        if (!p || !groupFilters.some((g) => groupsOf(p).includes(g)))
+          return false;
       }
       if (!q) return true;
       return (
         r.name.toLowerCase().includes(q) ||
         r.domains.some((d) => d.toLowerCase().includes(q)) ||
         r.upstream.toLowerCase().includes(q) ||
-        (p?.groups.some((g) => g.toLowerCase().includes(q)) ?? false)
+        (p ? groupsOf(p).some((g) => g.toLowerCase().includes(q)) : false)
       );
     });
   }, [allRows, query, authFilters, groupFilters, statusFilter]);
@@ -393,6 +396,7 @@ export function ProjectsScreen({
               {p.mtls_enabled ? <Tag>mTLS</Tag> : null}
               {p.sso_enabled ? <Tag>SSO</Tag> : null}
               {p.token_enabled ? <Tag>Token</Tag> : null}
+              {p.rest_access === "anyone" ? <Tag>Partly public</Tag> : null}
             </div>
           );
         },
@@ -406,12 +410,13 @@ export function ProjectsScreen({
           if (!p || p.auth_mode === "public") {
             return <span className="text-muted-foreground">—</span>;
           }
-          if (p.groups.length === 0) {
+          const groups = groupsOf(p);
+          if (groups.length === 0) {
             return <Tag variant="dashed">None</Tag>;
           }
           return (
-            <OverflowList lines={1} noun="groups" texts={p.groups}>
-              {p.groups.map((g) => (
+            <OverflowList lines={1} noun="groups" texts={groups}>
+              {groups.map((g) => (
                 <Tag key={g} mono>
                   {g}
                 </Tag>

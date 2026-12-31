@@ -35,7 +35,8 @@ const wiki: AegisProject = {
   token_enabled: false,
   groups: ["ops"],
   groups_match: "any",
-  public_paths: [],
+  rules: [],
+  rest_access: "groups",
   note: "",
   version: 3,
   created_at: "2026-12-01T00:00:00Z",
@@ -51,6 +52,8 @@ const names: DomainsResponse = {
       name: "example.com",
       primary: true,
       dns: "manual",
+      auto_dns: true,
+      certificates: "port80",
       hosts: [
         { host: "wiki.example.com", project: "wiki", state: "ok" },
         { host: "shop.example.com", project: "shop", state: "ok" },
@@ -60,6 +63,8 @@ const names: DomainsResponse = {
       name: "example.org",
       primary: false,
       dns: "manual",
+      auto_dns: true,
+      certificates: "port80",
       hosts: [{ host: "docs.example.org", project: "wiki", state: "ok" }],
     },
   ],
@@ -114,7 +119,7 @@ const show = (initial = wiki, panelId = 1) =>
       initial={initial}
     />,
   );
-const type = (label: string, value: string) =>
+const type = (label: string | RegExp, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const pickDomain = (name: string) => {
   if (!screen.queryByRole("listbox"))
@@ -127,7 +132,7 @@ const press = (name: string) =>
 describe("the project form", () => {
   it("sends only what was changed, with the version it started from", async () => {
     show();
-    type("Note", "hello");
+    type(/^Note/, "hello");
     press("Save");
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0].body).toEqual({ note: "hello", version: 3 });
@@ -166,7 +171,7 @@ describe("the project form", () => {
 
   it("says why it offers no name, and adds a domain over the form", async () => {
     show();
-    type("Note", "typed");
+    type(/^Note/, "typed");
     fireEvent.click(screen.getByLabelText("Domains"));
     fireEvent.change(screen.getByRole("searchbox"), {
       target: { value: "wiki.example.net" },
@@ -177,7 +182,9 @@ describe("the project form", () => {
     expect(screen.getByLabelText<HTMLInputElement>("Domain").value).toBe(
       "example.net",
     );
-    expect(screen.getByLabelText<HTMLInputElement>("Note").value).toBe("typed");
+    expect(screen.getByLabelText<HTMLInputElement>(/^Note/).value).toBe(
+      "typed",
+    );
   });
 
   it("can do without domains", async () => {
@@ -225,7 +232,7 @@ describe("the project form", () => {
 
   it("disables with nothing else", async () => {
     show();
-    type("Note", "not saved");
+    type(/^Note/, "not saved");
     press("Disable");
     fireEvent.click(
       await screen.findByRole("button", { name: "Disable project" }),
@@ -241,13 +248,15 @@ describe("the project form", () => {
         ? { status: 409, body: { detail: "changed", code: "changed" } }
         : { body: { project: theirs } };
     show();
-    type("Note", "hello");
+    type(/^Note/, "hello");
     press("Save");
     // The bar is drawn outside the form.
     await screen.findByText(
-      /someone else changed this project meanwhile \(mTLS\)/,
+      /someone else changed this project meanwhile\. New here: mTLS\./,
     );
-    expect(screen.getByLabelText<HTMLInputElement>("Note").value).toBe("hello");
+    expect(screen.getByLabelText<HTMLInputElement>(/^Note/).value).toBe(
+      "hello",
+    );
     // Once the first save has let go of the button.
     await waitFor(() => {
       if (sent.length < 2) press("Save");
@@ -277,9 +286,9 @@ describe("the project form", () => {
     show();
     type("Name", "Wiki 2");
     press("Save");
-    type("Note", "typed later");
+    type(/^Note/, "typed later");
     await screen.findByText("1 change");
-    expect(screen.getByLabelText<HTMLInputElement>("Note").value).toBe(
+    expect(screen.getByLabelText<HTMLInputElement>(/^Note/).value).toBe(
       "typed later",
     );
     expect(screen.getByLabelText<HTMLInputElement>("Name").value).toBe(
@@ -304,7 +313,7 @@ describe("the project form", () => {
         ? { status: 504, body: {} }
         : { body: { project: { ...wiki, note: "hello", version: 4 } } };
     show();
-    type("Note", "hello");
+    type(/^Note/, "hello");
     press("Save");
     await screen.findByText("No changes yet", {}, { timeout: 3000 });
     expect(screen.queryByText(/may or may not/)).toBeNull();
@@ -316,7 +325,7 @@ describe("the project form", () => {
         ? { status: 409, body: { detail: "changed", code: "changed" } }
         : { body: { project: { ...wiki, note: "hello", version: 4 } } };
     show();
-    type("Note", "hello");
+    type(/^Note/, "hello");
     press("Save");
     await screen.findByText("No changes yet");
     expect(screen.queryByText(/someone else/)).toBeNull();
@@ -324,10 +333,149 @@ describe("the project form", () => {
 
   it("says why an older Aegis cannot take a save", async () => {
     show({ ...wiki, version: undefined as unknown as number });
-    type("Note", "hello");
+    type(/^Note/, "hello");
     press("Save");
     await screen.findByText(/older than this panel, so nothing was changed/);
     expect(sent).toHaveLength(0);
-    expect(screen.getByLabelText<HTMLInputElement>("Note").value).toBe("hello");
+    expect(screen.getByLabelText<HTMLInputElement>(/^Note/).value).toBe(
+      "hello",
+    );
+  });
+
+  const groups = (...names: string[]) =>
+    names.map((name) => ({
+      name,
+      description: "",
+      default_users: false,
+      default_projects: name === "everyone",
+      user_count: 0,
+      project_count: 0,
+      created_at: "2026-12-01T00:00:00Z",
+    }));
+  const pathOf = (i: number) =>
+    screen.getAllByLabelText<HTMLInputElement>("Path")[i];
+  const typePath = (i: number, value: string) =>
+    fireEvent.change(pathOf(i), { target: { value } });
+
+  it("sends the paths in their order", async () => {
+    const rule = (path: string, ...names: string[]) => ({
+      path,
+      access: "groups" as const,
+      groups: names,
+    });
+    show({ ...wiki, rules: [rule("/a/*", "ops"), rule("/b/*", "dev")] });
+    fireEvent.keyDown(screen.getByRole("button", { name: "Move /b/*" }), {
+      key: "ArrowUp",
+    });
+    press("Add path");
+    typePath(2, " /healthz ");
+    fireEvent.click(screen.getAllByRole("radio", { name: "Anyone" })[2]);
+    press("Save");
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0].body).toEqual({
+      rules: [
+        rule("/b/*", "dev"),
+        rule("/a/*", "ops"),
+        { path: "/healthz", access: "anyone", groups: [] },
+      ],
+      version: 3,
+    });
+  });
+
+  it("puts paths together that two people added", async () => {
+    const theirs = {
+      ...wiki,
+      version: 4,
+      groups: ["ops", "qa"],
+      rules: [{ path: "/theirs/*", access: "groups" as const, groups: ["qa"] }],
+    };
+    answer = (method) =>
+      method === "PUT"
+        ? { status: 409, body: { detail: "changed", code: "changed" } }
+        : { body: { project: theirs } };
+    show();
+    press("Add path");
+    typePath(0, "/mine/*");
+    press("Save");
+    await screen.findByText(/New here: \/theirs\/\* added, Allowed groups\./);
+    expect([pathOf(0).value, pathOf(1).value]).toEqual([
+      "/mine/*",
+      "/theirs/*",
+    ]);
+    await waitFor(() => {
+      // The form that the test before left dirty may still ask in jsdom.
+      if (sent.length < 2)
+        fireEvent.click(
+          screen.getByRole("button", { name: "Save", hidden: true }),
+        );
+      expect(sent).toHaveLength(2);
+    });
+    const body = sent[1].body as {
+      rules: { path: string }[];
+      groups?: string[];
+    };
+    expect(body.rules.map((r) => r.path)).toEqual(["/mine/*", "/theirs/*"]);
+    expect(body.groups).toBeUndefined();
+  });
+
+  it("goes to a wrong path, and warns quietly of one that never counts", async () => {
+    show();
+    press("Add path");
+    press("Add path");
+    typePath(0, "/api/*");
+    typePath(1, "/api/x");
+    screen.getByText("Never used: /api/* above already takes it.");
+    typePath(1, "api");
+    press("Save");
+    await screen.findByText("Start the path with /");
+    expect(document.activeElement).toBe(pathOf(1));
+    expect(sent).toHaveLength(0);
+  });
+
+  it("says that Aegis left the paths out when it does not know them", async () => {
+    const old = { ...wiki, version: 4 } as Partial<AegisProject>;
+    delete old.rules;
+    answer = () => ({ body: { project: old } });
+    show();
+    press("Add path");
+    typePath(0, "/api/*");
+    press("Save");
+    await screen.findByText(/Saved, but without the access by path/);
+  });
+
+  it("starts a new project with the groups that every new one gets", async () => {
+    render(
+      <ProjectFormScreen
+        serverDomain="example.com"
+        panelId={1}
+        names={names}
+        ssoEnabled
+        availableGroups={groups("everyone", "ops")}
+        operator={null}
+      />,
+    );
+    type("Name", "Shop");
+    type("Upstream", "127.0.0.1:3000");
+    press("Create");
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0].body).toMatchObject({
+      groups: ["everyone"],
+      rules: [],
+      rest_access: "groups",
+    });
+  });
+
+  it("shows the secret of the .env only when asked", async () => {
+    const env = ["AUTH_MODE=headers", "PROXY_SECRET=<hidden>"];
+    answer = () => ({
+      body: { project: { ...wiki, env: [env[0], "PROXY_SECRET=made-up"] } },
+    });
+    show({ ...wiki, env });
+    press("Show .env");
+    await screen.findByText(/PROXY_SECRET=••••/);
+    expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
+    press("Show secret");
+    await screen.findByText(/PROXY_SECRET=made-up/);
+    screen.getByRole("button", { name: "Copy" });
   });
 });

@@ -11,6 +11,7 @@ import { DomainDetailScreen } from "@/app/(panel)/_components/domain-detail-scre
 import { DomainsScreen } from "@/app/(panel)/_components/domains-screen";
 import { ServersScreen } from "@/app/(panel)/_components/servers-screen";
 import type {
+  Addresses,
   AegisProject,
   DomainDetail,
   DomainsResponse,
@@ -38,6 +39,8 @@ const domains: DomainsResponse = {
       name: "example.com",
       primary: true,
       dns: "manual",
+      auto_dns: true,
+      certificates: "port80",
       hosts: [
         {
           host: "wiki.example.com",
@@ -47,7 +50,14 @@ const domains: DomainsResponse = {
         },
       ],
     },
-    { name: "example.org", primary: false, dns: "cloudflare", hosts: [] },
+    {
+      name: "example.org",
+      primary: false,
+      dns: "cloudflare",
+      auto_dns: true,
+      certificates: "port80",
+      hosts: [],
+    },
   ],
   other_hosts: [],
   server_ips: ["203.0.113.5"],
@@ -126,7 +136,7 @@ describe("the domains page", () => {
     fireEvent.change(await screen.findByLabelText("Domain"), {
       target: { value: "Example.net." },
     });
-    fireEvent.click(screen.getByText("Aegis, at Cloudflare"));
+    fireEvent.click(screen.getByText("Aegis makes them"));
     const add = () => {
       const all = screen.getAllByRole("button", { name: "Add domain" });
       fireEvent.click(all[all.length - 1]);
@@ -143,6 +153,64 @@ describe("the domains page", () => {
       method: "PUT",
       path: "/api/domains/example.net",
       body: { dns: "cloudflare", token: "cf-secret" },
+    });
+  });
+});
+
+describe("this server's addresses", () => {
+  const found: Addresses = {
+    ipv4: {
+      mode: "auto",
+      address: "",
+      found: "203.0.113.5",
+      check: { state: "here", detail: "" },
+    },
+    ipv6: {
+      mode: "auto",
+      address: "",
+      found: "",
+      check: { state: "unconfirmed", detail: "" },
+    },
+  };
+  it("changes one family, once its address looks right", async () => {
+    answer = (path) =>
+      path.endsWith("/addresses")
+        ? {
+            ...found,
+            ipv6: {
+              mode: "set",
+              address: "2001:db8::1",
+              found: "",
+              check: {
+                state: "other",
+                detail: "Another server answers there.",
+              },
+            },
+          }
+        : { ...domains, addresses: undefined };
+    render(
+      <DomainsScreen
+        initial={{ ...domains, addresses: found }}
+        projectIds={{}}
+      />,
+    );
+    screen.getByText("Leads here");
+    screen.getByText("None found");
+    fireEvent.click(screen.getAllByRole("radio", { name: "Set" })[1]);
+    const field = screen
+      .getAllByLabelText("IPv6 address")
+      .find((el) => el.tagName === "INPUT")!;
+    fireEvent.change(field, { target: { value: "203.0.113.9" } });
+    press("Save");
+    await screen.findByText("Enter an address like 2001:db8::10");
+    expect(sent).toHaveLength(0);
+    fireEvent.change(field, { target: { value: "2001:db8::1" } });
+    await waitFor(() => {
+      // Once the first press has let go of the button.
+      if (sent.length === 0) press("Save");
+      expect(sent[0]?.body).toEqual({
+        ipv6: { mode: "set", address: "2001:db8::1" },
+      });
     });
   });
 });
@@ -192,6 +260,46 @@ describe("the page of a domain", () => {
       path: "/api/domains/example.com",
       body: { dns: "cloudflare", token: "cf-secret", new: false },
     });
+  });
+
+  it("changes who makes the records and where certificates come from", async () => {
+    const domain = connected("ok");
+    answer = (path) =>
+      path.endsWith("/example.org") ? detail({ domain }) : domains;
+    render(<DomainDetailScreen initial={detail({ domain })} projectIds={{}} />);
+    fireEvent.click(screen.getByRole("radio", { name: "By hand" }));
+    // One at a time: the next goes out when the answer is there.
+    fireEvent.click(screen.getByRole("radio", { name: "Cloudflare" }));
+    await waitFor(() =>
+      expect(sent[0]?.body).toEqual({
+        dns: "cloudflare",
+        new: false,
+        auto_dns: false,
+      }),
+    );
+    await waitFor(() =>
+      expect(sent[1]?.body).toEqual({
+        dns: "cloudflare",
+        new: false,
+        certificates: "cloudflare",
+      }),
+    );
+  });
+
+  it("shows the domain anew when somebody else changed it", async () => {
+    const domain = connected("ok");
+    vi.mocked(fetch).mockImplementation(async (_, init) =>
+      init?.method === "PUT"
+        ? Response.json(
+            { detail: "Somebody else changed this domain meanwhile." },
+            { status: 409 },
+          )
+        : Response.json(detail({ domain: { ...domain, auto_dns: false } })),
+    );
+    render(<DomainDetailScreen initial={detail({ domain })} projectIds={{}} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Port 80" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Cloudflare" }));
+    await screen.findByText("Make one for each name yourself.");
   });
 
   it("shows every record, and who made it", () => {
@@ -250,6 +358,15 @@ describe("domainState", () => {
     ["partly", { ...d[0], hosts: [host("ok"), host("wrong")] }],
     ["ok", { ...d[0], hosts: [host("ok"), host("off")] }],
     ["unused", { ...d[0], hosts: [host("off")] }],
+    [
+      "certificate",
+      {
+        ...d[0],
+        certificates: "cloudflare" as const,
+        certificate: { state: "failed" as const, detail: "", not_after: null },
+        hosts: [host("ok")],
+      },
+    ],
     [
       "refused",
       {

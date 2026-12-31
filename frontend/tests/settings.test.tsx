@@ -114,7 +114,8 @@ describe("settings", () => {
     ssoNow = { ...sso, host: "login.example.com" };
     show();
     fireEvent.click(screen.getByRole("button", { name: "Show .env" }));
-    await screen.findByText("PORT=3200");
+    // In a popup, the secret hidden until it is asked for.
+    await screen.findByText(/PORT=3200/);
     expect(asked).toEqual(["GET /api/sso?reveal_secret=1"]);
     expect(
       screen.getByLabelText<HTMLInputElement>("Portal hostname").value,

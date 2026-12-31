@@ -28,6 +28,7 @@ export const dynamic = "force-dynamic";
 
 const NAV: NavGroup[] = [
   {
+    label: "Panel",
     items: [
       {
         href: "/",

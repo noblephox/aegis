@@ -1,4 +1,7 @@
-export type CheckedField = "name" | "domains" | "upstream";
+import type { PathRule } from "@/lib/aegis-api";
+import { listProblem, ruleProblems } from "@/lib/path-rules";
+
+export type CheckedField = "name" | "domains" | "upstream" | "rules";
 
 const LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
 const DOMAIN = new RegExp(`^${LABEL}(?:\\.${LABEL})+\\.?$`, "i");
@@ -14,6 +17,9 @@ export function projectProblems(draft: {
   name: string;
   domains: string[];
   upstream: string;
+  auth_mode: "public" | "protected";
+  rules: PathRule[];
+  rest_access: PathRule["access"];
 }): Partial<Record<CheckedField, string>> {
   const problems: Partial<Record<CheckedField, string>> = {};
   const name = draft.name.trim();
@@ -31,5 +37,11 @@ export function projectProblems(draft: {
     problems.upstream = "End it with the app's port, like 127.0.0.1:3000";
   else if (Number(address[2]) < 1 || Number(address[2]) > 65535)
     problems.upstream = "The port must be from 1 to 65535";
+
+  if (draft.auth_mode === "protected") {
+    const wrong = [...ruleProblems(draft.rules).values()][0];
+    const rules = wrong ?? listProblem(draft);
+    if (rules) problems.rules = rules;
+  }
   return problems;
 }

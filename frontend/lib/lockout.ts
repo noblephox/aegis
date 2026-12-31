@@ -62,7 +62,14 @@ export type ProjectDraft = {
   sso_enabled: boolean;
   token_enabled: boolean;
   groups: readonly string[];
+  /** Everything but the paths with their own rule. */
+  rest_access: "groups" | "anyone";
 };
+
+/** Nobody has to sign in for it, but maybe for some of its paths. */
+export const isOpen = (
+  p: Pick<ProjectDraft, "auth_mode" | "rest_access">,
+): boolean => p.auth_mode === "public" || p.rest_access === "anyone";
 
 /** Saving `next` as the panel project. */
 export function projectLockout(
@@ -77,7 +84,7 @@ export function projectLockout(
     );
     return reasons;
   }
-  if (next.auth_mode === "public") return reasons;
+  if (isOpen(next)) return reasons;
   if (!overlaps(op.groups, next.groups)) {
     reasons.push(
       next.groups.length === 0

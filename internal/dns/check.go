@@ -89,17 +89,28 @@ func recordFor(ip netip.Addr) string {
 	return "AAAA"
 }
 
-// Hint is the record that a person has to make.
+// Hint names the records that a person has to make.
 func Hint(host string, ips []netip.Addr) string {
 	if len(ips) == 0 {
 		return "Point it at this server's public address."
 	}
-	return fmt.Sprintf("Make this DNS record: %s  %s  %s", host, recordFor(ips[0]), ips[0])
+	records := make([]string, len(ips))
+	for i, ip := range ips {
+		records[i] = fmt.Sprintf("%s  %s  %s", host, recordFor(ip), ip)
+	}
+	if len(records) == 1 {
+		return "Make this DNS record: " + records[0]
+	}
+	return "Make these DNS records: " + strings.Join(records, " and ")
 }
 
 // Lookup is net.DefaultResolver.LookupNetIP, or a stand-in in tests.
 var Lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
-	return net.DefaultResolver.LookupNetIP(ctx, "ip", host+".")
+	r := net.DefaultResolver
+	if nameServer != "" {
+		r = askOnly(nameServer)
+	}
+	return r.LookupNetIP(ctx, "ip", host+".")
 }
 
 // Check looks a name up, as a visitor would.
@@ -131,39 +142,49 @@ func Check(ctx context.Context, host string, ips []netip.Addr) State {
 // MadeBy reports whether the Aegis with this mark made the record.
 func MadeBy(r Record, mark string) bool { return r.Comment == markWord+mark }
 
-// Sync makes the records of a zone lead here: hosts get one, and records that
-// Aegis made for others go. Records it did not make are never touched. mark
-// is different for every Aegis.
-func Sync(ctx context.Context, cf Cloudflare, zone, domain, mark string, hosts []string, ips []netip.Addr) map[string]State {
+// Sync makes the records of a zone lead here: hosts get one for each of ips,
+// and records that Aegis made for other names or addresses go. Records it did
+// not make are never touched. leave are the types ("A", "AAAA") whose address
+// is not known right now: those records stay as they are. mark is different
+// for every Aegis.
+func Sync(ctx context.Context, cf Cloudflare, zone, domain, mark string, hosts []string, ips []netip.Addr, leave []string) map[string]State {
 	out := map[string]State{}
-	all := func(s State) map[string]State {
+	have, err := removeOthers(ctx, cf, zone, domain, mark, hosts)
+	if err != nil {
 		for _, h := range hosts {
-			out[h] = s
+			out[h] = State{Failed, err.Error()}
 		}
 		return out
 	}
-	have, err := removeOthers(ctx, cf, zone, domain, mark, hosts)
-	if err != nil {
-		return all(State{Failed, err.Error()})
-	}
-	if len(ips) == 0 {
-		return all(State{Unknown, "This server could not find out its own public address."})
-	}
-	want := Record{Type: recordFor(ips[0]), Content: ips[0].String(), TTL: ownTTL, Comment: markWord + mark}
 	for _, h := range hosts {
-		out[h] = syncHost(ctx, cf, zone, h, have[h], want, ips)
+		out[h] = syncHost(ctx, cf, zone, h, markWord+mark, have[h], ips, leave)
 	}
 	return out
 }
 
 // Clear deletes every record that Aegis made for a domain.
 func Clear(ctx context.Context, cf Cloudflare, zone, domain, mark string) error {
-	_, err := removeOthers(ctx, cf, zone, domain, mark, nil)
-	return err
+	all, err := cf.AllRecords(ctx, zone, nil)
+	if err != nil {
+		return err
+	}
+	return cf.deleteOwn(ctx, zone, domain, mark, all, func(Record) bool { return true })
 }
 
-// removeOthers deletes the records that Aegis made for other names than
-// hosts, and returns all address records by name, read in one go.
+func (c Cloudflare) deleteOwn(ctx context.Context, zone, domain, mark string, all []Record, which func(Record) bool) error {
+	for _, r := range all {
+		under := r.Name == domain || strings.HasSuffix(r.Name, "."+domain)
+		if MadeBy(r, mark) && under && which(r) {
+			if err := c.Delete(ctx, zone, r.ID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// removeOthers deletes the address records that Aegis made for other names
+// than hosts, and returns all address records by name, read in one go.
 func removeOthers(ctx context.Context, cf Cloudflare, zone, domain, mark string, hosts []string) (map[string][]Record, error) {
 	all, err := cf.Records(ctx, zone, nil)
 	if err != nil {
@@ -172,23 +193,17 @@ func removeOthers(ctx context.Context, cf Cloudflare, zone, domain, mark string,
 	byName := map[string][]Record{}
 	for _, r := range all {
 		byName[r.Name] = append(byName[r.Name], r)
-		under := r.Name == domain || strings.HasSuffix(r.Name, "."+domain)
-		if MadeBy(r, mark) && under && !slices.Contains(hosts, r.Name) {
-			if err := cf.Delete(ctx, zone, r.ID); err != nil {
-				return nil, err
-			}
-		}
 	}
-	return byName, nil
+	return byName, cf.deleteOwn(ctx, zone, domain, mark, all, func(r Record) bool { return !slices.Contains(hosts, r.Name) })
 }
 
-func syncHost(ctx context.Context, cf Cloudflare, zone, host string, have []Record, want Record, ips []netip.Addr) State {
-	want.Name = host
-	var own []Record
-	theirs, here := []string{}, false
+func syncHost(ctx context.Context, cf Cloudflare, zone, host, comment string, have []Record, ips []netip.Addr, leave []string) State {
+	own := map[string][]Record{} // by type
+	here := map[string]bool{}    // types that somebody else's record covers
+	theirs := []string{}
 	for _, r := range have {
-		if r.Comment == want.Comment {
-			own = append(own, r)
+		if r.Comment == comment {
+			own[r.Type] = append(own[r.Type], r)
 			continue
 		}
 		ip, _ := netip.ParseAddr(r.Content)
@@ -196,30 +211,51 @@ func syncHost(ctx context.Context, cf Cloudflare, zone, host string, have []Reco
 		case r.Proxied:
 			theirs = append(theirs, r.Type+" "+r.Content+" (proxied by Cloudflare)")
 		case slices.Contains(ips, ip):
-			here = true
+			here[r.Type] = true
+		case slices.Contains(leave, r.Type): // nobody can say now where it leads
 		default:
 			theirs = append(theirs, r.Type+" "+r.Content)
 		}
 	}
-	if len(theirs) > 0 {
-		return State{Wrong, "It has a record that Aegis did not make: " + strings.Join(theirs, ", ") + ". Delete that one at Cloudflare, and Aegis makes the right one."}
-	}
-	for i, r := range own {
-		if here || i > 0 {
-			if err := cf.Delete(ctx, zone, r.ID); err != nil {
-				return State{Failed, err.Error()}
-			}
+	var gone []Record
+	wanted := slices.Clone(leave)
+	for _, ip := range ips {
+		want := Record{Type: recordFor(ip), Name: host, Content: ip.String(), TTL: ownTTL, Comment: comment}
+		wanted = append(wanted, want.Type)
+		if len(theirs) > 0 {
 			continue
 		}
-		want.ID = r.ID
-		if r.Type == want.Type && r.Content == want.Content && !r.Proxied {
-			here = true
+		mine := own[want.Type]
+		switch {
+		case here[want.Type]:
+			gone = append(gone, mine...)
+			continue
+		case len(mine) > 0:
+			want.ID = mine[0].ID
+			gone = append(gone, mine[1:]...)
+			if mine[0].Content == want.Content && !mine[0].Proxied {
+				continue
+			}
 		}
-	}
-	if !here {
 		if err := cf.Save(ctx, zone, want); err != nil {
 			return State{Failed, err.Error()}
 		}
+	}
+	for kind, records := range own {
+		if !slices.Contains(wanted, kind) { // this server does not use such an address
+			gone = append(gone, records...)
+		}
+	}
+	for _, r := range gone {
+		if err := cf.Delete(ctx, zone, r.ID); err != nil {
+			return State{Failed, err.Error()}
+		}
+	}
+	switch {
+	case len(ips) == 0:
+		return State{Unknown, "This server could not find out its own public address."}
+	case len(theirs) > 0:
+		return State{Wrong, "It has a record that Aegis did not make: " + strings.Join(theirs, ", ") + ". Delete that one at Cloudflare, and Aegis makes the right one."}
 	}
 	return State{State: OK}
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/noblephox/aegis/internal/caddy"
+	"github.com/noblephox/aegis/internal/certs"
 	"github.com/noblephox/aegis/internal/dns"
 	"github.com/noblephox/aegis/internal/logging"
 	"github.com/noblephox/aegis/internal/store"
@@ -34,15 +35,20 @@ const (
 type dnsBoard struct {
 	run    sync.Mutex // one round at a time
 	mu     sync.Mutex
-	ips    []netip.Addr
-	ip4    netip.Addr // the last IPv4 address, seen at ip4At
-	ip4At  time.Time
+	ips    []netip.Addr // in use
 	states map[string]dns.State
 	tokens map[string]dns.Access // of the domains at Cloudflare
 	at     time.Time
 	behind bool            // a look runs that nobody waits for
 	held   map[string]bool // names that Caddy does not have yet
 	asked  chan struct{}
+
+	families   [2]family               // IPv4 and IPv6; last and at are held by run, check by mu
+	found      [2]netip.Addr           // seen from outside
+	checkedFor [2]store.AddressSetting // what check in families was made for
+
+	leadsHere func(ctx context.Context, ip netip.Addr, name string) dns.State
+	answers   func(ctx context.Context, ip netip.Addr) bool
 	// for tests
 	cloudflare string
 	publicIPs  func(context.Context) []netip.Addr
@@ -89,7 +95,8 @@ func (s *Server) dnsSoon() {
 // holdNew keeps names that a change adds at Cloudflare from Caddy until they
 // are known there (known are those from before the change): it asks for a certificate as soon as it gets a name, and
 // after a failure only again a minute later. The caller holds syncMu, and
-// calls settle when the change is saved or has failed.
+// calls settle when the change is saved or has failed. A name that nobody
+// makes a record for, or that has a certificate, need not wait.
 func (s *Server) holdNew(ctx context.Context, t *store.Store, known []hostInUse) (settle func(saved bool), adds bool, err error) {
 	domains, err := t.ListDomains(ctx)
 	if err != nil {
@@ -99,6 +106,7 @@ func (s *Server) holdNew(ctx context.Context, t *store.Store, known []hostInUse)
 	if err != nil {
 		return nil, false, err
 	}
+	have := caddy.RenderParams{Certificates: s.certificatesInUse(domains)}
 	b := &s.dns
 	added := map[string]string{} // name to domain
 	b.mu.Lock()
@@ -106,7 +114,7 @@ func (s *Server) holdNew(ctx context.Context, t *store.Store, known []hostInUse)
 	for _, n := range next {
 		d := store.DomainOf(domains, n.Host)
 		// The portal's own site is not held: setting it up waits for it anyway.
-		if n.Project == "" || d == nil || d.DNS != store.DNSCloudflare || slices.ContainsFunc(known, func(k hostInUse) bool { return k.Host == n.Host }) {
+		if n.Project == "" || d == nil || d.DNS != store.DNSCloudflare || !d.AutoDNS || have.Covers(n.Host) || slices.ContainsFunc(known, func(k hostInUse) bool { return k.Host == n.Host }) {
 			continue
 		}
 		added[n.Host] = d.Name
@@ -129,13 +137,7 @@ func (s *Server) holdNew(ctx context.Context, t *store.Store, known []hostInUse)
 func (s *Server) release(host, domain string) {
 	ctx, cancel := context.WithTimeout(context.Background(), dnsHold)
 	defer cancel()
-	s.dns.mu.Lock()
-	ips := s.dns.ips
-	s.dns.mu.Unlock()
-	if len(ips) == 0 {
-		ips = s.askPublicIPs(ctx)
-	}
-	dns.WaitLive(ctx, domain, host, ips)
+	dns.WaitLive(ctx, domain, host, s.addressesNow(ctx))
 	s.unhold(host)
 	s.syncSoon()
 }
@@ -245,16 +247,32 @@ func (s *Server) refreshDNS(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	ips := s.keepIPv4(ctx, s.askPublicIPs(ctx))
+	set, err := s.store.GetAddresses(ctx)
+	if err != nil {
+		return
+	}
+	found, sure := s.keepAddresses(ctx, s.askPublicIPs(ctx))
+	usable, silent := found, false
+	if set.IPv6.Mode == store.AddressAuto && found[six].IsValid() && !b.answers(ctx, found[six]) {
+		// Nobody has asked for this address, so it has to work first. Records that
+		// are there stay: Caddy may only be down.
+		if first, _ := inUse(set, found, sure); len(first) > 1 {
+			usable[six], sure[six], silent = netip.Addr{}, false, true
+		}
+	}
+	ips, leave := inUse(set, usable, sure)
+	ours, _ := inUse(set, found, sure) // names may lead to all of these
 
 	var mu sync.Mutex
 	var work sync.WaitGroup
 	states, tokens := map[string]dns.State{}, map[string]dns.Access{}
+	var checks [2]dns.State
+	work.Go(func() { checks = s.checkAddresses(ctx, ips, hosts) })
 	perDomain := map[string][]string{}
-	look := func(host string, atCloudflare bool) {
+	look := func(host string, byAegis bool) {
 		work.Go(func() {
-			st := dns.Check(ctx, host, ips)
-			if atCloudflare && st.State == dns.Missing {
+			st := dns.Check(ctx, host, ours)
+			if byAegis && st.State == dns.Missing {
 				st.Detail = "" // Aegis makes the record; what is in the way is said with the token
 			}
 			mu.Lock()
@@ -264,8 +282,10 @@ func (s *Server) refreshDNS(ctx context.Context) {
 	}
 	for _, h := range hosts {
 		if d := store.DomainOf(domains, h.Host); d != nil && d.DNS == store.DNSCloudflare {
-			perDomain[d.Name] = append(perDomain[d.Name], h.Host)
-			continue
+			if d.AutoDNS {
+				perDomain[d.Name] = append(perDomain[d.Name], h.Host)
+				continue
+			}
 		}
 		look(h.Host, false)
 	}
@@ -281,13 +301,16 @@ func (s *Server) refreshDNS(ctx context.Context) {
 			mu.Lock()
 			tokens[d.Name] = token
 			mu.Unlock()
+			if !d.AutoDNS { // what Aegis made there stays; it is looked at above
+				return
+			}
 			if !token.Works() { // the records may still be right: see where the names lead
 				for _, h := range perDomain[d.Name] {
 					look(h, true)
 				}
 				return
 			}
-			found := dns.Sync(ctx, cf, d.ZoneID, d.Name, mark, perDomain[d.Name], ips)
+			synced := dns.Sync(ctx, cf, d.ZoneID, d.Name, mark, perDomain[d.Name], ips, leave)
 			if token.State == dns.TokenPending { // nobody asks Cloudflare yet
 				for _, h := range perDomain[d.Name] {
 					look(h, true)
@@ -296,7 +319,7 @@ func (s *Server) refreshDNS(ctx context.Context) {
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			for h, st := range found {
+			for h, st := range synced {
 				states[h] = st
 			}
 		})
@@ -322,50 +345,30 @@ func (s *Server) refreshDNS(ctx context.Context) {
 		}
 	}
 	b.ips, b.states, b.tokens, b.at = ips, states, tokens, time.Now()
+	b.found, b.checkedFor = found, [2]store.AddressSetting{set.IPv4, set.IPv6}
+	for i := range checks {
+		b.families[i].check = checks[i]
+	}
+	if silent {
+		b.families[six].check = dns.State{State: dns.Unconfirmed, Detail: "Nothing answers here on port 443, so Aegis makes no AAAA records yet. Does Caddy listen on IPv6?"}
+	}
 	b.mu.Unlock()
 }
-
-// keepIPv4 goes on with the last IPv4 address for a while when only the IPv6
-// one is found: otherwise one bad moment would turn every A record into an
-// AAAA, and shut out all visitors without IPv6. Held by b.run.
-func (s *Server) keepIPv4(ctx context.Context, ips []netip.Addr) []netip.Addr {
-	b := &s.dns
-	if !b.ip4.IsValid() && len(ips) > 0 && !ips[0].Is4() { // IPv4 may only be late after a reboot
-		if last, _, err := s.store.GetSetting(ctx, store.SettingPublicIPv4); err == nil && last != "" {
-			b.ip4, _ = netip.ParseAddr(last)
-			b.ip4At = time.Now()
-		}
-	}
-	switch {
-	case len(ips) == 0:
-	case ips[0].Is4():
-		if b.ip4 != ips[0] {
-			_ = s.store.SetSetting(ctx, store.SettingPublicIPv4, ips[0].String())
-		}
-		b.ip4, b.ip4At = ips[0], time.Now()
-	case b.ip4.IsValid() && time.Since(b.ip4At) < ip4Kept:
-		return append([]netip.Addr{b.ip4}, ips...)
-	case b.ip4.IsValid(): // gone for good
-		b.ip4 = netip.Addr{}
-		_ = s.store.SetSetting(ctx, store.SettingPublicIPv4, "")
-	}
-	return ips
-}
-
-const ip4Kept = 20 * time.Minute
 
 // ---------- API ----------
 
 type domainView struct {
 	store.Domain
-	Token *dns.Access `json:"cloudflare,omitempty"`
-	Hosts []hostInUse `json:"hosts"`
+	Token       *dns.Access      `json:"cloudflare,omitempty"`
+	Certificate *certificateView `json:"certificate"`
+	Hosts       []hostInUse      `json:"hosts"`
 }
 
 type domainsAnswer struct {
-	Domains    []domainView `json:"domains"`
-	OtherHosts []hostInUse  `json:"other_hosts"`
-	ServerIPs  []string     `json:"server_ips"`
+	Domains    []domainView  `json:"domains"`
+	OtherHosts []hostInUse   `json:"other_hosts"`
+	ServerIPs  []string      `json:"server_ips"`
+	Addresses  addressesView `json:"addresses"`
 }
 
 func (s *Server) handleDomainsList(w http.ResponseWriter, r *http.Request) {
@@ -432,28 +435,37 @@ func (s *Server) handleDomainGet(w http.ResponseWriter, r *http.Request) {
 			return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.Type, b.Type))
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"domain": d, "records": records, "records_error": problem, "server_ips": known.ServerIPs})
+	writeJSON(w, http.StatusOK, map[string]any{"domain": d, "records": records, "records_error": problem, "server_ips": known.ServerIPs, "addresses": known.Addresses})
 }
 
-// knownDomains answers from what is known, after a look when that is old.
-// check "1" always looks first, "0" never.
-func (s *Server) knownDomains(ctx context.Context, check string) (*domainsAnswer, error) {
+// lookIfOld looks at the DNS when what is known about it is old. check "1"
+// always looks first, "0" never.
+func (s *Server) lookIfOld(ctx context.Context, check string) error {
+	if check == "0" {
+		return nil
+	}
 	s.dns.mu.Lock()
 	age := time.Since(s.dns.at)
 	known := s.dns.states
 	s.dns.mu.Unlock()
-	if check != "0" {
-		inUse, err := hostsInUse(ctx, s.store)
-		if err != nil {
-			return nil, err
-		}
-		// A name that was just added is looked up at once.
-		added := slices.ContainsFunc(inUse, func(h hostInUse) bool { _, ok := known[h.Host]; return !ok })
-		if check == "1" || added || age > dnsOld {
-			s.lookNow(ctx)
-		} else if age > dnsFresh {
-			s.lookBehind(ctx)
-		}
+	hosts, err := hostsInUse(ctx, s.store)
+	if err != nil {
+		return err
+	}
+	// A name that was just added is looked up at once.
+	added := slices.ContainsFunc(hosts, func(h hostInUse) bool { _, ok := known[h.Host]; return !ok })
+	if check == "1" || added || age > dnsOld {
+		s.lookNow(ctx)
+	} else if age > dnsFresh {
+		s.lookBehind(ctx)
+	}
+	return nil
+}
+
+// knownDomains answers from what is known, after lookIfOld.
+func (s *Server) knownDomains(ctx context.Context, check string) (*domainsAnswer, error) {
+	if err := s.lookIfOld(ctx, check); err != nil {
+		return nil, err
 	}
 	domains, err := s.store.ListDomains(ctx)
 	if err != nil {
@@ -478,8 +490,14 @@ func (s *Server) knownDomains(ctx context.Context, check string) (*domainsAnswer
 	ips, states, tokens := s.dns.ips, s.dns.states, s.dns.tokens
 	s.dns.mu.Unlock()
 	views := make([]domainView, len(domains))
+	tries, active := s.certs.files.Tries(), []hostInUse{}
+	for _, h := range hosts {
+		if h.State.State != dns.Off {
+			active = append(active, h)
+		}
+	}
 	for i, d := range domains {
-		views[i] = domainView{Domain: d, Hosts: []hostInUse{}}
+		views[i] = domainView{Domain: d, Certificate: s.certificateView(d, active, tries), Hosts: []hostInUse{}}
 		if token, ok := tokens[d.Name]; ok && d.DNS == store.DNSCloudflare {
 			views[i].Token = &token
 		}
@@ -509,14 +527,21 @@ func (s *Server) knownDomains(ctx context.Context, check string) (*domainsAnswer
 	for _, ip := range ips {
 		addresses = append(addresses, ip.String())
 	}
-	return &domainsAnswer{views, others, addresses}, nil
+	here, err := s.knownAddresses(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &domainsAnswer{views, others, addresses, here}, nil
 }
 
 func (s *Server) handleDomainPut(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		DNS   string  `json:"dns"`
 		Token *string `json:"token"` // left out: the one that is there
-		New   bool    `json:"new"`   // refused when the domain is here already
+		New   *bool   `json:"new"`   // true: refused when the domain is here already; false: when it is not
+		// Left out: unchanged.
+		AutoDNS      *bool   `json:"auto_dns"`
+		Certificates *string `json:"certificates"`
 	}
 	if err := decodeJSON(r, &body, 8*1024); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -527,25 +552,26 @@ func (s *Server) handleDomainPut(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if body.DNS == "" {
-		body.DNS = store.DNSManual
-	}
 	ctx := r.Context()
 	domains, err := s.store.ListDomains(ctx)
 	if err != nil {
 		s.writeFailure(w, err)
 		return
 	}
-	next, known := store.Domain{Name: name, DNS: body.DNS}, false
+	next, before, known := store.Domain{Name: name, DNS: body.DNS, AutoDNS: true}, store.Domain{}, false
 	for _, d := range domains {
 		if d.Name == name {
-			if body.New {
+			if body.New != nil && *body.New {
 				writeErr(w, http.StatusConflict, fmt.Sprintf("%s is here already. Change its DNS instead.", name))
 				return
 			}
-			known = true
+			before, known = d, true
+			next.AutoDNS, next.Certificates = d.AutoDNS, d.Certificates
 			if body.Token == nil {
 				next.Token = d.Token
+			}
+			if next.DNS == "" {
+				next.DNS = d.DNS
 			}
 		} else if store.Under(name, d.Name) {
 			writeErr(w, http.StatusConflict, fmt.Sprintf("%s already belongs to the domain %s. Projects can use it as it is.", name, d.Name))
@@ -555,8 +581,31 @@ func (s *Server) handleDomainPut(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	switch body.DNS {
+	gone := &apiError{status: http.StatusNotFound, detail: fmt.Sprintf("The domain %s is not here any more.", name)}
+	changes := body.New != nil && !*body.New
+	if changes && !known {
+		s.writeFailure(w, gone)
+		return
+	}
+	if next.DNS == "" {
+		next.DNS = store.DNSManual
+	}
+	if body.AutoDNS != nil {
+		next.AutoDNS = *body.AutoDNS
+	}
+	if body.Certificates != nil {
+		next.Certificates = *body.Certificates
+		if next.Certificates != store.CertificatesPort80 && next.Certificates != store.CertificatesCloudflare {
+			writeErr(w, http.StatusBadRequest, "certificates must be port80 or cloudflare")
+			return
+		}
+	}
+	switch next.DNS {
 	case store.DNSManual:
+		if body.Certificates != nil && next.Certificates == store.CertificatesCloudflare {
+			writeErr(w, http.StatusBadRequest, "Certificates through Cloudflare need a domain at Cloudflare, with an API token.")
+			return
+		}
 		next.Token = ""
 	case store.DNSCloudflare:
 		if body.Token != nil {
@@ -565,6 +614,12 @@ func (s *Server) handleDomainPut(w http.ResponseWriter, r *http.Request) {
 		if next.Token == "" || strings.ContainsAny(next.Token, " \t\r\n") {
 			writeErr(w, http.StatusBadRequest, "Cloudflare needs an API token with the permission Zone / DNS / Edit for this domain.")
 			return
+		}
+		// Handing the records over to a person has to work with a token that
+		// does not, too.
+		if next.Token == before.Token && before.ZoneID != "" && !next.AutoDNS && next.Certificates != store.CertificatesCloudflare {
+			next.ZoneID = before.ZoneID
+			break
 		}
 		asking, cancel := context.WithTimeout(ctx, dnsAnswer)
 		defer cancel()
@@ -578,27 +633,54 @@ func (s *Server) handleDomainPut(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "dns must be manual or cloudflare")
 		return
 	}
-	if !s.mutate(w, r, func(t *store.Store) error {
+	save, unlock := s.mutate, func() {}
+	if fromCloudflare(before) != fromCloudflare(next) { // Caddy has to change its files
+		if !s.lockSync(w) {
+			return
+		}
+		save, unlock = s.change, s.syncMu.Unlock
+	}
+	saved := save(w, r, func(t *store.Store) error {
 		// Again: another one may have come while Cloudflare was asked.
 		now, err := t.ListDomains(ctx)
 		if err != nil {
 			return err
 		}
+		if (changes || known) && !slices.ContainsFunc(now, func(d store.Domain) bool { return d.Name == name }) {
+			return gone
+		}
 		for _, d := range now {
 			if d.Name != name && (store.Under(name, d.Name) || store.Under(d.Name, name)) {
 				return &apiError{status: http.StatusConflict, detail: fmt.Sprintf("%s was added meanwhile, and shares names with %s.", d.Name, name)}
+			}
+			if d.Name == name && !known && body.New != nil {
+				return &apiError{status: http.StatusConflict, detail: fmt.Sprintf("%s was added meanwhile.", name)}
+			}
+			if d.Name == name && known && d != before {
+				return &apiError{status: http.StatusConflict, detail: "Somebody else changed this domain meanwhile. Nothing was saved. Look at it as it is now, then try again."}
 			}
 		}
 		if err := t.SaveDomain(ctx, next); err != nil {
 			return err
 		}
-		action := "domain.add"
+		action, details := "domain.add", map[string]any{"dns": next.DNS}
 		if known {
 			action = "domain.update"
 		}
-		return t.RecordAudit(ctx, actorFrom(r), action, "domain", name, map[string]any{"dns": next.DNS})
-	}) {
+		if next.DNS == store.DNSCloudflare {
+			details["auto_dns"], details["certificates"] = next.AutoDNS, cmp.Or(next.Certificates, store.CertificatesPort80)
+		}
+		return t.RecordAudit(ctx, actorFrom(r), action, "domain", name, details)
+	})
+	unlock()
+	if !saved {
 		return
+	}
+	if fromCloudflare(next) {
+		if !fromCloudflare(before) || next.Token != before.Token { // what was in the way may be gone
+			_ = s.certs.files.Note(name, (*certs.Tries).Forget)
+		}
+		s.certsSoon()
 	}
 	s.lookNow(ctx)
 	s.handleDomainsList(w, r)
@@ -657,7 +739,12 @@ func (s *Server) handleDomainDelete(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			asking, cancel := context.WithTimeout(ctx, dnsAnswer)
 			defer cancel()
-			err = dns.Clear(asking, dns.Cloudflare{Token: gone.Token, Base: s.dns.cloudflare}, gone.ZoneID, gone.Name, mark)
+			cf := dns.Cloudflare{Token: gone.Token, Base: s.dns.cloudflare}
+			if gone.AutoDNS {
+				err = dns.Clear(asking, cf, gone.ZoneID, gone.Name, mark)
+			} else { // its records are the owner's business, but not the proofs
+				err = cf.ClearProofs(asking, gone.ZoneID, gone.Name, mark)
+			}
 		}
 		if err != nil {
 			s.logger.Write(logging.Event{Level: "warn", Component: "dns", Event: "dns.failed", Host: name, Detail: err.Error()})

@@ -27,11 +27,11 @@ export type Tone = "ok" | "warn" | "danger" | "info" | "neutral"
  * icon is green.
  */
 export const TONE_CLASS: Record<Tone, string> = {
-  ok: "border-border bg-pill bg-clip-border text-label-fg [&>svg]:text-ok-icon",
-  warn: "border-warn-edge bg-warn-pill bg-clip-border text-warn-fg",
-  danger: "border-danger-edge bg-danger-pill bg-clip-border text-danger-fg",
-  info: "border-info-edge bg-info-pill bg-clip-border text-info-fg",
-  neutral: "border-border bg-pill bg-clip-border text-label-fg",
+  ok: "border-pill-line bg-pill bg-clip-border text-foreground [&>svg]:text-ok-pill-icon",
+  warn: "border-warn-pill-line bg-warn-pill bg-clip-border text-warn-fg",
+  danger: "border-danger-pill-line bg-danger-pill bg-clip-border text-danger-fg",
+  info: "border-info-pill-line bg-info-pill bg-clip-border text-info-fg",
+  neutral: "border-pill-line bg-pill bg-clip-border text-foreground",
 }
 
 export const TONE_DOT: Record<Tone, string> = {

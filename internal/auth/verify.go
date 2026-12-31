@@ -188,12 +188,13 @@ func (v *Verifier) HandleVerify(w http.ResponseWriter, r *http.Request) {
 
 	// One way in is enough: a credential whose user has no access here does not
 	// stop the next one. Each user is judged by their own groups alone.
+	gate := GateFor(proj, r.Header.Get("X-Forwarded-Uri"))
 	var authedUser, refusedUser *store.User
 	var authMethod, refusedMethod string
 	found := func(u *store.User, method string) {
 		switch {
 		case u == nil:
-		case IsAuthorized(u, proj):
+		case gate.Admits(u):
 			authedUser, authMethod = u, method
 		case refusedUser == nil:
 			refusedUser, refusedMethod = u, method
@@ -321,6 +322,10 @@ func (v *Verifier) HandleVerify(w http.ResponseWriter, r *http.Request) {
 
 	// Authorization: strict groups-only policy (no groups => no access).
 	if authedUser == nil {
+		detail := "insufficient group permissions"
+		if gate.Rule != "" { // the rule, not the address: that can hold secrets
+			detail += " for " + gate.Rule
+		}
 		v.logEvent(logging.Event{
 			Level:     "warn",
 			Component: "auth",
@@ -329,7 +334,7 @@ func (v *Verifier) HandleVerify(w http.ResponseWriter, r *http.Request) {
 			Host:      host,
 			Method:    refusedMethod,
 			IP:        ClientIP(r),
-			Detail:    "insufficient group permissions",
+			Detail:    detail,
 		})
 		if refusedMethod == "sso" && isPageLoad(r) {
 			next := originalURL(r, host)
@@ -340,8 +345,16 @@ func (v *Verifier) HandleVerify(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			http.Redirect(w, r, fmt.Sprintf("https://%s/denied?next=%s", ssoCfg.Host, url.QueryEscape(next)), http.StatusFound)
+			onePage := ""
+			if len(OpensSome(refusedUser, proj)) > 0 || proj.RestAccess == store.AccessAnyone { // other pages open
+				onePage = "&page=1"
+			}
+			http.Redirect(w, r, fmt.Sprintf("https://%s/denied?next=%s%s", ssoCfg.Host, url.QueryEscape(next), onePage), http.StatusFound)
 			return
+		}
+		noAccess := "You have no access to this site"
+		if len(proj.Rules) > 0 {
+			noAccess = "You have no access to this page"
 		}
 		text := []string{"You are signed in as " + refusedUser.Username + ". Ask " + personInCharge + " to let you in."}
 		switch {
@@ -350,7 +363,7 @@ func (v *Verifier) HandleVerify(w http.ResponseWriter, r *http.Request) {
 		case ssoPortalActive:
 			text = append(text, "To use another name, sign in at https://"+ssoCfg.Host+" first, then open this site again.")
 		}
-		refuse(w, r, http.StatusForbidden, "Insufficient permissions.", "You have no access to this site", text...)
+		refuse(w, r, http.StatusForbidden, "Insufficient permissions.", noAccess, text...)
 		return
 	}
 
@@ -624,33 +637,6 @@ func (v *Verifier) touchThrottled(key string, now time.Time, fn func()) {
 	v.lastTouched[key] = now
 	v.mu.Unlock()
 	fn()
-}
-
-// IsAuthorized reports whether user u is allowed to access protected project p.
-// Authorization is strictly group-based: a user with no groups cannot access
-// any protected project, and a protected project with no groups grants access
-// to nobody (fail-closed).
-func IsAuthorized(u *store.User, p *store.Project) bool {
-	if u == nil || p == nil || !u.Enabled {
-		return false
-	}
-	if len(p.Groups) == 0 || len(u.Groups) == 0 {
-		return false
-	}
-	if p.GroupsMatch == store.MatchAll {
-		for _, req := range p.Groups {
-			if !u.HasGroup(req) {
-				return false
-			}
-		}
-		return true
-	}
-	for _, req := range p.Groups {
-		if u.HasGroup(req) {
-			return true
-		}
-	}
-	return false
 }
 
 // ClientIP is the visitor's address as Caddy passes it on.

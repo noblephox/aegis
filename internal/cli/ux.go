@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -126,6 +127,14 @@ func groupRunE(cmd *cobra.Command, args []string) error {
 		msg += fmt.Sprintf(" (did you mean %q?)", s[0])
 	}
 	return fmt.Errorf("%s; see '%s --help'", msg, cmd.CommandPath())
+}
+
+// atMostOneArg is for a command that asks for its one argument itself.
+func atMostOneArg(c *cobra.Command, args []string) error {
+	if len(args) > 1 {
+		return fmt.Errorf("unexpected argument %q; see '%s --help'", args[1], c.CommandPath())
+	}
+	return nil
 }
 
 // argsFromUse checks positional args against the `<name>` placeholders in
@@ -273,8 +282,9 @@ func errorText(err error) string {
 	msg = strings.TrimSuffix(msg, ".")
 	if msg != "" {
 		r := []rune(msg)
-		// Lowercase a leading capital unless it starts an acronym ("CA", "SSO").
-		if len(r) > 1 && r[0] >= 'A' && r[0] <= 'Z' && !(r[1] >= 'A' && r[1] <= 'Z') {
+		// Lowercase a leading capital unless it starts an acronym ("CA", "SSO") or a name.
+		first, _, _ := strings.Cut(msg, " ")
+		if !slices.Contains([]string{"Aegis", "Caddy", "Cloudflare", "Docker"}, first) && len(r) > 1 && r[0] >= 'A' && r[0] <= 'Z' && !(r[1] >= 'A' && r[1] <= 'Z') {
 			r[0] = r[0] + ('a' - 'A')
 		}
 		msg = string(r)

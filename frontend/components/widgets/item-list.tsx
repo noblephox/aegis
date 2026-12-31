@@ -9,13 +9,15 @@ import { cn } from "@/lib/utils"
 /**
  * A short list of things coming up or waiting, in hairline rows: an icon, a
  * title, a line under it, and a figure at the end. With `href` the whole row
- * opens that page. Three to six rows.
+ * opens that page. Three to six rows; more in pages, with `columns={1}`: a wide
+ * card shows two columns otherwise.
  */
 export function ItemList({
   label,
   "aria-label": ariaLabel,
   items,
   empty,
+  columns,
   className,
 }: {
   /** Names the list for assistive tech. */
@@ -33,6 +35,8 @@ export function ItemList({
   }[]
   /** Shown when there are no items (returns `null` when omitted). */
   empty?: React.ReactNode
+  /** One under another on a wide card too. */
+  columns?: 1
   className?: string
 }) {
   if (items.length === 0) return empty ? <>{empty}</> : null
@@ -40,6 +44,7 @@ export function ItemList({
     <CutTextList
       aria-label={ariaLabel ?? label}
       data-slot="item-list"
+      data-columns={columns}
       className={cn(
         "divide-y border-t group-has-data-[slot=card-header]/card:in-data-[slot=card-content]:first:-mt-2",
         CARD_BLEED,
@@ -64,10 +69,7 @@ export function ItemList({
             {href ? <RowLink href={href} label={`Open ${item.title}`} /> : null}
             <item.icon
               aria-hidden
-              className={cn(
-                "size-4 shrink-0 text-muted-foreground",
-                Boolean(item.detail) && "mt-0.5 self-start"
-              )}
+              className="size-4 shrink-0 text-muted-foreground"
             />
             <div className="grid min-w-0 flex-1 gap-0.5">
               <CutText as="div" className="text-sm font-medium">

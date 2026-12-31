@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -107,6 +108,61 @@ func ValidatePublicPath(raw string) (string, error) {
 	}
 	if strings.Contains(p, "//") || strings.Contains(p+"/", "/./") {
 		return "", fmt.Errorf("public path %q must not contain '//' or '/./'", p)
+	}
+	return p, nil
+}
+
+const maxRules = 100
+
+// NormalizeRules validates path rules and keeps their order.
+func NormalizeRules(rules []store.PathRule) ([]store.PathRule, error) {
+	if len(rules) > maxRules {
+		return nil, fmt.Errorf("a project can have up to %d path rules", maxRules)
+	}
+	seen := map[string]bool{}
+	out := make([]store.PathRule, 0, len(rules))
+	for _, r := range rules {
+		var err error
+		if r.Path, err = validateRulePath(r.Path); err != nil {
+			return nil, err
+		}
+		if key := strings.ToLower(r.Path); seen[key] {
+			return nil, fmt.Errorf("there are two rules for %s", r.Path)
+		} else {
+			seen[key] = true
+		}
+		switch r.Access {
+		case store.AccessAnyone:
+			if r.Path, err = ValidatePublicPath(r.Path); err != nil {
+				return nil, err
+			}
+			r.Groups = []string{}
+		case store.AccessGroups:
+			// Caddy's "*" stops at a slash unless it is the last character.
+			if strings.Contains(strings.TrimSuffix(r.Path, "*"), "*") {
+				return nil, fmt.Errorf("path %q: in a rule for groups, * can only be at the end", r.Path)
+			}
+			if r.Groups, err = NormalizeGroups(r.Groups); err != nil {
+				return nil, err
+			}
+			sort.Strings(r.Groups)
+		default:
+			return nil, fmt.Errorf("the access of %s must be groups or anyone", r.Path)
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+func validateRulePath(raw string) (string, error) {
+	p := strings.TrimSpace(raw)
+	switch {
+	case !pathPatRe.MatchString(p):
+		return "", fmt.Errorf("invalid path %q: start with /, then use up to 200 letters, digits and . _ ~ - : @ ! $ & ( ) + , *", raw)
+	case p != "/" && strings.Trim(p, "/*") == "":
+		return "", fmt.Errorf("%q is everything: set who may open all other paths instead", p)
+	case strings.Contains(p, "..") || strings.Contains(p, "//") || strings.Contains(p+"/", "/./"):
+		return "", fmt.Errorf("path %q must not contain '..', '//' or '/./'", p)
 	}
 	return p, nil
 }

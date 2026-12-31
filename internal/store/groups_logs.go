@@ -26,11 +26,14 @@ func requireGroupsExist(ctx context.Context, tx querier, groups []string) error 
 	return nil
 }
 
+// groupedProjects are the groups of each project, those in its path rules too.
+const groupedProjects = `(SELECT project_id, group_name FROM project_groups UNION SELECT project_id, group_name FROM project_rule_groups)`
+
 func (s *Store) ListGroups(ctx context.Context) ([]Group, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT g.name, g.description, g.created_at,
+		SELECT g.name, g.description, g.created_at, g.default_users, g.default_projects,
 			(SELECT COUNT(*) FROM user_groups ug WHERE ug.group_name = g.name),
-			(SELECT COUNT(*) FROM project_groups pg WHERE pg.group_name = g.name)
+			(SELECT COUNT(*) FROM `+groupedProjects+` pg WHERE pg.group_name = g.name)
 		FROM groups g
 		ORDER BY g.name ASC`)
 	if err != nil {
@@ -41,7 +44,7 @@ func (s *Store) ListGroups(ctx context.Context) ([]Group, error) {
 	for rows.Next() {
 		var g Group
 		var ca string
-		if err := rows.Scan(&g.Name, &g.Description, &ca, &g.UserCount, &g.ProjectCount); err != nil {
+		if err := rows.Scan(&g.Name, &g.Description, &ca, &g.DefaultUsers, &g.DefaultProjects, &g.UserCount, &g.ProjectCount); err != nil {
 			return nil, err
 		}
 		g.CreatedAt, _ = time.Parse(time.RFC3339, ca)
@@ -55,7 +58,7 @@ func (s *Store) GetGroup(ctx context.Context, name string) (*GroupDetail, error)
 	var g GroupDetail
 	var ca string
 	err := s.db.QueryRowContext(ctx, `
-		SELECT name, description, created_at FROM groups WHERE name = ?`, name).Scan(&g.Name, &g.Description, &ca)
+		SELECT name, description, created_at, default_users, default_projects FROM groups WHERE name = ?`, name).Scan(&g.Name, &g.Description, &ca, &g.DefaultUsers, &g.DefaultProjects)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -84,7 +87,7 @@ func (s *Store) GetGroup(ctx context.Context, name string) (*GroupDetail, error)
 	_ = urows.Close()
 
 	prows, err := s.db.QueryContext(ctx, `
-		SELECT p.name FROM project_groups pg
+		SELECT p.name FROM `+groupedProjects+` pg
 		JOIN projects p ON p.id = pg.project_id
 		WHERE pg.group_name = ?
 		ORDER BY p.name ASC`, name)
@@ -144,6 +147,19 @@ func (s *Store) EnsureGroup(ctx context.Context, name, description string) (*Gro
 	return &det.Group, nil
 }
 
+// SetGroupDefaults says whether new users and new projects get the group.
+func (s *Store) SetGroupDefaults(ctx context.Context, name string, users, projects bool) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE groups SET default_users = ?, default_projects = ? WHERE name = ?`, boolInt(users), boolInt(projects), name)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	s.notifyMutate()
+	return nil
+}
+
 func (s *Store) UpdateGroup(ctx context.Context, name, description string) (*Group, error) {
 	name = strings.ToLower(strings.TrimSpace(name))
 	description = strings.TrimSpace(description)
@@ -184,7 +200,7 @@ func (s *Store) DeleteGroup(ctx context.Context, name string, force bool) error 
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_groups WHERE group_name = ?`, name).Scan(&userCount); err != nil {
 		return err
 	}
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM project_groups WHERE group_name = ?`, name).Scan(&projCount); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+groupedProjects+` WHERE group_name = ?`, name).Scan(&projCount); err != nil {
 		return err
 	}
 	if !force && (userCount > 0 || projCount > 0) {
@@ -205,7 +221,7 @@ func (s *Store) DeleteGroup(ctx context.Context, name string, force bool) error 
 	now := time.Now().UTC().Format(time.RFC3339)
 	for _, q := range []string{
 		`UPDATE users SET version = version + 1, updated_at = ? WHERE id IN (SELECT user_id FROM user_groups WHERE group_name = ?)`,
-		`UPDATE projects SET version = version + 1, updated_at = ? WHERE id IN (SELECT project_id FROM project_groups WHERE group_name = ?)`,
+		`UPDATE projects SET version = version + 1, updated_at = ? WHERE id IN (SELECT project_id FROM ` + groupedProjects + ` WHERE group_name = ?)`,
 	} {
 		if _, err := tx.ExecContext(ctx, q, now, name); err != nil {
 			return err
@@ -216,6 +232,9 @@ func (s *Store) DeleteGroup(ctx context.Context, name string, force bool) error 
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM project_groups WHERE group_name = ?`, name); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM project_rule_groups WHERE group_name = ?`, name); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM groups WHERE name = ?`, name); err != nil {

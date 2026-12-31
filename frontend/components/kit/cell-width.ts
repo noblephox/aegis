@@ -1,6 +1,7 @@
 import {
   Children,
   cloneElement,
+  createElement,
   Fragment,
   isValidElement,
   type ReactElement,
@@ -11,6 +12,7 @@ import { CutText, isMissing } from "@/components/kit/cut-text"
 import { EntityChip } from "@/components/kit/entity-chip"
 import { Meter } from "@/components/kit/meter"
 import { NameLine } from "@/components/kit/name-line"
+import { NameStack } from "@/components/kit/name-stack"
 import { OverflowList } from "@/components/kit/overflow-list"
 import { RowMenu } from "@/components/kit/row-menu"
 import { BigNumber } from "@/components/kit/stat"
@@ -20,6 +22,11 @@ import { RelativeTime, Time } from "@/components/kit/time"
 import { AGO_MAX_DAYS, compact, DASH } from "@/lib/format"
 import { textWidth, type TextLook } from "@/lib/text-width"
 
+/** The most that the quiet line of a NameStack asks for. */
+const NOTE_PX = 200
+/** And its name: one very long one must not take the room of all other rows. */
+const NAME_PX = 320
+
 /**
  * How wide a cell's content is on one line, worked out from its React
  * elements while rendering: no DOM, so the server's first paint already has
@@ -27,7 +34,7 @@ import { textWidth, type TextLook } from "@/lib/text-width"
  *
  * It knows text, plain elements (their font and spacing classes), and what
  * the kit puts in cells: Tag, StatusBadge, EntityChip and a panel's own
- * Chip, NameLine, Time, inline Meter, OverflowList. Any other component is
+ * Chip, NameLine, NameStack, Time, inline Meter, OverflowList. Any other component is
  * unknown (null): its column then keeps the width its author gave it.
  */
 export function contentWidth(
@@ -89,6 +96,17 @@ export function contentWidth(
       if (partWidth > 0) width += partWidth + (width > 0 ? 6 : 0)
     }
     return width
+  }
+  if (type === NameStack) {
+    const note = contentWidth(props.note as ReactNode, { size: 12 })
+    const own = contentWidth(
+      createElement(NameLine, { ...props, className: undefined } as never),
+      look
+    )
+    // The name has its room; a long note is cut before it takes that of other columns.
+    return note === null || own === null
+      ? null
+      : Math.max(Math.min(own, NAME_PX), Math.min(note, NOTE_PX))
   }
   // A time's width is its shape's, not this minute's: "4m ago" must not move
   // the columns when it becomes "14m ago". The shape is the one this date

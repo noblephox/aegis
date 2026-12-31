@@ -160,7 +160,7 @@ export function DomainPicker({
             </Tag>
           ))}
           {value.length > SHOWN ? (
-            <Tag size="compact">+{value.length - SHOWN}</Tag>
+            <Tag size="compact">{`+${value.length - SHOWN}`}</Tag>
           ) : null}
         </span>
       )}

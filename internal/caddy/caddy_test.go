@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/noblephox/aegis/internal/auth"
 	"github.com/noblephox/aegis/internal/store"
 )
 
@@ -109,7 +110,7 @@ func TestRenderStockCaddySnippets(t *testing.T) {
 		SSOEnabled:   true,
 		TokenEnabled: true,
 		ProxySecret:  "projsecret",
-		PublicPaths:  []string{"/webhook/*"},
+		Rules:        []store.PathRule{{Path: "/webhook/*", Access: store.AccessAnyone}},
 	}
 	rendered := RenderProjectBlock(p, params, false)
 	for _, want := range []string{
@@ -122,7 +123,7 @@ func TestRenderStockCaddySnippets(t *testing.T) {
 		"request_header -X-Aegis-*",
 		"@auth_api path /_auth/logout /_auth/callback",
 		"path /webhook/*",
-		"not vars_regexp {http.request.uri} `" + unclearPath + "`",
+		"not vars_regexp {http.request.uri} `" + auth.UnclearPath + "`",
 		"header ?Strict-Transport-Security max-age=31536000",
 		"import aegis_errors",
 		"request_header @odd_connection Connection close",
@@ -170,7 +171,7 @@ func TestRenderStockCaddySnippets(t *testing.T) {
 	mtlsPub := store.Project{
 		Name: "Hook App", Domains: []string{"hooks.example.com"}, Upstream: "127.0.0.1:3101",
 		Enabled: true, AuthMode: store.AuthModeProtected,
-		MTLSEnabled: true, PublicPaths: []string{"/webhook/*"}, ProxySecret: "hooksecret",
+		MTLSEnabled: true, Rules: []store.PathRule{{Path: "/webhook/*", Access: store.AccessAnyone}}, ProxySecret: "hooksecret",
 	}
 	mtlsPubBlock := RenderProjectBlock(mtlsPub, params, false)
 	if !strings.Contains(mtlsPubBlock, "mode verify_if_given") {
@@ -236,11 +237,11 @@ func TestRenderStockCaddySnippets(t *testing.T) {
 }
 
 func TestUnclearPath(t *testing.T) {
-	re := regexp.MustCompile(unclearPath)
+	re := regexp.MustCompile(auth.UnclearPath)
 	for _, uri := range []string{
 		"/admin/run/..%2f..%2fhook%2fa", "/admin/../hook/a", "/hook/..;/admin", "/hook/%252e%252e/admin",
 		"/hook/..%5cadmin", `/hook/..\admin`, "/hook/..%20/admin", "/./hook/a", "//hook/a", "/hook/a/..", "/hook/.?x", "/hook/%2E%2E/admin",
-		"/hook/%c0%ae%c0%ae/admin", "/hook/%e0%80%ae/a", "/hook/a%00", "/hook/a%3Fb", "/hook/a%23", "/hook/a;b",
+		"", "x:hook/a", "hook/a", "*", "/hook/%c0%ae%c0%ae/admin", "/hook/%e0%80%ae/a", "/hook/a%00", "/hook/a%3Fb", "/hook/a%23", "/hook/a;b",
 	} {
 		if !re.MatchString(uri) {
 			t.Errorf("%q counts as public", uri)
@@ -398,10 +399,10 @@ func TestRenderedAccessRules(t *testing.T) {
 		p := store.Project{Name: "x", Domains: []string{"x.example.com"}, Upstream: "127.0.0.1:1", Enabled: true,
 			AuthMode: store.AuthModeProtected, MTLSEnabled: mtls, SSOEnabled: sso, TokenEnabled: token, ProxySecret: "q"}
 		if public {
-			p.PublicPaths = []string{"/hook/*"}
+			p.Rules = []store.PathRule{{Path: "/hook/*", Access: store.AccessAnyone}}
 		}
 		if !mtls && !sso && !token {
-			p.AuthMode, p.PublicPaths = store.AuthModePublic, nil
+			p.AuthMode, p.Rules = store.AuthModePublic, nil
 		}
 		out := RenderProjectBlock(p, params, false)
 		want := ""
@@ -443,7 +444,7 @@ func TestRenderedAccessRules(t *testing.T) {
 
 func TestOwnTokensInAuthorization(t *testing.T) {
 	out := RenderProjectBlock(store.Project{Name: "x", Domains: []string{"x.example.com"}, Upstream: "127.0.0.1:1", AuthMode: store.AuthModeProtected,
-		TokenEnabled: true, PublicPaths: []string{"/hook"}}, RenderParams{}, false)
+		TokenEnabled: true, Rules: []store.PathRule{{Path: "/hook", Access: store.AccessAnyone}}}, RenderParams{}, false)
 	_, rest, _ := strings.Cut(out, "@aegis_token header_regexp Authorization `")
 	pattern, _, _ := strings.Cut(rest, "`")
 	re := regexp.MustCompile(pattern)
@@ -459,5 +460,54 @@ func TestOwnTokensInAuthorization(t *testing.T) {
 		if got := re.MatchString(value); got != want {
 			t.Errorf("%q: %v", value, got)
 		}
+	}
+}
+
+// Caddy lets only that through which no rule above keeps for groups.
+func TestOpenPathsStopAtTheRulesAbove(t *testing.T) {
+	p := store.Project{Name: "x", Domains: []string{"x.example.com"}, Upstream: "127.0.0.1:1", AuthMode: store.AuthModeProtected, TokenEnabled: true, Groups: []string{"a"},
+		Rules: []store.PathRule{
+			{Path: "/health", Access: store.AccessAnyone},
+			{Path: "/api/admin/*", Access: store.AccessGroups, Groups: []string{"ops"}},
+			{Path: "/api/*", Access: store.AccessAnyone},
+		}}
+	got := RenderProjectBlock(p, RenderParams{ListenAddr: "127.0.0.1:18081"}, false)
+	for _, want := range []string{
+		"@public_paths {\n        path /health\n        not vars",
+		"@public_paths_2 {\n        path /api/*\n        not path /api/admin /api/admin/*\n        not vars",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in\n%s", want, got)
+		}
+	}
+	p.RestAccess = store.AccessAnyone
+	if got = RenderProjectBlock(p, RenderParams{}, false); !strings.Contains(got, "@public_paths_3 {\n        not path /api/admin /api/admin/* /_auth/logout /_auth/callback\n        not vars") {
+		t.Fatalf("rest:\n%s", got)
+	}
+	if n := strings.Count(got, "request_header -X-Original-URL"); n != 4 {
+		t.Fatalf("X-Original-URL is removed %d times, want at each of the 4 ways to the app", n)
+	}
+}
+
+func TestNormalizeRules(t *testing.T) {
+	ok := func(path, access string) error {
+		_, err := NormalizeRules([]store.PathRule{{Path: path, Access: access}})
+		return err
+	}
+	for _, p := range []string{"/", "/admin", "/admin/*", "/admin*"} {
+		if err := ok(p, "groups"); err != nil {
+			t.Error(p, err)
+		}
+	}
+	for _, p := range []string{"", "*", "/*", "/**", "/a/*/b", "/a/*/b/*", "admin", "/a/../b", "/a//b", "/a b", "/a%2f", "/a?b", "/a;b", "/a{b}"} {
+		if ok(p, "groups") == nil {
+			t.Errorf("%q was taken", p)
+		}
+	}
+	if ok("/", "anyone") == nil || ok("/a", "") == nil {
+		t.Error("taken")
+	}
+	if _, err := NormalizeRules([]store.PathRule{{Path: "/A", Access: "anyone"}, {Path: "/a", Access: "groups"}}); err == nil {
+		t.Error("the same path twice was taken")
 	}
 }

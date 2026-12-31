@@ -36,7 +36,12 @@ export type DomainState =
   | "pending"
   | "lost"
   | "partly"
+  | "certificate"
   | "unknown";
+
+/** It is to come through Cloudflare, and does not. */
+export const certificateFails = (d: AegisDomain) =>
+  d.certificates === "cloudflare" && d.certificate?.state === "failed";
 
 /** The one thing to say about a domain: the worst that is so. */
 export function domainState(d: AegisDomain): DomainState {
@@ -46,6 +51,7 @@ export function domainState(d: AegisDomain): DomainState {
   const served = d.hosts.filter((h) => h.state !== "off");
   const away = served.filter(leadsAway).length;
   if (away > 0) return away === served.length ? "lost" : "partly";
+  if (certificateFails(d)) return "certificate";
   if (token === "unknown") return "unknown";
   if (served.length === 0) return "unused";
   if (served.some((h) => h.state === "new")) return "new";

@@ -25,6 +25,7 @@ const panel: ProjectDraft = {
   sso_enabled: false,
   token_enabled: false,
   groups: ["sudo"],
+  rest_access: "groups",
 };
 
 describe("parsers", () => {

@@ -70,6 +70,7 @@ fn sample() -> Store {
             name: n.into(),
             description: format!("The {n} group"),
             created_at: "2026-12-01T00:00:00Z".into(),
+            ..Group::default()
         })
         .to_vec();
     let mut alice = user(1, "alice", &["ops", "sudo"]);
@@ -134,6 +135,7 @@ fn domains() -> DomainList {
                         "Make an A record for vault.example.com with 203.0.113.5",
                     ),
                 ],
+                ..Domain::default()
             },
             Domain {
                 name: "example.org".into(),
@@ -152,6 +154,7 @@ fn domains() -> DomainList {
             "It leads elsewhere",
         )],
         server_ips: vec!["203.0.113.5".into()],
+        ..DomainList::default()
     }
 }
 
@@ -874,6 +877,7 @@ fn every_form_fits_a_small_screen() {
         Msg::Backup,
         Msg::AddDomain,
         Msg::EditDomain,
+        Msg::EditAddresses,
         Msg::AddServer,
         Msg::InstallTunnel,
     ];

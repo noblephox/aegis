@@ -43,8 +43,10 @@ func (s *Server) handleGroupGet(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGroupCreate(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name        string `json:"name"`
-		Description string `json:"description"`
+		Name            string `json:"name"`
+		Description     string `json:"description"`
+		DefaultUsers    bool   `json:"default_users"`
+		DefaultProjects bool   `json:"default_projects"`
 	}
 	if err := decodeJSON(r, &body, 8*1024); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -70,7 +72,15 @@ func (s *Server) handleGroupCreate(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		return t.RecordAudit(r.Context(), actorFrom(r), "group.create", "group", g.Name, map[string]any{"description": g.Description})
+		if body.DefaultUsers || body.DefaultProjects {
+			if err := t.SetGroupDefaults(r.Context(), g.Name, body.DefaultUsers, body.DefaultProjects); err != nil {
+				return err
+			}
+			g.DefaultUsers, g.DefaultProjects = body.DefaultUsers, body.DefaultProjects
+		}
+		return t.RecordAudit(r.Context(), actorFrom(r), "group.create", "group", g.Name, map[string]any{
+			"description": g.Description, "default_users": g.DefaultUsers, "default_projects": g.DefaultProjects,
+		})
 	}) {
 		return
 	}
@@ -80,14 +90,15 @@ func (s *Server) handleGroupCreate(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGroupUpdate(w http.ResponseWriter, r *http.Request) {
 	name := strings.ToLower(strings.TrimSpace(r.PathValue("name")))
 	var body struct {
-		Description string `json:"description"`
+		Description     *string `json:"description"`
+		DefaultUsers    *bool   `json:"default_users"`
+		DefaultProjects *bool   `json:"default_projects"`
 	}
 	if err := decodeJSON(r, &body, 8*1024); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	desc := strings.TrimSpace(body.Description)
-	if utf8.RuneCountInString(desc) > 200 {
+	if body.Description != nil && utf8.RuneCountInString(strings.TrimSpace(*body.Description)) > 200 {
 		writeErr(w, http.StatusBadRequest, "description can have at most 200 characters")
 		return
 	}
@@ -101,10 +112,18 @@ func (s *Server) handleGroupUpdate(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		desc, users, projects := old.Description, old.DefaultUsers, old.DefaultProjects
+		setIf(&desc, body.Description)
+		setIf(&users, body.DefaultUsers)
+		setIf(&projects, body.DefaultProjects)
+		if err := t.SetGroupDefaults(r.Context(), name, users, projects); err != nil {
+			return err
+		}
 		if g, err = t.UpdateGroup(r.Context(), name, desc); err != nil {
 			return err
 		}
-		changes := diff(field{"description", old.Description, g.Description})
+		changes := diff(field{"description", old.Description, g.Description},
+			field{"default_users", old.DefaultUsers, g.DefaultUsers}, field{"default_projects", old.DefaultProjects, g.DefaultProjects})
 		if len(changes) == 0 {
 			return nil
 		}
@@ -158,7 +177,7 @@ func groupOpens(ctx context.Context, t *store.Store, g *store.GroupDetail) (bool
 	if err != nil {
 		return false, err
 	}
-	projects = slices.DeleteFunc(projects, func(p store.Project) bool { return !slices.Contains(p.Groups, g.Name) })
+	projects = slices.DeleteFunc(projects, func(p store.Project) bool { return !slices.Contains(g.Projects, p.Name) })
 	if len(projects) == 0 {
 		return false, nil
 	}

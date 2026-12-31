@@ -21,6 +21,7 @@ import (
 	"github.com/noblephox/aegis/internal/backup"
 	"github.com/noblephox/aegis/internal/ca"
 	"github.com/noblephox/aegis/internal/caddy"
+	"github.com/noblephox/aegis/internal/dns"
 	"github.com/noblephox/aegis/internal/logging"
 	"github.com/noblephox/aegis/internal/peercred"
 	"github.com/noblephox/aegis/internal/store"
@@ -62,6 +63,7 @@ type Server struct {
 	portalReason atomic.Pointer[string]
 	watch        atomic.Pointer[siteWatch]
 	dns          dnsBoard
+	certs        certBoard
 	tunnel       tunnelBoard
 }
 
@@ -91,7 +93,8 @@ func NewServer(cfg Config, st *store.Store, caddyClient *caddy.Client, syncer *c
 		sso:      ssoH,
 
 		syncAsked: make(chan struct{}, 1),
-		dns:       dnsBoard{asked: make(chan struct{}, 1)},
+		dns:       dnsBoard{asked: make(chan struct{}, 1), leadsHere: dns.LeadsHere, answers: dns.Answers},
+		certs:     newCertBoard(cfg.DataDir),
 		tunnel:    tunnelBoard{asked: make(chan struct{}, 1)},
 	}
 }
@@ -242,6 +245,8 @@ func (s *Server) managementMux() *http.ServeMux {
 	mux.HandleFunc("GET /api/v1/domains/{name}", s.handleDomainGet)
 	mux.HandleFunc("PUT /api/v1/domains/{name}", s.handleDomainPut)
 	mux.HandleFunc("DELETE /api/v1/domains/{name}", s.handleDomainDelete)
+	mux.HandleFunc("GET /api/v1/addresses", s.handleAddressesGet)
+	mux.HandleFunc("PUT /api/v1/addresses", s.handleAddressesPut)
 
 	mux.HandleFunc("GET /api/v1/tunnel", s.handleTunnelGet)
 	mux.HandleFunc("PUT /api/v1/tunnel", s.requireUnixRoot(s.handleTunnelPut))
@@ -310,6 +315,10 @@ func (s *Server) renderParams(ctx context.Context, t *store.Store) (caddy.Render
 	if err != nil {
 		return caddy.RenderParams{}, err
 	}
+	domains, err := t.ListDomains(ctx)
+	if err != nil {
+		return caddy.RenderParams{}, err
+	}
 	logPolicy, err := t.GetLogPolicy(ctx)
 	if err != nil {
 		logPolicy = store.DefaultLogPolicy()
@@ -326,6 +335,7 @@ func (s *Server) renderParams(ctx context.Context, t *store.Store) (caddy.Render
 		LogDir:         logDir,
 		LogPolicy:      logPolicy,
 		TunnelDir:      s.cfg.TunnelDir,
+		Certificates:   s.certificatesInUse(domains),
 	}, nil
 }
 
@@ -815,10 +825,24 @@ func (s *Server) handleBackupCreate(w http.ResponseWriter, r *http.Request) {
 
 // ---------- JSON Helpers ----------
 
+// errNoBody is io.EOF for whoever takes a request without a body.
+type errNoBody struct{}
+
+func (errNoBody) Error() string        { return "the request is empty: it needs a JSON body" }
+func (errNoBody) Is(target error) bool { return target == io.EOF }
+
 func decodeJSON(r *http.Request, dst any, maxBytes int64) error {
-	dec := json.NewDecoder(io.LimitReader(r.Body, maxBytes))
+	body := &io.LimitedReader{R: r.Body, N: maxBytes}
+	dec := json.NewDecoder(body)
 	dec.DisallowUnknownFields()
-	return dec.Decode(dst)
+	err := dec.Decode(dst)
+	if err == io.EOF {
+		return errNoBody{}
+	}
+	if err != nil && body.N <= 0 {
+		return fmt.Errorf("that is too much at once: a request can have up to %d KB", maxBytes/1024)
+	}
+	return err
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

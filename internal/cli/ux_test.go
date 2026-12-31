@@ -40,6 +40,10 @@ func TestPortalLineTellsTheThreeStates(t *testing.T) {
 	if s := portalLine(cfg); s != "https://auth.example.com (cookie scope .example.com)" {
 		t.Fatalf("active: %s", s)
 	}
+	cfg.Reason = "Nothing answers at 127.0.0.1:3200."
+	if s := portalLine(cfg); !strings.Contains(s, "nobody can sign in with SSO") {
+		t.Fatalf("silent: %s", s)
+	}
 	if s := portalLine(store.SSOConfig{State: store.SSOOff}); !strings.HasPrefix(s, "not set up") {
 		t.Fatalf("off: %s", s)
 	}

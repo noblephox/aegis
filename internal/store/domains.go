@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -18,14 +19,24 @@ const (
 	DNSCloudflare = "cloudflare" // Aegis keeps the records, with an API token
 )
 
+// Who gets the certificates of a domain.
+const (
+	CertificatesPort80     = "port80"     // Caddy, which shows through its own ports whose name it is
+	CertificatesCloudflare = "cloudflare" // Aegis, which shows it with DNS records at Cloudflare
+)
+
 // Domain is a name that projects can have addresses under. The primary one,
 // set by `aegis init`, also holds the SSO portal, and always stays.
 type Domain struct {
 	Name    string `json:"name"`
 	Primary bool   `json:"primary"`
 	DNS     string `json:"dns"`
-	Token   string `json:"-"`
-	ZoneID  string `json:"-"`
+	// The next two mean something only with DNSCloudflare; otherwise they are
+	// true and CertificatesPort80.
+	AutoDNS      bool   `json:"auto_dns"` // Aegis makes and removes the records of the names in use
+	Certificates string `json:"certificates"`
+	Token        string `json:"-"`
+	ZoneID       string `json:"-"`
 }
 
 const settingInstanceID = "instance_id"
@@ -62,6 +73,8 @@ CREATE TABLE IF NOT EXISTS servers (
 		{"projects", "server_id", "INTEGER REFERENCES servers(id)"},
 		{"sso_sessions", "parent_id", "INTEGER"},
 		{"sso_sessions", "host", "TEXT NOT NULL DEFAULT ''"},
+		{"domains", "auto_dns", "INTEGER NOT NULL DEFAULT 1"},
+		{"domains", "certificates", "TEXT NOT NULL DEFAULT 'port80'"},
 	} {
 		var n int
 		if err := s.pool.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&n); err != nil {
@@ -114,18 +127,19 @@ func (s *Store) ListDomains(ctx context.Context) ([]Domain, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT name, dns, token, zone_id FROM domains ORDER BY name`)
+	rows, err := s.db.QueryContext(ctx, `SELECT name, dns, auto_dns, certificates, token, zone_id FROM domains ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	first := Domain{Name: primary, Primary: true, DNS: DNSManual}
+	first := Domain{Name: primary, Primary: true, DNS: DNSManual, AutoDNS: true, Certificates: CertificatesPort80}
 	var rest []Domain
 	for rows.Next() {
 		var d Domain
-		if err := rows.Scan(&d.Name, &d.DNS, &d.Token, &d.ZoneID); err != nil {
+		if err := rows.Scan(&d.Name, &d.DNS, &d.AutoDNS, &d.Certificates, &d.Token, &d.ZoneID); err != nil {
 			return nil, err
 		}
+		d.settle()
 		if d.Name == primary {
 			d.Primary = true
 			first = d
@@ -142,12 +156,25 @@ func (s *Store) ListDomains(ctx context.Context) ([]Domain, error) {
 	return append([]Domain{first}, rest...), nil
 }
 
-// SaveDomain adds a domain or changes how its DNS is made.
+// settle sets what goes only with Cloudflare back where that is not used: an
+// older version of Aegis may have changed dns alone.
+func (d *Domain) settle() {
+	if d.DNS != DNSCloudflare {
+		d.AutoDNS, d.Certificates = true, CertificatesPort80
+	}
+	if d.Certificates == "" {
+		d.Certificates = CertificatesPort80
+	}
+}
+
+// SaveDomain adds a domain or changes how its DNS records and certificates are made.
 func (s *Store) SaveDomain(ctx context.Context, d Domain) error {
+	d.settle()
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO domains(name, dns, token, zone_id, created_at) VALUES(?, ?, ?, ?, ?)
-		ON CONFLICT(name) DO UPDATE SET dns = excluded.dns, token = excluded.token, zone_id = excluded.zone_id`,
-		d.Name, d.DNS, d.Token, d.ZoneID, time.Now().UTC().Format(time.RFC3339))
+		INSERT INTO domains(name, dns, auto_dns, certificates, token, zone_id, created_at) VALUES(?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(name) DO UPDATE SET dns = excluded.dns, auto_dns = excluded.auto_dns, certificates = excluded.certificates,
+			token = excluded.token, zone_id = excluded.zone_id`,
+		d.Name, d.DNS, d.AutoDNS, d.Certificates, d.Token, d.ZoneID, time.Now().UTC().Format(time.RFC3339))
 	if err == nil {
 		s.notifyMutate()
 	}
@@ -180,6 +207,48 @@ func DomainOf(domains []Domain, host string) *Domain {
 		}
 	}
 	return nil
+}
+
+// ---------- Addresses of this server ----------
+
+// How the address of a family is found.
+const (
+	AddressAuto = "auto" // Aegis asks outside which one it is seen with
+	AddressSet  = "set"  // somebody typed it
+	AddressOff  = "off"  // names do not lead to one of this family
+)
+
+// AddressSetting is one family, IPv4 or IPv6.
+type AddressSetting struct {
+	Mode    string `json:"mode"`
+	Address string `json:"address"` // the typed one
+}
+
+type AddressSettings struct {
+	IPv4 AddressSetting `json:"ipv4"`
+	IPv6 AddressSetting `json:"ipv6"`
+}
+
+const (
+	settingAddresses  = "addresses"
+	SettingPublicIPv6 = "public_ipv6" // the last one seen
+)
+
+func (s *Store) GetAddresses(ctx context.Context) (AddressSettings, error) {
+	out := AddressSettings{AddressSetting{Mode: AddressAuto}, AddressSetting{Mode: AddressAuto}}
+	raw, ok, err := s.GetSetting(ctx, settingAddresses)
+	if err != nil || !ok || raw == "" {
+		return out, err
+	}
+	return out, json.Unmarshal([]byte(raw), &out)
+}
+
+func (s *Store) SetAddresses(ctx context.Context, a AddressSettings) error {
+	raw, err := json.Marshal(a)
+	if err != nil {
+		return err
+	}
+	return s.SetSetting(ctx, settingAddresses, string(raw))
 }
 
 // InstanceID tells this server's DNS records from those of another Aegis

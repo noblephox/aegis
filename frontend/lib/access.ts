@@ -6,9 +6,19 @@ import type {
   UserToken,
 } from "@/lib/aegis-api";
 import { isExpired } from "@/lib/expiry";
+import { groupsOf, openParts, type OpenParts } from "@/lib/path-rules";
 
-/** A project that a user's groups let in; `needs` is what they still lack. */
-export type Access = { project: AegisProject; needs: string | null };
+/**
+ * A project that a user's groups let in somewhere; `needs` is what they still
+ * lack, `parts` how much of it they may open.
+ */
+export type Access = {
+  project: AegisProject;
+  needs: string | null;
+  parts: OpenParts;
+  /** The groups of theirs that let them in. */
+  via: string[];
+};
 
 const WAYS = [
   ["mtls_enabled", "a certificate", (u: AegisUser) => u.mtls, "certificate"],
@@ -30,19 +40,17 @@ export function accessOf(
   now: string | null,
 ): Access[] {
   return projects
-    .filter(
-      (p) =>
-        p.enabled &&
-        p.auth_mode === "protected" &&
-        p.groups.length > 0 &&
-        (p.groups_match === "all"
-          ? p.groups.every((g) => user.groups.includes(g))
-          : p.groups.some((g) => user.groups.includes(g))),
-    )
-    .map((project) => {
+    .flatMap((project) => {
+      if (!project.enabled || project.auth_mode !== "protected") return [];
+      const parts = openParts(project, user.groups);
+      if (!parts) return [];
+      const via = groupsOf(project).filter((g) => user.groups.includes(g));
+      return { project, parts, via };
+    })
+    .map(({ project, parts, via }) => {
       const ways = WAYS.filter(([on]) => project[on]);
       if (project.domains.length === 0)
-        return { project, needs: "It has no domain" };
+        return { project, parts, via, needs: "It has no domain" };
       const works = ways.some(([, , held]) => {
         const it = held(user);
         return it && !isExpired(endOf(it), now);
@@ -52,6 +60,8 @@ export function accessOf(
       );
       return {
         project,
+        parts,
+        via,
         needs: works
           ? null
           : expired.length > 0

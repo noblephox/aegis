@@ -8,10 +8,9 @@ import {
   LayersIcon,
   LockIcon,
   LogOutIcon,
+  MonitorIcon,
   PauseIcon,
   PlayIcon,
-  PlusIcon,
-  RotateCwIcon,
   SaveIcon,
   ShieldCheckIcon,
   Trash2Icon,
@@ -26,6 +25,7 @@ import {
 } from "@/app/(panel)/_components/credential-dialogs";
 import { firstOf, focusIfLost } from "@/app/(panel)/_components/focus-if-lost";
 import { LockoutNote } from "@/app/(panel)/_components/lockout-note";
+import { usePaged } from "@/app/(panel)/_components/use-paged";
 import {
   isNotFound,
   plainReason,
@@ -34,45 +34,38 @@ import {
 } from "@/lib/plain-error";
 import { ActionButton } from "@/components/kit/action-button";
 import { useNow } from "@/components/kit/ashy-context";
-import {
-  CappedList,
-  ShowAllButton,
-  useCapped,
-} from "@/components/kit/capped-list";
 import { ConfirmDialog } from "@/components/kit/confirm-dialog";
 import { SetCrumb } from "@/components/kit/crumbs";
-import { Definition, DefinitionList } from "@/components/kit/definition";
 import { DialogError } from "@/components/kit/form-errors";
-import { CardGrid, CardStack } from "@/components/kit/layout";
+import { CardStack, SplitRow } from "@/components/kit/layout";
 import { LeaveGuardDialog, useLeaveGuard } from "@/components/kit/leave-guard";
 import { LinkButton } from "@/components/kit/link-button";
 import { MultiSelect } from "@/components/kit/multi-select";
+import { NameStack } from "@/components/kit/name-stack";
 import { PageHeader } from "@/components/kit/page-header";
+import { SearchInput } from "@/components/kit/search-input";
 import {
   StatusBadge,
   defineStatuses,
   type StatusLook,
 } from "@/components/kit/status-badge";
+import { Tag } from "@/components/kit/tag";
 import { Time } from "@/components/kit/time";
 import { ItemList } from "@/components/widgets/item-list";
 import { Button } from "@/components/ui/button";
 import {
   CARD_BLEED,
+  CARD_INSET,
   Card,
   CardAction,
   CardContent,
+  CardDescription,
   CardFooter,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import {
-  Item,
-  ItemContent,
-  ItemDescription,
-  ItemTitle,
-} from "@/components/ui/item";
 import { toast } from "@/components/ui/toast";
 import {
   aegisApi,
@@ -87,7 +80,7 @@ import { accessOf } from "@/lib/access";
 import { browserLabel } from "@/lib/browser-label";
 import { onOldCA } from "@/lib/ca-rotation";
 import { credentialLabel, expiryState, expiryTone } from "@/lib/expiry";
-import { plural } from "@/lib/format";
+import { num, plural } from "@/lib/format";
 import { userLockout, type OperatorContext } from "@/lib/lockout";
 import {
   changedProfile,
@@ -95,6 +88,8 @@ import {
   rebaseProfile,
   type Profile,
 } from "@/lib/profile-draft";
+import { partsText } from "@/lib/path-rules";
+import { cn } from "@/lib/utils";
 
 const ACCOUNT = defineStatuses({
   enabled: { tone: "ok", label: "Enabled" },
@@ -185,6 +180,7 @@ export function UserDetailScreen({
     ...(mine.note !== undefined ? ["Note"] : []),
   ];
   const oldCA = onOldCA(user, caKeys);
+  const hasMethod = Boolean(user.mtls || user.sso || user.token);
   const guard = useLeaveGuard(changes.length > 0);
   const [profileLockout, setProfileLockout] = useState<string[] | null>(null);
   const [profileError, setProfileError] = useState<{
@@ -265,6 +261,11 @@ export function UserDetailScreen({
       user: { ...prev.user, active_sessions: 0 },
       sessions: [],
     }));
+    if (ownSession) {
+      // This page has lost its session too: on to the sign-in page.
+      window.location.reload();
+      return;
+    }
     toast.add({
       type: "success",
       title: `Signed out ${plural(res.revoked, "session")}`,
@@ -401,222 +402,208 @@ export function UserDetailScreen({
       />
 
       <CardStack>
-        <Card>
-          <CardHeader>
-            <CardTitle as="h2">Profile</CardTitle>
-          </CardHeader>
-          <CardContent className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <Field>
-              <FieldLabel id="u-groups-label" htmlFor="u-groups">
-                Groups
-              </FieldLabel>
-              <MultiSelect
-                id="u-groups"
-                labelledBy="u-groups-label"
-                icon={<LayersIcon aria-hidden />}
-                noun="groups"
-                placeholder="No groups"
-                options={groupOptions}
-                value={[...draft.groups]}
-                onChange={(groups) =>
-                  setView((prev) => ({
-                    ...prev,
-                    draft: { ...prev.draft, groups },
-                  }))
-                }
-                disabled={groupOptions.length === 0}
-              />
-              <FieldDescription>
-                {groupOptions.length === 0
-                  ? "There are no groups yet. Create one under Groups first."
-                  : null}
-              </FieldDescription>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="u-note" optional>
-                Note
-              </FieldLabel>
-              <Input
-                id="u-note"
-                maxLength={500}
-                value={draft.note}
-                onChange={(e) => {
-                  const note = e.target.value;
-                  setView((prev) => ({
-                    ...prev,
-                    draft: { ...prev.draft, note },
-                  }));
-                }}
-              />
-            </Field>
-          </CardContent>
-          <CardFooter className="flex-col items-start gap-3">
-            {/* Beside the button that was pressed: on a phone the top of the
-                card is out of sight. */}
-            {profileError ? (
-              <DialogError className="w-full">
-                {[profileError.text, ...profileError.news].map((line) => (
-                  <p key={line}>{line}</p>
-                ))}
-              </DialogError>
-            ) : null}
-            <ActionButton
-              icon={<SaveIcon aria-hidden />}
-              disabled={changes.length === 0}
-              onAction={() => saveProfile()}
-            >
-              Save profile
-            </ActionButton>
-          </CardFooter>
-        </Card>
-
-        {/* All three in one row, or one under another: never two and one. What
-          grows (projects, sessions) is a card below. */}
-        <CardGrid
-          cols={3}
-          className="grid-cols-1 @min-[56rem]/page:grid-cols-3"
-        >
-          <CredentialCard
-            kind="mtls"
-            icon={ShieldCheckIcon}
-            title="mTLS certificate"
-            look={
-              oldCA &&
-              user.enabled &&
-              expiryState(user.mtls?.not_after, now) === "ok"
-                ? OLD_CA
-                : credentialLook(
-                    user,
-                    Boolean(user.mtls),
-                    user.mtls?.not_after,
-                    now,
-                  )
-            }
-            note={
-              oldCA
-                ? "Of the old Root CA: it works until the rotation is finished. Rotate it to get a new one."
-                : undefined
-            }
-            action={user.mtls ? "Rotate cert" : "Issue cert"}
-            onAction={() => setCredential("mtls")}
-            remove={user.mtls ? "Revoke" : null}
-            unset={
-              user.mtls
-                ? null
-                : "Signs in a browser or a device without a password."
-            }
-            onRemove={() => ask("mtls")}
-          >
-            <Definition label="Serial" mono className={FIRST}>
-              {user.mtls?.serial.slice(0, 16)}
-            </Definition>
-            <Expires iso={user.mtls?.not_after} now={now} empty="—" />
-            <Definition label="Last used">
-              <Time iso={user.mtls?.last_used_at} mode="ago" empty="Never" />
-            </Definition>
-          </CredentialCard>
-
-          <CredentialCard
-            kind="token"
-            icon={KeyRoundIcon}
-            title="API token"
-            look={credentialLook(
-              user,
-              Boolean(user.token),
-              user.token?.expires_at,
-              now,
-            )}
-            action={user.token ? "Rotate token" : "Issue token"}
-            onAction={() => setCredential("token")}
-            remove={user.token ? "Revoke" : null}
-            unset={user.token ? null : "Lets scripts and machines in."}
-            onRemove={() => ask("token")}
-          >
-            <Definition label="Prefix" mono className={FIRST}>
-              {`${user.token?.prefix}_••••`}
-            </Definition>
-            <Expires iso={user.token?.expires_at} now={now} empty="Never" />
-            <Definition label="Last used">
-              <Time iso={user.token?.last_used_at} mode="ago" empty="Never" />
-            </Definition>
-          </CredentialCard>
-
-          <CredentialCard
-            kind="sso"
-            icon={LockIcon}
-            title="SSO login"
-            look={credentialLook(user, Boolean(user.sso), null, now)}
-            action={user.sso ? "Change password" : "Set password"}
-            onAction={() => setCredential("sso")}
-            remove={user.sso ? "Remove" : null}
-            unset={user.sso ? null : "Signs in with a password."}
-            onRemove={() => ask("sso")}
-          >
-            <Definition label="Active sessions" className={FIRST}>
-              <span className="tabular-nums">{sessions.length}</span>
-            </Definition>
-            <Definition label="Password set">
-              <Time iso={user.sso?.updated_at} mode="ago" />
-            </Definition>
-            <Definition label="Last login">
-              <Time iso={user.sso?.last_auth_at} mode="ago" empty="Never" />
-            </Definition>
-          </CredentialCard>
-        </CardGrid>
-
-        <CanOpen user={user} projects={projects} />
-
-        {sessions.length > 0 ? (
+        <SplitRow ratio="2:3">
           <Card>
             <CardHeader>
-              <CardTitle as="h2">Active SSO sessions</CardTitle>
-              <CardAction>
-                <ActionButton
-                  variant="outline"
-                  icon={<LogOutIcon aria-hidden />}
-                  onAction={async () => {
-                    if (ownSession) return ask("sessions");
-                    await attempt(
-                      signOutAll,
-                      `Could not sign out ${user.username}`,
-                    );
-                    focusIfLost(issueId("sso"));
-                  }}
-                >
-                  Sign out all
-                </ActionButton>
-              </CardAction>
+              <CardTitle as="h2">Profile</CardTitle>
             </CardHeader>
-            <CardContent>
-              <div className={CARD_BLEED}>
-                <CappedList
-                  items={sessions}
-                  cap={5}
-                  noun="sessions"
-                  variant="plain"
-                  className="divide-y divide-border"
-                  getKey={(s) => s.id}
-                  renderItem={(s) => (
-                    <Item variant="row">
-                      <ItemContent>
-                        <ItemTitle title={s.user_agent || undefined}>
-                          {browserLabel(s.user_agent)}
-                        </ItemTitle>
-                        <ItemDescription>
-                          <span className="font-mono" translate="no">
-                            {s.ip || "—"}
-                          </span>{" "}
-                          · seen <Time iso={s.last_seen_at} mode="ago" /> ·
-                          expires <Time iso={s.expires_at} mode="day" />
-                        </ItemDescription>
-                      </ItemContent>
-                    </Item>
-                  )}
+            <CardContent className="grid flex-1 content-start gap-4">
+              <Field>
+                <FieldLabel id="u-groups-label" htmlFor="u-groups">
+                  Groups
+                </FieldLabel>
+                <MultiSelect
+                  id="u-groups"
+                  labelledBy="u-groups-label"
+                  icon={<LayersIcon aria-hidden />}
+                  noun="groups"
+                  placeholder="No groups"
+                  options={groupOptions}
+                  value={[...draft.groups]}
+                  onChange={(groups) =>
+                    setView((prev) => ({
+                      ...prev,
+                      draft: { ...prev.draft, groups },
+                    }))
+                  }
+                  disabled={groupOptions.length === 0}
                 />
-              </div>
+                <FieldDescription>
+                  {groupOptions.length === 0
+                    ? "There are no groups yet. Create one under Groups first."
+                    : null}
+                </FieldDescription>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="u-note" optional>
+                  Note
+                </FieldLabel>
+                <Input
+                  id="u-note"
+                  maxLength={500}
+                  value={draft.note}
+                  onKeyDown={(e) => {
+                    if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+                    e.preventDefault();
+                    if (changes.length > 0) void saveProfile();
+                  }}
+                  onChange={(e) => {
+                    const note = e.target.value;
+                    setView((prev) => ({
+                      ...prev,
+                      draft: { ...prev.draft, note },
+                    }));
+                  }}
+                />
+              </Field>
+            </CardContent>
+            <CardFooter className="mt-auto flex-col items-start gap-3">
+              {/* Beside the button that was pressed: on a phone the top of the
+                card is out of sight. */}
+              {profileError ? (
+                <DialogError className="w-full">
+                  {[profileError.text, ...profileError.news].map((line) => (
+                    <p key={line}>{line}</p>
+                  ))}
+                </DialogError>
+              ) : null}
+              <ActionButton
+                icon={<SaveIcon aria-hidden />}
+                disabled={changes.length === 0}
+                onAction={() => saveProfile()}
+              >
+                Save profile
+              </ActionButton>
+            </CardFooter>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle as="h2">Sign-in methods</CardTitle>
+            </CardHeader>
+            <CardContent className="flex flex-1 flex-col">
+              <ul
+                className={cn(
+                  "grid flex-1 auto-rows-fr divide-y border-t sm:grid-cols-[auto_minmax(0,1fr)_auto_auto]",
+                  CARD_BLEED,
+                )}
+              >
+                <Method
+                  kind="mtls"
+                  icon={ShieldCheckIcon}
+                  title="mTLS certificate"
+                  look={
+                    oldCA &&
+                    user.enabled &&
+                    expiryState(user.mtls?.not_after, now) === "ok"
+                      ? OLD_CA
+                      : credentialLook(
+                          user,
+                          Boolean(user.mtls),
+                          user.mtls?.not_after,
+                          now,
+                        )
+                  }
+                  action={user.mtls ? "Rotate" : "Issue"}
+                  onAction={() => setCredential("mtls")}
+                  remove={user.mtls ? "Revoke" : null}
+                  onRemove={() => ask("mtls")}
+                  paired={hasMethod}
+                >
+                  {!user.mtls ? (
+                    "Signs in a browser or a device without a password"
+                  ) : oldCA ? (
+                    "Of the old Root CA: it works until the rotation is finished"
+                  ) : (
+                    <>
+                      <Expires iso={user.mtls.not_after} now={now} /> ·{" "}
+                      <Used iso={user.mtls.last_used_at} />
+                    </>
+                  )}
+                </Method>
+                <Method
+                  kind="sso"
+                  icon={LockIcon}
+                  title="SSO password"
+                  look={credentialLook(user, Boolean(user.sso), null, now)}
+                  action={user.sso ? "Change" : "Set"}
+                  onAction={() => setCredential("sso")}
+                  remove={user.sso ? "Remove" : null}
+                  onRemove={() => ask("sso")}
+                  paired={hasMethod}
+                >
+                  {user.sso ? (
+                    <>
+                      Set <Time iso={user.sso.updated_at} mode="ago" /> ·{" "}
+                      {user.sso.last_auth_at ? (
+                        <>
+                          last login{" "}
+                          <Time iso={user.sso.last_auth_at} mode="ago" />
+                        </>
+                      ) : (
+                        "never used"
+                      )}
+                    </>
+                  ) : (
+                    "One password for every SSO site"
+                  )}
+                </Method>
+                <Method
+                  kind="token"
+                  icon={KeyRoundIcon}
+                  title="API token"
+                  look={credentialLook(
+                    user,
+                    Boolean(user.token),
+                    user.token?.expires_at,
+                    now,
+                  )}
+                  action={user.token ? "Rotate" : "Issue"}
+                  onAction={() => setCredential("token")}
+                  remove={user.token ? "Revoke" : null}
+                  onRemove={() => ask("token")}
+                  paired={hasMethod}
+                >
+                  {user.token ? (
+                    <>
+                      <Expires iso={user.token.expires_at} now={now} /> ·{" "}
+                      <Used iso={user.token.last_used_at} /> ·{" "}
+                      <span className="font-mono" translate="no">
+                        {user.token.prefix}_…
+                      </span>
+                    </>
+                  ) : (
+                    "Lets scripts and machines in"
+                  )}
+                </Method>
+              </ul>
             </CardContent>
           </Card>
+        </SplitRow>
+
+        {sessions.length > 0 ? (
+          <Sessions
+            sessions={sessions}
+            action={
+              <ActionButton
+                variant="outline"
+                icon={<LogOutIcon aria-hidden />}
+                onAction={async () => {
+                  if (ownSession) return ask("sessions");
+                  await attempt(
+                    signOutAll,
+                    `Could not sign out ${user.username}`,
+                  );
+                  focusIfLost(issueId("sso"));
+                }}
+              >
+                Sign out all
+              </ActionButton>
+            }
+          />
         ) : null}
+
+        <CanOpen user={user} projects={projects} />
       </CardStack>
 
       <CertificateDialog
@@ -676,7 +663,58 @@ export function UserDetailScreen({
   );
 }
 
-const NEEDS: StatusLook = { tone: "warn", label: "Not yet" };
+const NEEDS: StatusLook = { tone: "neutral", label: "Not yet" };
+
+const PAGE = 10;
+
+function Sessions({
+  sessions,
+  action,
+}: {
+  sessions: SSOSession[];
+  action: React.ReactNode;
+}) {
+  const { shown, pager } = usePaged(sessions, PAGE, "Pages of sessions");
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle as="h2">
+          SSO sessions <Total of={sessions.length} />
+        </CardTitle>
+        <CardAction>{action}</CardAction>
+      </CardHeader>
+      <CardContent>
+        <ItemList
+          label="SSO sessions"
+          columns={1}
+          items={shown.map((s) => ({
+            key: String(s.id),
+            icon: MonitorIcon,
+            title: browserLabel(s.user_agent),
+            detail: (
+              <>
+                <span className="font-mono" translate="no">
+                  {s.ip || "—"}
+                </span>{" "}
+                · seen <Time iso={s.last_seen_at} mode="ago" /> · expires{" "}
+                <Time iso={s.expires_at} mode="day" />
+              </>
+            ),
+          }))}
+        />
+        {pager}
+      </CardContent>
+    </Card>
+  );
+}
+
+/** "28", or "3 of 28" while only some of them count. */
+const Total = ({ of, now = of }: { of: number; now?: number }) => (
+  <span className="font-normal text-muted-foreground tabular-nums">
+    {now < of ? `${num(now)} of ` : ""}
+    {num(of)}
+  </span>
+);
 
 /** Which protected projects this user can open, and what keeps them out. */
 function CanOpen({
@@ -687,41 +725,88 @@ function CanOpen({
   projects: AegisProject[];
 }) {
   const now = useNow();
-  const access = accessOf(user, projects, now);
-  const capped = useCapped(access, 10);
+  const [query, setQuery] = useState("");
+  const access = user.enabled ? accessOf(user, projects, now) : [];
+  const q = query.trim().toLowerCase();
+  const found = access.filter(
+    ({ project: p, via }) =>
+      !q ||
+      [p.name, ...p.domains, ...via].some((x) => x.toLowerCase().includes(q)),
+  );
+  const { shown, pager, first } = usePaged(found, PAGE, "Pages of projects");
+  const opens = found.filter((a) => a.needs === null).length;
+  // Said once, not in every row.
+  const noWayIn = !user.mtls && !user.sso && !user.token;
   return (
     <Card>
       <CardHeader>
-        <CardTitle as="h2">Can open</CardTitle>
+        <CardTitle as="h2">
+          Can open{" "}
+          {access.length > 0 ? <Total of={found.length} now={opens} /> : null}
+        </CardTitle>
+        {access.length > 0 && noWayIn ? (
+          <CardDescription>No sign-in method yet</CardDescription>
+        ) : null}
+        {/* One page needs no search. */}
+        {access.length > PAGE ? (
+          <CardAction>
+            <SearchInput
+              aria-label="Search projects"
+              placeholder="Search projects"
+              slashShortcut={false}
+              debounceMs={0}
+              value={query}
+              onChange={(next) => {
+                setQuery(next);
+                first();
+              }}
+              className="w-56 max-sm:w-40"
+            />
+          </CardAction>
+        ) : null}
       </CardHeader>
       <CardContent>
         <ItemList
           label="Projects"
-          items={
-            user.enabled
-              ? capped.shown.map(({ project: p, needs }) => ({
-                  key: String(p.id),
-                  icon: GlobeIcon,
-                  title: p.name,
-                  detail: needs ?? p.domains.join(", "),
-                  value: needs ? <StatusBadge look={NEEDS} /> : undefined,
-                  href: `/projects/${p.id}`,
-                }))
-              : []
-          }
+          columns={1}
+          items={shown.map(({ project: p, needs, parts, via }) => ({
+            key: String(p.id),
+            icon: GlobeIcon,
+            title: p.name,
+            detail: [
+              noWayIn ? "" : needs,
+              partsText(parts),
+              needs && !noWayIn ? "" : p.domains.join(", "),
+            ]
+              .filter(Boolean)
+              .join(" · "),
+            value:
+              needs && !noWayIn ? (
+                <StatusBadge look={NEEDS} />
+              ) : (
+                <span
+                  className="flex items-center gap-1"
+                  title={via.join(", ")}
+                >
+                  <Tag mono>{via[0]}</Tag>
+                  {via.length > 1 ? <Tag>{`+${via.length - 1}`}</Tag> : null}
+                </span>
+              ),
+            href: `/projects/${p.id}`,
+          }))}
           empty={
             <p className="text-sm text-muted-foreground">
-              {!user.enabled
-                ? "Only public projects while the account is disabled."
-                : user.groups.length === 0
-                  ? "Only public projects: no groups yet."
-                  : "Only public projects: no protected one allows these groups."}
+              {q
+                ? "No project matches."
+                : !user.enabled
+                  ? "Only public projects while the account is disabled."
+                  : user.groups.length === 0
+                    ? "Only public projects: no groups yet."
+                    : "Only public projects: no protected one allows these groups."}
             </p>
           }
         />
-        {user.enabled ? (
-          <ShowAllButton capped={capped} noun="projects" className="mt-3" />
-        ) : null}
+        {pager}
       </CardContent>
     </Card>
   );
@@ -763,29 +848,34 @@ const QUESTIONS: Record<
   },
 };
 
-/** The first fact has its own line where three do not fit beside each other. */
-const FIRST = "@max-[28rem]:col-span-full";
-const THREE = "[&>dl]:@min-[28rem]:grid-cols-3!";
-
 function Expires({
   iso,
   now,
-  empty,
 }: {
   iso: string | null | undefined;
   now: string | null;
-  empty: string;
 }) {
+  if (!iso) return "Never expires";
   return (
-    <Definition
-      label={expiryState(iso, now) === "expired" ? "Expired" : "Expires"}
-    >
-      <Time iso={iso} mode="day" empty={empty} />
-    </Definition>
+    <>
+      {expiryState(iso, now) === "expired" ? "Expired" : "Expires"}{" "}
+      <Time iso={iso} mode="day" />
+    </>
   );
 }
 
-function CredentialCard({
+function Used({ iso }: { iso: string | null | undefined }) {
+  return iso ? (
+    <>
+      used <Time iso={iso} mode="ago" />
+    </>
+  ) : (
+    "never used"
+  );
+}
+
+/** One way to sign in: what it is, its state, and what to do with it. */
+function Method({
   kind,
   icon: Icon,
   title,
@@ -794,8 +884,7 @@ function CredentialCard({
   onAction,
   remove,
   onRemove,
-  note,
-  unset,
+  paired,
   children,
 }: {
   kind: CredentialKind;
@@ -806,46 +895,48 @@ function CredentialCard({
   onAction: () => void;
   remove: string | null;
   onRemove: () => void;
-  note?: string;
-  /** What it is for, while the user has none. */
-  unset: string | null;
+  /** Some row has two buttons: they keep one width in all of them. */
+  paired: boolean;
+  /** When it ends and was used, or what it is for. */
   children: React.ReactNode;
 }) {
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle as="h2" className="flex items-center gap-2">
-          <Icon className="size-4 shrink-0" aria-hidden />
-          {title}
-        </CardTitle>
-        <CardAction>
-          <StatusBadge look={look} />
-        </CardAction>
-      </CardHeader>
-      <CardContent className="flex-1">
-        {unset ? (
-          <p className="text-sm text-muted-foreground">{unset}</p>
-        ) : (
-          // The kit pairs values up on a narrow page: three of them left one alone.
-          <DefinitionList columns={2} className={THREE}>
-            {children}
-          </DefinitionList>
+    <li
+      className={cn(
+        // The badges and the buttons stand in columns of their own.
+        "flex flex-wrap items-center gap-x-3 gap-y-2 py-3 sm:col-span-full sm:grid sm:grid-cols-subgrid",
+        CARD_INSET,
+      )}
+    >
+      <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+      <NameStack className="flex-1 max-sm:min-w-40" note={children}>
+        {title}
+      </NameStack>
+      <StatusBadge look={look} />
+      <div
+        className={cn(
+          "flex gap-2 max-sm:w-full sm:grid",
+          paired && "sm:grid-cols-2",
         )}
-        {note ? (
-          <p className="mt-3 text-sm text-muted-foreground">{note}</p>
-        ) : null}
-      </CardContent>
-      <CardFooter className="mt-auto gap-2">
-        <Button id={issueId(kind)} variant="outline" onClick={onAction}>
-          {remove ? <RotateCwIcon aria-hidden /> : <PlusIcon aria-hidden />}
+      >
+        <Button
+          id={issueId(kind)}
+          variant="outline"
+          aria-label={`${action} ${title}`}
+          onClick={onAction}
+        >
           {action}
         </Button>
         {remove ? (
-          <Button variant="outline-danger" onClick={onRemove}>
+          <Button
+            variant="outline-danger"
+            aria-label={`${remove} ${title}`}
+            onClick={onRemove}
+          >
             {remove}
           </Button>
         ) : null}
-      </CardFooter>
-    </Card>
+      </div>
+    </li>
   );
 }

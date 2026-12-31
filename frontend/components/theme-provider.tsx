@@ -7,7 +7,11 @@ import {
   useStoredValue,
   useValueStore,
 } from "@/hooks/use-value-store"
-import { hasOpenModalOverlay, isTypingTarget } from "@/lib/shortcuts"
+import {
+  hasOpenModalOverlay,
+  isTypingTarget,
+  markModKey,
+} from "@/lib/shortcuts"
 import {
   CONTRAST_COOKIE,
   CONTRAST_STORAGE_KEY,
@@ -257,6 +261,16 @@ function ThemeProvider({
       // Ignore storage errors in private browsing.
     }
   }, [writeCookie])
+
+  // A page that failed or was not found draws <html> again, as the server sent
+  // it: what the scripts before the first paint put there is gone.
+  React.useLayoutEffect(() => {
+    markModKey()
+    if (isModeId(readThemeCookie(MODE_COOKIE))) return
+    const dark = window.matchMedia?.("(prefers-color-scheme: dark)").matches
+    if (dark && document.documentElement.dataset.mode !== "dark")
+      applyMode("dark")
+  }, [])
 
   React.useEffect(() => {
     if (document.documentElement.dataset.contrast !== colorContrast) {

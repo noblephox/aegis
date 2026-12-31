@@ -607,12 +607,9 @@ export function AuditScreen({
     [],
   );
 
-  // Above the table while something is searched: it may be further back.
-  const filtering =
-    (view === "audit" ? activeAuditFilters : activeEventFilters) > 0;
   const more = short ? (
     <p role="status" className="text-center text-sm text-muted-foreground">
-      Loading older entries…
+      Loading older entries...
     </p>
   ) : (view === "audit" ? olderAudit : olderEvents) ? (
     <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-2 text-sm text-muted-foreground">
@@ -654,8 +651,6 @@ export function AuditScreen({
           </>
         }
       />
-
-      {filtering ? more : null}
 
       {view === "audit" ? (
         <DataTable
@@ -723,7 +718,7 @@ export function AuditScreen({
         />
       )}
 
-      {filtering ? null : more}
+      {more}
 
       <Dialog open={detailsOpen} onOpenChange={setDetailsOpen}>
         <DialogContent size="lg">

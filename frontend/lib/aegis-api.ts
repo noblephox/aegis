@@ -22,7 +22,7 @@ export type SSOConfig = {
   enabled: boolean;
   /** Waiting: set up, but the portal has not answered yet. */
   state: "off" | "waiting" | "active";
-  /** Why it still waits. */
+  /** Why it still waits; for an active one, that nothing answers there. */
   reason?: string;
   host: string;
   cookie_domain: string;
@@ -38,6 +38,9 @@ export type SSOSetupResponse = SSOConfig & { env: string[] };
 export type AegisGroup = {
   name: string;
   description: string;
+  /** Every new user, or project, gets it unless told otherwise. */
+  default_users: boolean;
+  default_projects: boolean;
   user_count: number;
   project_count: number;
   created_at: string;
@@ -199,6 +202,16 @@ export type IssuedTokenResponse = {
   expires_at?: string | null;
 };
 
+/** Who may open a path; of several that fit, the first one counts. */
+export type PathRule = {
+  /** Like /admin/* or /healthz. */
+  path: string;
+  /** anyone: without signing in. */
+  access: "groups" | "anyone";
+  /** One of them is enough; none: nobody. */
+  groups: string[];
+};
+
 export type AegisProject = {
   id: number;
   name: string;
@@ -216,7 +229,10 @@ export type AegisProject = {
   token_enabled: boolean;
   groups: string[];
   groups_match: "any" | "all";
-  public_paths: string[];
+  /** Paths with their own access, in order. */
+  rules: PathRule[];
+  /** Everything no rule names: for `groups`, or for anyone. */
+  rest_access: PathRule["access"];
   note: string;
   /** Goes up with every edit; send it back with one (`changedMeanwhile`). */
   version: number;
@@ -244,7 +260,8 @@ export type ProjectPayload = {
   token_enabled: boolean;
   groups: string[];
   groups_match: "any" | "all";
-  public_paths: string[];
+  rules: PathRule[];
+  rest_access: PathRule["access"];
   note: string;
 };
 
@@ -272,17 +289,51 @@ export type DomainToken = {
   checked_at: string;
 };
 
+export type DomainCertificate = {
+  state: "ok" | "waiting" | "failed";
+  /** Also with "ok", when something is still to come. */
+  detail?: string;
+  not_after?: string | null;
+};
+
 export type AegisDomain = {
   name: string;
   /** The one from the setup, which always stays. */
   primary: boolean;
   dns: "manual" | "cloudflare";
+  /** Aegis makes the records of new projects and removes them again. */
+  auto_dns: boolean;
+  /** How Caddy gets certificates: through port 80, or through Cloudflare. */
+  certificates: "port80" | "cloudflare";
+  /** Only when they come through Cloudflare. */
+  certificate?: DomainCertificate | null;
   /** Only with `cloudflare`, once it was checked. */
   cloudflare?: DomainToken;
   hosts: UsedName[];
 };
 
+/** One of this server's two addresses. */
+export type ServerAddress = {
+  /** auto: the one it finds by itself; set: `address`. */
+  mode: "auto" | "set" | "off";
+  address: string;
+  /** What it found by itself, "" for none. */
+  found: string;
+  check: {
+    /** here: it leads to this server; other: to another one. */
+    state: "here" | "other" | "unconfirmed";
+    detail: string;
+  };
+};
+export type AddressFamily = "ipv4" | "ipv6";
+export type Addresses = Record<AddressFamily, ServerAddress>;
+export type AddressesChange = Partial<
+  Record<AddressFamily, Pick<ServerAddress, "mode" | "address">>
+>;
+
 export type DomainsResponse = {
+  /** Not from a daemon older than this panel. */
+  addresses?: Addresses;
   domains: AegisDomain[];
   /** Names under none of the domains. */
   other_hosts: UsedName[];
@@ -354,11 +405,38 @@ const withState = <T extends SSOConfig>(sso: T): T =>
     ? sso
     : { ...sso, state: sso.enabled ? "active" : "off", older: true };
 
-/** A daemon from before 2.3 knows one domain per project and no servers. */
-const withDomains = <T extends AegisProject>(p: T & { domain?: string }): T =>
-  p.domains
-    ? p
-    : { ...p, domains: p.domain ? [p.domain] : [], server: p.server ?? "" };
+/**
+ * A daemon from before 2.3 knows one domain per project and no servers; one
+ * from before path rules knows only the paths for anyone.
+ */
+const withDomains = <T extends AegisProject>(
+  p: T & { domain?: string; public_paths?: string[] },
+): T => ({
+  ...p,
+  domains: p.domains ?? (p.domain ? [p.domain] : []),
+  server: p.server ?? "",
+  rules:
+    p.rules ??
+    (p.public_paths ?? []).map((path) => ({
+      path,
+      access: "anyone",
+      groups: [],
+    })),
+  rest_access: p.rest_access ?? "groups",
+});
+
+/** Such a daemon also leaves the rules out of a save, without a word. */
+function knowsRules<T extends { project: AegisProject }>(
+  res: T,
+  sent: ProjectPatch,
+): T {
+  if (sent.rules?.length && !res.project.rules)
+    throw new ApiError(
+      426,
+      "Saved, but without the access by path: Aegis on this server is older than this panel. Run the installer on the server again, then set the paths again",
+    );
+  return res;
+}
 
 const withProject = <T extends { project: AegisProject }>(res: T): T => ({
   ...res,
@@ -413,20 +491,26 @@ export function createAegisApi(fetchFn: Fetcher) {
       ),
     projectCreate: async (body: ProjectPayload) =>
       withProject(
-        await fetchFn<{ project: AegisProject }>("/projects", {
-          method: "POST",
-          body: JSON.stringify(body),
-        }),
+        knowsRules(
+          await fetchFn<{ project: AegisProject }>("/projects", {
+            method: "POST",
+            body: JSON.stringify(body),
+          }),
+          body,
+        ),
       ),
     /** Changes only the fields it names. */
     projectUpdate: async (id: string | number, body: ProjectPatch) =>
       withProject(
-        await fetchFn<{ project: AegisProject; notice?: string }>(
-          `/projects/${segment(String(id))}`,
-          {
-            method: "PUT",
-            body: JSON.stringify(body),
-          },
+        knowsRules(
+          await fetchFn<{ project: AegisProject; notice?: string }>(
+            `/projects/${segment(String(id))}`,
+            {
+              method: "PUT",
+              body: JSON.stringify(body),
+            },
+          ),
+          body,
         ),
       ),
     projectDelete: (id: string | number) =>
@@ -464,6 +548,8 @@ export function createAegisApi(fetchFn: Fetcher) {
         token?: string;
         /** Refused when the domain is there already. */
         new?: boolean;
+        auto_dns?: boolean;
+        certificates?: AegisDomain["certificates"];
       },
     ) =>
       fetchFn<DomainsResponse>(`/domains/${segment(name)}`, {
@@ -474,6 +560,13 @@ export function createAegisApi(fetchFn: Fetcher) {
     domainDelete: (name: string) =>
       fetchFn<{ warning: string } | undefined>(`/domains/${segment(name)}`, {
         method: "DELETE",
+      }),
+
+    /** The family that is left out stays as it is. */
+    addressesSet: (body: AddressesChange) =>
+      fetchFn<Addresses>("/addresses", {
+        method: "PUT",
+        body: JSON.stringify(body),
       }),
 
     serversList: () => fetchFn<ServersResponse>("/servers"),
@@ -497,6 +590,7 @@ export function createAegisApi(fetchFn: Fetcher) {
       ),
     userCreate: (body: {
       username: string;
+      /** Exactly these; left out: the groups every new user gets. */
       groups: string[];
       enabled?: boolean;
       note?: string;
@@ -575,12 +669,25 @@ export function createAegisApi(fetchFn: Fetcher) {
     groupsList: () => fetchFn<{ groups: AegisGroup[] }>("/groups"),
     groupGet: (name: string) =>
       fetchFn<{ group: AegisGroupDetail }>(`/groups/${segment(name)}`),
-    groupCreate: (body: { name: string; description?: string }) =>
+    groupCreate: (body: {
+      name: string;
+      description?: string;
+      default_users?: boolean;
+      default_projects?: boolean;
+    }) =>
       fetchFn<{ group: AegisGroup }>("/groups", {
         method: "POST",
         body: JSON.stringify(body),
       }),
-    groupUpdate: (name: string, body: { description: string }) =>
+    /** Changes only the fields it names. */
+    groupUpdate: (
+      name: string,
+      body: {
+        description?: string;
+        default_users?: boolean;
+        default_projects?: boolean;
+      },
+    ) =>
       fetchFn<{ group: AegisGroup }>(`/groups/${segment(name)}`, {
         method: "PUT",
         body: JSON.stringify(body),

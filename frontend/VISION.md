@@ -147,7 +147,7 @@ The complaints are the owner's, the cures ours.
    edge colour *(2026-12-25; before: an edge, then a hollow line)*.
 9. **A lit row has even room** in a menu, a line above it included.
 
-## What the owner sent back in panels, 2026-12-20 to 2026-12-28
+## What the owner sent back in panels, 2026-12-20 to 2026-12-31
 
 Said about two products built on Ashy *(picked)*. **It wins over the looks above** and holds for every screen,
 the demo's too. The complaints are the owner's, the cures ours.
@@ -169,6 +169,12 @@ the demo's too. The complaints are the owner's, the cures ours.
    "overcomplicating". Build the small thing, offer the rest in a sentence.
 8. **A press is answered in the same frame.** What fades or grows behind the pointer is felt as lag, first of all in
    the side menu: there everything changes at once *(picked)*.
+9. **An order that decides something is set by drag and drop**, in the rows themselves, with one line that says what
+   the order does. No priority numbers, no up and down buttons *(picked)*.
+10. **A badge stands off its card at a glance**, and a value picked in a field stands off the field. Neutral, but
+    never the same grey as what it lies on *(picked)*.
+11. **A setting says what each choice does.** Two named choices ("Aegis makes them", "By hand") rather than a switch
+    whose off side the reader has to work out *(picked)*.
 
 ## Settled: do not reopen
 

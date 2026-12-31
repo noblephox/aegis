@@ -6,6 +6,9 @@ const good = {
   name: "Wiki",
   domains: ["wiki.example.com"],
   upstream: "[::1]:80",
+  auth_mode: "protected" as const,
+  rules: [],
+  rest_access: "groups" as const,
 };
 
 it("lets good fields through", () => {
@@ -17,7 +20,12 @@ it("lets good fields through", () => {
 
 it("says in plain words what is wrong, for each field", () => {
   expect(
-    projectProblems({ name: " ", domains: [], upstream: "127.0.0.1:" }),
+    projectProblems({
+      ...good,
+      name: " ",
+      domains: [],
+      upstream: "127.0.0.1:",
+    }),
   ).toEqual({
     name: "Enter a name",
     upstream: "End it with the app's port, like 127.0.0.1:3000",
@@ -32,4 +40,12 @@ it("says in plain words what is wrong, for each field", () => {
     domains: "Use up to 50 domains",
     upstream: "The port must be from 1 to 65535",
   });
+});
+
+it("looks at the paths only where somebody has to sign in", () => {
+  const rules = [{ path: "api", access: "groups" as const, groups: [] }];
+  expect(projectProblems({ ...good, rules })).toEqual({
+    rules: "Start the path with /",
+  });
+  expect(projectProblems({ ...good, rules, auth_mode: "public" })).toEqual({});
 });

@@ -1,4 +1,6 @@
+import type { PathRule } from "@/lib/aegis-api";
 import {
+  isOpen,
   projectLockout,
   type OperatorContext,
   type ProjectDraft,
@@ -10,7 +12,7 @@ export type PanelProject = ProjectDraft & {
   /** "" is this server. */
   server: string;
   upstream: string;
-  public_paths: readonly string[];
+  rules: readonly PathRule[];
 };
 
 export type PanelRisk = {
@@ -25,6 +27,9 @@ const METHODS = [
   ["sso_enabled", "an SSO password"],
   ["token_enabled", "an API token"],
 ] as const;
+
+const openPaths = (p: PanelProject) =>
+  p.rules.filter((r) => r.access === "anyone").map((r) => r.path);
 
 /**
  * What saving `next` over `saved` could cost: the panel open to everyone, or
@@ -47,13 +52,13 @@ export function panelRisk(
   }
 
   const opened =
-    next.auth_mode === "public" && saved.auth_mode !== "public"
+    isOpen(next) && !isOpen(saved)
       ? [
           `Everyone who can reach the panel can change users, projects and certificates, without signing in.`,
         ]
       : [];
 
-  const sure = next.auth_mode === "public" ? [] : projectLockout(op, next);
+  const sure = projectLockout(op, next);
 
   const maybe: string[] = [];
   const gone = saved.domains.filter((d) => !next.domains.includes(d));
@@ -69,19 +74,28 @@ export function panelRisk(
       `Caddy looks for the panel at ${next.upstream || "a new address"}${next.server ? ` on ${next.server}` : ""}. If it does not run there, it no longer opens.`,
     );
   }
-  if (next.auth_mode === "protected") {
-    const paths = next.public_paths.filter(
-      (p) => !saved.public_paths.includes(p),
-    );
+  if (!isOpen(next)) {
+    const was = openPaths(saved);
+    const paths = openPaths(next).filter((p) => !was.includes(p));
     if (paths.length > 0) {
       maybe.push(
         `Under ${paths.join(", ")} nobody is signed in any more. If the panel itself uses it, nothing loads or saves.`,
       );
     }
-    if (saved.auth_mode === "public" || !op) {
+    const own = next.rules.filter(
+      (r) =>
+        r.access === "groups" &&
+        !saved.rules.some((s) => JSON.stringify(s) === JSON.stringify(r)),
+    );
+    if (own.length > 0) {
+      maybe.push(
+        `Only some groups may open ${own.map((r) => r.path).join(", ")}. If the panel itself uses it, it stops working for the others.`,
+      );
+    }
+    if (isOpen(saved) || !op) {
       const ways = METHODS.filter(([key]) => next[key]).map(([, what]) => what);
       if (
-        saved.auth_mode === "public" ||
+        isOpen(saved) ||
         METHODS.some(([key]) => saved[key] && !next[key]) ||
         saved.groups.some((g) => !next.groups.includes(g))
       ) {

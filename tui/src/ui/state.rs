@@ -158,6 +158,7 @@ pub enum Msg {
     // Domains and servers
     AddDomain,
     EditDomain,
+    EditAddresses,
     RemoveDomain,
     CheckDomains,
     AddServer,
@@ -1086,6 +1087,7 @@ impl AppState {
                     self.open_form(forms::domain(Some(&d), &self.store));
                 }
             }
+            Msg::EditAddresses => self.open_form(forms::addresses(&self.store)),
             Msg::CheckDomains => self.check_domains = true,
             Msg::RemoveDomain => self.remove_domain(),
             Msg::AddServer => self.open_form(forms::add_server()),
@@ -1182,7 +1184,7 @@ impl AppState {
                 }
             }
 
-            Msg::NewUser => self.open_form(forms::new_user()),
+            Msg::NewUser => self.open_form(forms::new_user(&self.store)),
             Msg::EditUser => {
                 if let Some(u) = self.selected_user().cloned() {
                     self.open_form(forms::edit_user(u));

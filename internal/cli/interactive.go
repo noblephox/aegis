@@ -472,6 +472,18 @@ func askGroups(cmd *cobra.Command, f *appFlags, title, description string, curre
 	return promptMulti(title, description, choices, current, false)
 }
 
+// defaultGroups are those that every new project, or user, gets.
+func defaultGroups(cmd *cobra.Command, f *appFlags, projects bool) []string {
+	groups, _ := fetchGroups(cmd, f)
+	var out []string
+	for _, g := range groups {
+		if projects && g.DefaultProjects || !projects && g.DefaultUsers {
+			out = append(out, g.Name)
+		}
+	}
+	return out
+}
+
 // askProjectChange asks which setting to change and sets the matching flag, so
 // `aegis projects edit` carries on as if it had been typed.
 func askProjectChange(cmd *cobra.Command, f *appFlags, p store.Project) error {
@@ -532,6 +544,9 @@ func askProjectChange(cmd *cobra.Command, f *appFlags, p store.Project) error {
 // or no allowed user with a credential of the right kind.
 func warnUnreachable(cmd *cobra.Command, f *appFlags, p store.Project) {
 	if p.AuthMode == store.AuthModePublic || !p.Enabled {
+		return
+	}
+	if p.RestAccess == store.AccessAnyone {
 		return
 	}
 	if len(p.Groups) == 0 {

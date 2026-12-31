@@ -131,7 +131,7 @@ export function offPageCount(count: number): string {
 }
 
 /** The first `max` names, then "and N more". */
-function nameList(names: readonly string[], max: number): string {
+export function nameList(names: readonly string[], max: number): string {
   const named = names.slice(0, max).join(", ")
   return names.length > max
     ? `${named} and ${num(names.length - max)} more`

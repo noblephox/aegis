@@ -205,12 +205,19 @@ func (h *Handler) HandleLogout(w http.ResponseWriter, r *http.Request) {
 	if elsewhere { // version 2.3.0 used the portal's name here too
 		sessions = append(sessions, auth.AllSessionCookies(r, cfg, cfg.Host)...)
 	}
+	who := ""
+	for _, hash := range hashes(sessions) {
+		if u, _, err := h.store.FindUserBySessionHash(ctx, hash, time.Now()); err == nil && u != nil {
+			who = u.Username
+			break
+		}
+	}
 	if err := h.store.DeleteSSOSessionsByHash(ctx, hashes(sessions)); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"detail": "Could not revoke session."})
 		return
 	}
 	if len(sessions) > 0 {
-		h.logEvent(logging.Event{Level: "info", Component: "sso", Event: "sso.logout", Host: expectedHost, Method: "sso", IP: auth.ClientIP(r)})
+		h.logEvent(logging.Event{Level: "info", Component: "sso", Event: "sso.logout", Actor: who, Host: expectedHost, Method: "sso", IP: auth.ClientIP(r)})
 	}
 
 	end := func(name, domain string) {

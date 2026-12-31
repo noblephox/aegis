@@ -8,7 +8,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { UserDetailScreen } from "@/app/(panel)/_components/user-detail-screen";
-import type { AegisUser, CAKey } from "@/lib/aegis-api";
+import type { AegisProject, AegisUser, CAKey } from "@/lib/aegis-api";
 import type { OperatorContext } from "@/lib/lockout";
 
 const router = {
@@ -89,13 +89,14 @@ const show = (
   operator: OperatorContext | null = null,
   keys = caKeys,
   user = bob,
+  projects: AegisProject[] = [],
 ) =>
   render(
     <UserDetailScreen
       initialUser={user}
       initialSessions={[]}
       availableGroups={[]}
-      projects={[]}
+      projects={projects}
       caKeys={keys}
       operator={operator}
     />,
@@ -153,7 +154,7 @@ describe("saving a profile", () => {
       target: { value: "x" },
     });
     press("Save profile");
-    expect(await screen.findByText(/backend is down/)).toBeVisible();
+    expect(await screen.findByText(/does not answer/)).toBeVisible();
     expect(screen.queryByText(/502/)).toBeNull();
   });
 });
@@ -168,7 +169,7 @@ describe("a secret that is shown once", () => {
     answers["POST /api/users/bob/token/rotate"] = {
       body: { user: bob, token: "aeg_secret", prefix: "aeg_2" },
     };
-    press("Rotate token");
+    press("Rotate API token");
     fireEvent.click(
       (await screen.findAllByRole("button", { name: "Rotate token" })).at(-1)!,
     );
@@ -230,7 +231,7 @@ it("renews a token for as long as the one before", async () => {
       expires_at: "2026-12-06T10:00:00Z",
     },
   });
-  press("Rotate token");
+  press("Rotate API token");
   const days = await screen.findByLabelText<HTMLInputElement>("Expires after");
   expect(days.value).toBe("5");
   const all = screen.getAllByRole("button", { name: "Rotate token" });
@@ -240,4 +241,62 @@ it("renews a token for as long as the one before", async () => {
       expires_days: 5,
     }),
   );
+});
+
+it("pages through what a user can open, and finds one", async () => {
+  const projects = Array.from(
+    { length: 13 },
+    (_, i) =>
+      ({
+        id: i + 1,
+        name: `app-${i + 1}`,
+        domains: [`app-${i + 1}.example.com`],
+        enabled: true,
+        auth_mode: "protected",
+        token_enabled: true,
+        groups: i === 12 ? [] : ["dev"],
+        rest_access: "groups",
+        rules:
+          i === 12
+            ? [{ path: "/api/*", access: "groups", groups: ["ops"] }]
+            : [],
+      }) as unknown as AegisProject,
+  );
+  show(null, caKeys, bob, projects);
+  const rows = () =>
+    screen.getAllByRole("link", { name: /^Open app-/ }).map((a) => a.ariaLabel);
+  expect(rows()).toHaveLength(10);
+  press("Next");
+  expect(rows()).toEqual(["Open app-11", "Open app-12", "Open app-13"]);
+  screen.getByText("Only /api/* · app-13.example.com");
+  fireEvent.change(screen.getByLabelText("Search projects"), {
+    target: { value: "app-7" },
+  });
+  await waitFor(() => expect(rows()).toEqual(["Open app-7"]));
+});
+
+it("says once that a user has no way to sign in, and counts what opens", () => {
+  const projects = [1, 2].map(
+    (id) =>
+      ({
+        id,
+        name: `app-${id}`,
+        domains: [`app-${id}.example.com`],
+        enabled: true,
+        auth_mode: "protected",
+        sso_enabled: id === 1,
+        mtls_enabled: id === 2,
+        groups: ["dev"],
+        rest_access: "groups",
+        rules: [],
+      }) as unknown as AegisProject,
+  );
+  show(null, caKeys, { ...bob, token: null, mtls: null }, projects);
+  screen.getByText("0 of 2");
+  screen.getByText("No sign-in method yet");
+  expect(screen.queryByText("Not yet")).toBeNull();
+  cleanup();
+  show(null, caKeys, { ...bob, sso: { user_id: 2, updated_at: "" } }, projects);
+  screen.getByText("1 of 2");
+  screen.getByText("Not yet");
 });

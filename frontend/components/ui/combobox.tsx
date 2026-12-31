@@ -373,7 +373,7 @@ function ComboboxChip({
     <ComboboxPrimitive.Chip
       data-slot="combobox-chip"
       className={cn(
-        "flex h-5.5 w-fit max-w-full min-w-0 items-center justify-center gap-1 rounded-full border border-border bg-label bg-clip-border px-2 text-xs leading-4 font-medium whitespace-nowrap text-label-fg has-disabled:pointer-events-none has-disabled:cursor-not-allowed has-disabled:opacity-(--disabled-opacity) has-disabled:**:disabled:opacity-100 has-data-[slot=combobox-chip-remove]:pr-0.5 pointer-coarse:h-8 pointer-coarse:pl-2.5",
+        "flex h-5.5 w-fit max-w-full min-w-0 items-center justify-center gap-1 rounded-full border border-pill-line bg-pill bg-clip-border px-2 text-xs leading-4 font-medium whitespace-nowrap text-foreground has-disabled:pointer-events-none has-disabled:cursor-not-allowed has-disabled:opacity-(--disabled-opacity) has-disabled:**:disabled:opacity-100 has-data-[slot=combobox-chip-remove]:pr-0.5 pointer-coarse:h-8 pointer-coarse:pl-2.5",
         className
       )}
       {...props}

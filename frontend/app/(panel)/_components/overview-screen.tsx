@@ -15,7 +15,10 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
-import { DOMAIN_STATUS } from "@/app/(panel)/_components/domain-status";
+import {
+  ADDRESS_STATUS,
+  DOMAIN_STATUS,
+} from "@/app/(panel)/_components/domain-status";
 import { ActionButton } from "@/components/kit/action-button";
 import { useNow } from "@/components/kit/ashy-context";
 import { Facts } from "@/components/kit/facts";
@@ -58,8 +61,15 @@ import {
 } from "@/lib/expiry";
 import { day, num } from "@/lib/format";
 import { usePoll } from "@/hooks/use-poll";
-import { domainHref, domainState, leadsAway } from "@/lib/names";
+import {
+  certificateFails,
+  domainHref,
+  domainState,
+  leadsAway,
+} from "@/lib/names";
+import { opensForGroups } from "@/lib/path-rules";
 import { caddyWaitReason, plainReason } from "@/lib/plain-error";
+import { whyClosed } from "@/lib/project-state";
 import { toast } from "@/components/ui/toast";
 
 const HEALTH = defineStatuses({
@@ -69,6 +79,7 @@ const HEALTH = defineStatuses({
   off: { tone: "neutral", label: "Off" },
   waiting: { tone: "warn", label: "Waiting" },
   active: { tone: "ok", label: "Active" },
+  silent: { tone: "danger", label: "Not answering" },
   retiring: { tone: "warn", label: "Retiring" },
 });
 
@@ -79,7 +90,7 @@ const ATTENTION = defineStatuses({
   waiting: { tone: "warn", label: "Waiting" },
   unserved: { tone: "neutral", label: "Not served" },
   offline: { tone: "danger", label: "Offline" },
-  silent: { tone: "danger", label: "No answer" },
+  silent: { tone: "danger", label: "Not answering" },
   unknown: { tone: "warn", label: "Not known" },
   dns: { tone: "danger", label: "DNS" },
 });
@@ -219,6 +230,32 @@ function attentionItems(
         href: domainHref(d.name),
         rank: rank(ATTENTION.dns),
       });
+    if (certificateFails(d))
+      items.push({
+        key: `certificate-${d.name}`,
+        icon: ShieldAlertIcon,
+        title: d.name,
+        detail: d.certificate?.detail || "Its certificate could not be renewed",
+        look: DOMAIN_STATUS.certificate,
+        href: domainHref(d.name),
+        rank: rank(DOMAIN_STATUS.certificate),
+      });
+  }
+  for (const [family, label] of [
+    ["ipv4", "IPv4"],
+    ["ipv6", "IPv6"],
+  ] as const) {
+    const one = dns?.addresses?.[family];
+    if (!one || one.mode === "off" || one.check.state !== "other") continue;
+    items.push({
+      key: `address-${family}`,
+      icon: AtSignIcon,
+      title: `${label} address`,
+      detail: `${one.mode === "set" ? one.address : one.found} does not lead to this server`,
+      look: ADDRESS_STATUS.other,
+      href: "/domains",
+      rank: rank(ADDRESS_STATUS.other),
+    });
   }
   for (const h of dns?.other_hosts.filter(leadsAway) ?? [])
     items.push({
@@ -252,6 +289,17 @@ function attentionItems(
       rank: 0,
     });
   }
+
+  if (status.sso.state === "active" && status.sso.reason)
+    items.push({
+      key: "portal-silent",
+      icon: ServerOffIcon,
+      title: "SSO portal",
+      detail: "Nothing answers there, so nobody can sign in with SSO",
+      look: ATTENTION.silent,
+      href: "/settings",
+      rank: rank(ATTENTION.silent),
+    });
 
   if (isRotating(status.ca_keys)) {
     const left = losersOnFinish(users, status.ca_keys, status.actor);
@@ -322,10 +370,9 @@ function attentionItems(
         rank: rank(ATTENTION.unserved),
       });
     }
-    if (p.auth_mode !== "protected") continue;
-    const noGroups = p.groups.length === 0;
+    if (whyClosed(p) === null) continue;
+    const noGroups = !opensForGroups(p);
     const noMethods = !p.mtls_enabled && !p.sso_enabled && !p.token_enabled;
-    if (!noGroups && !noMethods) continue;
     items.push({
       key: `project-${p.id}-lockout`,
       icon: FolderLockIcon,
@@ -359,7 +406,7 @@ function NeedsAttention({
   if (items.length === 0 && looking)
     return (
       <p className="text-sm text-muted-foreground" role="status">
-        Checking servers and DNS…
+        Checking servers and DNS...
       </p>
     );
   if (items.length === 0) {
@@ -380,7 +427,7 @@ function NeedsAttention({
         </CardTitle>
         {looking ? (
           <CardDescription role="status">
-            Checking servers and DNS…
+            Checking servers and DNS...
           </CardDescription>
         ) : null}
       </CardHeader>
@@ -525,13 +572,6 @@ export function OverviewScreen({
           />
         </KpiCardGrid>
 
-        <NeedsAttention
-          items={attentionItems(status, users, projects, outside, now)}
-          looking={
-            (!servers.data && !servers.error) || (!names.data && !names.error)
-          }
-        />
-
         <Facts
           items={[
             {
@@ -558,7 +598,15 @@ export function OverviewScreen({
             },
             {
               label: "SSO portal",
-              value: <StatusText look={HEALTH[status.sso.state]} />,
+              value: (
+                <StatusText
+                  look={
+                    status.sso.state === "active" && status.sso.reason
+                      ? HEALTH.silent
+                      : HEALTH[status.sso.state]
+                  }
+                />
+              ),
               hint:
                 status.sso.state === "off" ? (
                   "Browser's password prompt"
@@ -577,6 +625,14 @@ export function OverviewScreen({
               ),
             },
           ]}
+        />
+
+        {/* Last: its rows come when servers and DNS have answered. */}
+        <NeedsAttention
+          items={attentionItems(status, users, projects, outside, now)}
+          looking={
+            (!servers.data && !servers.error) || (!names.data && !names.error)
+          }
         />
       </CardStack>
     </>
