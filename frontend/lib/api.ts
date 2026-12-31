@@ -456,7 +456,7 @@ export const NO_CONNECTION =
 /** What an operator reads when the backend is down or answers 5xx: the cause,
  *  since the title above it already says "Could not ...". */
 export const BACKEND_DOWN =
-  "The server behind this page does not answer. Try again, or check that it runs."
+  "The server does not answer. Try again, or check that it runs."
 
 /**
  * One line an operator can act on, for anything a request or a render threw:
@@ -478,7 +478,7 @@ export function describeError(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.outcomeUnknown) return OUTCOME_UNKNOWN
     if (error.status === 408)
-      return "The server behind this page took too long to answer. Try again."
+      return "The server took too long to answer. Try again."
     if (error.status === 0) return NO_CONNECTION
     if (error.status >= 500) return BACKEND_DOWN
     if (isSessionEnded(error)) return SESSION_ENDED
