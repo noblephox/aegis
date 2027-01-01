@@ -178,7 +178,10 @@ fn declare_detail(
     theme: &Theme,
 ) {
     let st = ctx.state();
-    let focused = st.focus.contains_path(["srv_token"]) || st.focus.contains_path(["srv_remove"]);
+    let focused = ["srv_token", "srv_ssh", "srv_remove"]
+        .iter()
+        .any(|id| st.focus.contains_path([*id]));
+    let ssh = st.store.servers.tunnel.ssh.clone();
     let server = st.selected_server().cloned();
     let title = server.as_ref().map_or(HERE, |v| v.name.as_str());
     ctx.paint_widget(card_block(title, theme, focused), area);
@@ -219,6 +222,11 @@ fn declare_detail(
             }
             if !v.version.is_empty() {
                 lines.push(Line::styled(format!("Agent: {}", v.version), muted));
+            }
+            if ssh.enabled && v.ssh.is_empty() {
+                lines.push(Line::styled("SSH: off", muted));
+            } else if ssh.enabled {
+                lines.push(Line::styled(ssh.command(&v.name), muted));
             }
             lines.push(Line::raw(""));
             if v.projects.is_empty() {
@@ -263,6 +271,16 @@ fn declare_detail(
             } else {
                 Line::styled("Tunnel: not installed", muted)
             });
+            if t.ssh.enabled {
+                lines.push(if t.ssh.error.is_empty() {
+                    Line::styled(
+                        format!("SSH to servers: {} ({} TCP)", t.ssh.host, t.ssh.port),
+                        muted,
+                    )
+                } else {
+                    Line::styled(format!("SSH to servers: {}", t.ssh.error), danger)
+                });
+            }
             lines.push(Line::raw(""));
             let local = local_projects(st);
             lines.push(Line::raw(format!("Projects ({}):", local.len())));
@@ -271,12 +289,15 @@ fn declare_detail(
     }
     ctx.paint_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), text);
 
-    if server.is_none() {
+    let Some(server) = server else {
         return;
-    }
-    let [token, _, remove, _] = Layout::horizontal([
+    };
+    let room = if ssh.enabled { 9 } else { 0 };
+    let [token, _, switch, _, remove, _] = Layout::horizontal([
         Constraint::Length(13),
         Constraint::Length(1),
+        Constraint::Length(room),
+        Constraint::Length(room.min(1)),
         Constraint::Length(8),
         Constraint::Min(0),
     ])
@@ -289,6 +310,21 @@ fn declare_detail(
         styled_button("New Command", ButtonVariant::Secondary).on_press(|| Msg::ServerToken),
         token,
     );
+    if ssh.enabled {
+        let label = if server.ssh.is_empty() {
+            "SSH On"
+        } else {
+            "SSH Off"
+        };
+        nav_comp(
+            ctx,
+            nav,
+            3,
+            "srv_ssh",
+            styled_button(label, ButtonVariant::Secondary).on_press(|| Msg::ServerSsh),
+            switch,
+        );
+    }
     nav_comp(
         ctx,
         nav,

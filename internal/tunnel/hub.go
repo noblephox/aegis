@@ -32,6 +32,7 @@ type Config struct {
 	Params     Params  `json:"params"`
 	Peers      []Peer  `json:"peers"`
 	Routes     []Route `json:"routes"`
+	SSH        *SSH    `json:"ssh,omitempty"` // nil: there is no jump host
 }
 
 // Peer is a server that has joined, or a token that lets one join.
@@ -56,6 +57,9 @@ type State struct {
 	Peers  map[string]PeerState `json:"peers"`  // by name, joined ones
 	Joins  []Join               `json:"joins"`  // to be saved by the daemon
 	Routes map[string]string    `json:"routes"` // socket: why the last try failed
+
+	SSHError  string     `json:"ssh_error,omitempty"` // the jump host cannot run
+	SSHEvents []SSHEvent `json:"ssh_events,omitempty"`
 }
 
 type PeerState struct {
@@ -92,6 +96,10 @@ type Hub struct {
 	joins  map[string]Join // by JoinKey
 	saved  chan struct{}   // closed and renewed by every Apply
 	failed map[string]string
+	sshErr string
+	sshLog []SSHEvent
+
+	jump *jump // held by apply
 }
 
 type routeSocket struct {
@@ -160,7 +168,8 @@ func (h *Hub) Serve(ctx context.Context, allowed ...uint32) error {
 func (h *Hub) State() State {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	st := State{Config: h.cfg, Error: h.err, Peers: map[string]PeerState{}, Routes: map[string]string{}}
+	st := State{Config: h.cfg, Error: h.err, Peers: map[string]PeerState{}, Routes: map[string]string{},
+		SSHError: h.sshErr, SSHEvents: slices.Clone(h.sshLog)}
 	for k, v := range h.peers {
 		st.Peers[k] = v
 	}
@@ -195,6 +204,7 @@ func (h *Hub) Apply(cfg Config) (err error) {
 		old.Peers = nil
 		if cfg.Port == 0 {
 			h.setRoutes(nil)
+			_ = h.setSSH(nil)
 			h.mu.Lock()
 			h.cfg = cfg
 			h.mu.Unlock()
@@ -219,6 +229,9 @@ func (h *Hub) Apply(cfg Config) (err error) {
 		return err
 	}
 	if err := h.setRoutes(cfg.Routes); err != nil {
+		return err
+	}
+	if err := h.setSSH(cfg.SSH); err != nil {
 		return err
 	}
 	h.mu.Lock()
@@ -533,11 +546,16 @@ func (h *Hub) carry(rs *routeSocket, local net.Conn) {
 
 // open connects to the app of a route.
 func open(ctx context.Context, l *link, r Route) (net.Conn, *bufio.Reader, error) {
-	far, err := dial(ctx, l, netip.AddrPortFrom(r.Server, agentPort))
+	return ask(ctx, l, r.Server, "open "+r.Target)
+}
+
+// ask sends an agent a request that opens something.
+func ask(ctx context.Context, l *link, server netip.Addr, line string) (net.Conn, *bufio.Reader, error) {
+	far, err := dial(ctx, l, netip.AddrPortFrom(server, agentPort))
 	if err != nil {
 		return nil, nil, errors.New("the server is not connected")
 	}
-	_, rest, err := request(far, 2*lineWait, "open "+r.Target)
+	_, rest, err := request(far, 2*lineWait, line)
 	if err != nil {
 		_ = far.Close()
 		return nil, nil, err

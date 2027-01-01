@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,6 +29,7 @@ type serverItem struct {
 	State    string     `json:"state"`
 	Version  string     `json:"version"`
 	LastSeen *time.Time `json:"last_seen,omitempty"`
+	SSH      string     `json:"ssh"` // where its SSH server is; "": not reachable
 	Projects []struct {
 		Name     string `json:"name"`
 		Upstream string `json:"upstream"`
@@ -41,6 +43,19 @@ type tunnelInfo struct {
 	Port     int    `json:"port"`
 	Endpoint string `json:"endpoint"`
 	Error    string `json:"error"`
+
+	SSH struct {
+		Enabled     bool   `json:"enabled"`
+		Port        int    `json:"port"`
+		Host        string `json:"host"`
+		Fingerprint string `json:"fingerprint"`
+		Error       string `json:"error"`
+	} `json:"ssh"`
+}
+
+// sshBlock is what makes `ssh <user>@<server>.<host>` work on a computer.
+func (t tunnelInfo) sshBlock() string {
+	return fmt.Sprintf("Host *.%s\n  ProxyJump %s", t.SSH.Host, net.JoinHostPort(t.SSH.Host, strconv.Itoa(t.SSH.Port)))
 }
 
 type serversResp struct {
@@ -126,8 +141,70 @@ This needs the tunnel once: sudo aegis modules install tunnel`,
 		},
 	}
 	addYesFlag(rm, &yes)
-	srv.AddCommand(rm)
+	srv.AddCommand(rm, &cobra.Command{
+		Use:   "ssh [server] [off|on|address]",
+		Short: "Show how to reach servers with SSH, or say where the SSH server of one is",
+		Long: `Servers are reached through a jump host on this one, at one port for all of
+them. It only passes connections on: users, keys and passwords are up to the
+SSH server of each server, and nobody here can read a session.`,
+		Example: `  sudo aegis servers ssh                       # what to put into ~/.ssh/config
+  sudo aegis servers ssh home                  # the command for one server
+  sudo aegis servers ssh home 127.0.0.1:2200   # its SSH server has another port
+  sudo aegis servers ssh home off`,
+		Args: cobra.MaximumNArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error { return serverSSH(cmd, f, args) },
+	})
 	return srv
+}
+
+func serverSSH(cmd *cobra.Command, f *appFlags, args []string) error {
+	resp, err := fetchServers(cmd, f)
+	if err != nil {
+		return err
+	}
+	if len(args) == 2 {
+		target := args[1]
+		switch target {
+		case "on":
+			target = tunnel.DefaultSSHTarget
+		case "off":
+			target = ""
+		}
+		if err := NewClient(f.socket).DoJSON(cmd.Context(), http.MethodPatch, "/api/v1/servers/"+url.PathEscape(args[0]), map[string]any{"ssh": target}, &resp); err != nil {
+			return err
+		}
+	}
+	t := resp.Tunnel
+	if f.asJSON {
+		return printJSON(t.SSH)
+	}
+	if !t.SSH.Enabled {
+		fmt.Println("SSH to other servers is off. Turn it on: sudo aegis modules install tunnel --ssh")
+		return nil
+	}
+	if t.SSH.Error != "" {
+		fmt.Fprintf(os.Stderr, "Warning: the jump host cannot run: %s\n", t.SSH.Error)
+	}
+	if len(args) == 0 {
+		fmt.Printf("Put this into ~/.ssh/config on your own computer, once:\n\n%s\n\n", t.sshBlock())
+		fmt.Printf("Then: ssh <user>@<server>.%s\n\n", t.SSH.Host)
+		fmt.Printf("The first visit asks about the key of %s. It is\n%s\n", t.SSH.Host, t.SSH.Fingerprint)
+		return nil
+	}
+	for _, v := range resp.Servers {
+		if v.Name != args[0] {
+			continue
+		}
+		if v.SSH == "" {
+			fmt.Printf("%s cannot be reached with SSH. Change that: sudo aegis servers ssh %s on\n", v.Name, v.Name)
+			return nil
+		}
+		jump := net.JoinHostPort(t.SSH.Host, strconv.Itoa(t.SSH.Port))
+		fmt.Printf("ssh -J %s <user>@%s.%s\n", jump, v.Name, t.SSH.Host)
+		fmt.Printf("  leads to %s on %s. Shorter: sudo aegis servers ssh\n", v.SSH, v.Name)
+		return nil
+	}
+	return fmt.Errorf("there is no server %s", args[0])
 }
 
 func listServers(cmd *cobra.Command, f *appFlags) error {
@@ -250,17 +327,24 @@ WantedBy=multi-user.target
 // ---------- the module ----------
 
 func newInstallTunnelCmd(f *appFlags) *cobra.Command {
-	var port int
-	var endpoint string
+	var port, sshPort int
+	var endpoint, sshHost string
+	var withSSH bool
 	cmd := &cobra.Command{
 		Use:   modTunnel,
 		Short: "Install the tunnel that connects other servers",
 		Long: `Installs the tunnel: a service of its own that waits for other servers on one
 UDP port, which has to be open in this server's firewall. Run again to change
 the port or the address; servers that are connected already dial the former one,
-so give them a new token then.`,
+so give them a new token then.
+
+With it comes a jump host for SSH to those servers, on one TCP port for all of
+them. It is on from the first installation unless --ssh=false says otherwise;
+see: sudo aegis servers ssh`,
 		Example: `  sudo aegis modules install tunnel
-  sudo aegis modules install tunnel --port 443 --endpoint vpn.example.com`,
+  sudo aegis modules install tunnel --port 443 --endpoint vpn.example.com
+  sudo aegis modules install tunnel --ssh-port 2222 --ssh-host hub.example.com
+  sudo aegis modules install tunnel --ssh=false`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			c := NewClient(f.socket)
 			var now tunnelInfo
@@ -284,6 +368,21 @@ so give them a new token then.`,
 			if endpoint != "" {
 				body["endpoint"] = endpoint
 			}
+			jump := map[string]any{}
+			if sshPort != 0 {
+				jump["port"] = sshPort
+			}
+			if sshHost != "" {
+				jump["host"] = sshHost
+			}
+			if cmd.Flags().Changed("ssh") {
+				jump["enabled"] = withSSH
+			} else if !now.Enabled || len(jump) > 0 {
+				jump["enabled"] = true
+			}
+			if len(jump) > 0 {
+				body["ssh"] = jump
+			}
 			if err := c.DoJSON(cmd.Context(), http.MethodPut, "/api/v1/tunnel", body, &now); err != nil {
 				return err
 			}
@@ -302,10 +401,22 @@ so give them a new token then.`,
 			fmt.Printf("Tunnel at %s\n", now.Endpoint)
 			fmt.Printf("  Open UDP port %d in this server's firewall, and at your hosting provider if it has one.\n", now.Port)
 			fmt.Println("  Then connect a server: sudo aegis servers add <name>")
+			switch {
+			case !now.SSH.Enabled:
+				fmt.Println("SSH to those servers is off. Turn it on: sudo aegis modules install tunnel --ssh")
+			case now.SSH.Error != "":
+				fmt.Printf("SSH to those servers does not work yet: %s\n  Take another port: sudo aegis modules install tunnel --ssh-port <port>\n", now.SSH.Error)
+			default:
+				fmt.Printf("SSH to those servers through %s\n", net.JoinHostPort(now.SSH.Host, strconv.Itoa(now.SSH.Port)))
+				fmt.Printf("  Open TCP port %d in the firewall too. How to use it: sudo aegis servers ssh\n", now.SSH.Port)
+			}
 			return nil
 		},
 	}
 	cmd.Flags().IntVar(&port, "port", 0, fmt.Sprintf("UDP port that servers connect to (default %d)", tunnel.DefaultPort))
+	cmd.Flags().BoolVar(&withSSH, "ssh", false, "SSH to those servers through this one (on when the tunnel is new)")
+	cmd.Flags().IntVar(&sshPort, "ssh-port", 0, fmt.Sprintf("TCP port for SSH (default %d)", tunnel.DefaultSSHPort))
+	cmd.Flags().StringVar(&sshHost, "ssh-host", "", "Name for SSH; servers are names below it (default: hub.<your domain>)")
 	cmd.Flags().StringVar(&endpoint, "endpoint", "", "Address or name that servers dial (default: this server's public address)")
 	return cmd
 }

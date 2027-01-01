@@ -273,6 +273,11 @@ pub enum Action {
         name: String,
         again: bool,
     },
+    /// Where the SSH server of a server is; empty closes the way.
+    ServerSsh {
+        name: String,
+        target: &'static str,
+    },
     RemoveServer {
         name: String,
     },
@@ -544,6 +549,15 @@ pub fn perform(c: &Client, action: Action) -> Result<Outcome> {
                 command: r.command,
                 expires: r.expires,
             });
+        }
+        Action::ServerSsh { name, target } => {
+            let path = format!("/api/v1/servers/{}", escape(&name));
+            send("PATCH", &path, Some(json!({ "ssh": target })))?;
+            out.toast = if target.is_empty() {
+                format!("{name} cannot be reached with SSH any more")
+            } else {
+                format!("{name} can be reached with SSH")
+            };
         }
         Action::RemoveServer { name } => {
             let path = format!("/api/v1/servers/{}", escape(&name));

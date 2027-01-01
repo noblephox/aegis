@@ -132,7 +132,7 @@ func (s *Server) addressesNow(ctx context.Context) []netip.Addr {
 func (s *Server) checkAddresses(ctx context.Context, ips []netip.Addr, hosts []hostInUse) [2]dns.State {
 	name := ""
 	for _, h := range hosts {
-		if len(s.heldOf([]string{h.Host})) == 0 {
+		if !h.SSH && len(s.heldOf([]string{h.Host})) == 0 {
 			name = h.Host
 			break
 		}

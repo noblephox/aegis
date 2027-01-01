@@ -760,7 +760,13 @@ pub fn install_module(id: &str, m: Option<&Module>, store: &Store) -> Option<For
                     "empty: the public address of this server",
                     &t.endpoint,
                 )
-                .hint("Other servers connect to this port. Open it for UDP in the firewall, also in that of your provider."),
+                .input(
+                    "mi_ssh",
+                    "TCP port for SSH to those servers",
+                    "empty: no SSH through this server",
+                    &ssh_port(t),
+                )
+                .hint("Open the first port for UDP and the SSH port for TCP in the firewall, also in that of your provider."),
             )
         }
         "panel" => {
@@ -1225,6 +1231,15 @@ fn save_domain(f: &Form, old: Option<&Domain>) -> Checked<Submit> {
     Ok(go(action))
 }
 
+/// The port for SSH as the form shows it: on unless somebody turned it off.
+fn ssh_port(t: &Tunnel) -> String {
+    match (t.enabled, t.ssh.enabled) {
+        (false, _) => "2222".to_string(),
+        (true, true) => t.ssh.port.to_string(),
+        (true, false) => String::new(),
+    }
+}
+
 fn install_tunnel(f: &Form, was: &Tunnel, servers: &[String]) -> Checked<Submit> {
     let port = f.number("mi_port", "The port", 1..=65535)?;
     let endpoint = f.trimmed("mi_end");
@@ -1240,6 +1255,19 @@ fn install_tunnel(f: &Form, was: &Tunnel, servers: &[String]) -> Checked<Submit>
     let kept = endpoint == was.endpoint;
     if !endpoint.is_empty() && !(kept && moved) {
         args.extend(["--endpoint".to_string(), endpoint]);
+    }
+    let ssh = f.trimmed("mi_ssh");
+    if ssh != ssh_port(was) {
+        if ssh.is_empty() {
+            args.push("--ssh=false".to_string());
+        } else {
+            let port = f.number("mi_ssh", "The SSH port", 1..=65535)?;
+            args.extend([
+                "--ssh".to_string(),
+                "--ssh-port".to_string(),
+                port.to_string(),
+            ]);
+        }
     }
     let then = Then::Module(ModuleCommand {
         title: "Install Tunnel".to_string(),
@@ -1570,7 +1598,10 @@ mod tests {
     fn the_tunnel() {
         let mut s = two_domains();
         let args = |f: &Form, s: &Store| sent(submit(f, s).unwrap());
-        let f = install_module("tunnel", None, &s).unwrap();
+        let mut f = install_module("tunnel", None, &s).unwrap();
+        fill(&mut f, "mi_ssh", "");
+        assert!(args(&f, &s).0.to_string().contains("--ssh=false"));
+        fill(&mut f, "mi_ssh", "2222");
         assert_eq!(
             args(&f, &s),
             (
@@ -1586,6 +1617,10 @@ mod tests {
         };
         let mut f = install_module("tunnel", None, &s).unwrap();
         assert!(args(&f, &s).1.is_none()); // the same again
+        fill(&mut f, "mi_ssh", "2200");
+        let (v, _) = args(&f, &s);
+        assert!(v.to_string().ends_with(r#""--ssh","--ssh-port","2200"]"#));
+        fill(&mut f, "mi_ssh", "");
         fill(&mut f, "mi_port", "443");
         let (v, text) = args(&f, &s);
         assert_eq!(v, json!(["modules", "install", "tunnel", "--port", "443"]));

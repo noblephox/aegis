@@ -151,6 +151,7 @@ func (s *Server) certRound(ctx context.Context) time.Time {
 	if err != nil {
 		return next
 	}
+	hosts = slices.DeleteFunc(hosts, func(h hostInUse) bool { return h.SSH }) // needs none
 	mark, err := s.store.InstanceID(ctx)
 	if err != nil {
 		return next

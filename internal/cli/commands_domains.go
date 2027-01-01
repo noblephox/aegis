@@ -17,6 +17,7 @@ import (
 type domainHost struct {
 	Host    string `json:"host"`
 	Project string `json:"project"`
+	SSH     bool   `json:"ssh,omitempty"`
 	State   string `json:"state"`
 	Detail  string `json:"detail,omitempty"`
 }
@@ -244,6 +245,9 @@ func leadsHere(state string) string {
 }
 
 func projectOf(h domainHost) string {
+	if h.SSH {
+		return "(SSH to servers)"
+	}
 	if h.Project == "" {
 		return "(SSO portal)"
 	}

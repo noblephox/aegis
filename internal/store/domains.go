@@ -71,6 +71,7 @@ CREATE TABLE IF NOT EXISTS servers (
 	}
 	for _, c := range []struct{ table, column, kind string }{
 		{"projects", "server_id", "INTEGER REFERENCES servers(id)"},
+		{"servers", "ssh", "TEXT NOT NULL DEFAULT '127.0.0.1:22'"},
 		{"sso_sessions", "parent_id", "INTEGER"},
 		{"sso_sessions", "host", "TEXT NOT NULL DEFAULT ''"},
 		{"domains", "auto_dns", "INTEGER NOT NULL DEFAULT 1"},
@@ -301,11 +302,12 @@ type Server struct {
 	PublicKey   string     `json:"-"` // "" until it has joined
 	JoinKey     string     `json:"-"` // public key of the one-time join token
 	JoinExpires *time.Time `json:"join_expires,omitempty"`
+	SSH         string     `json:"ssh"` // where its SSH server is, for the jump host; "": not reachable
 	CreatedAt   time.Time  `json:"created_at"`
 }
 
 func (s *Store) ListServers(ctx context.Context) ([]Server, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, public_key, join_key, join_expires, created_at FROM servers ORDER BY name`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, public_key, join_key, join_expires, ssh, created_at FROM servers ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -314,7 +316,7 @@ func (s *Store) ListServers(ctx context.Context) ([]Server, error) {
 	for rows.Next() {
 		var v Server
 		var expires, created string
-		if err := rows.Scan(&v.ID, &v.Name, &v.PublicKey, &v.JoinKey, &expires, &created); err != nil {
+		if err := rows.Scan(&v.ID, &v.Name, &v.PublicKey, &v.JoinKey, &expires, &v.SSH, &created); err != nil {
 			return nil, err
 		}
 		v.CreatedAt, _ = time.Parse(time.RFC3339, created)
@@ -362,6 +364,12 @@ func (s *Store) JoinServer(ctx context.Context, joinKey, publicKey string, now t
 		return "", ErrNotFound
 	}
 	return name, err
+}
+
+// SetServerSSH says where the SSH server of a server is; "" closes the way.
+func (s *Store) SetServerSSH(ctx context.Context, id int64, target string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE servers SET ssh = ? WHERE id = ?`, target, id)
+	return err
 }
 
 func (s *Store) DeleteServer(ctx context.Context, id int64) error {

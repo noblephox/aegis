@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -36,6 +37,25 @@ type tunnelSettings struct {
 	Endpoint   string        `json:"endpoint"` // host:port that servers dial
 	PrivateKey string        `json:"private_key"`
 	Params     tunnel.Params `json:"params"`
+	SSH        *sshSettings  `json:"ssh,omitempty"`
+}
+
+// sshSettings is the jump host. It keeps its key while it is off: clients
+// remember that.
+type sshSettings struct {
+	Enabled bool   `json:"enabled"`
+	Port    int    `json:"port"`
+	Host    string `json:"host"`
+	Key     string `json:"key"`
+}
+
+// sshInUse returns the jump host, or nil when there is none.
+func sshInUse(ctx context.Context, t *store.Store) (*sshSettings, error) {
+	ts, err := getTunnel(ctx, t)
+	if err != nil || ts == nil || ts.SSH == nil || !ts.SSH.Enabled {
+		return nil, err
+	}
+	return ts.SSH, nil
 }
 
 func getTunnel(ctx context.Context, t *store.Store) (*tunnelSettings, error) {
@@ -72,7 +92,13 @@ func (s *Server) tunnelConfig(ctx context.Context) (tunnel.Config, error) {
 	if err != nil {
 		return cfg, err
 	}
+	if ts.SSH != nil && ts.SSH.Enabled {
+		cfg.SSH = &tunnel.SSH{Port: ts.SSH.Port, Host: ts.SSH.Host, Key: ts.SSH.Key}
+	}
 	for _, v := range servers {
+		if cfg.SSH != nil && v.PublicKey != "" && v.SSH != "" {
+			cfg.SSH.Servers = append(cfg.SSH.Servers, tunnel.SSHServer{Name: v.Name, Addr: tunnel.ServerAddr(v.ID), Target: v.SSH})
+		}
 		if v.PublicKey != "" {
 			cfg.Peers = append(cfg.Peers, tunnel.Peer{Name: v.Name, PublicKey: v.PublicKey, Addr: tunnel.ServerAddr(v.ID)})
 		}
@@ -102,6 +128,7 @@ func (s *Server) RunTunnel(ctx context.Context) {
 	ctl := tunnel.NewControl(s.cfg.TunnelDir)
 	timer := time.NewTimer(0)
 	defer timer.Stop()
+	seen := time.Now() // what came before is in the log already
 	for {
 		select {
 		case <-ctx.Done():
@@ -118,10 +145,35 @@ func (s *Server) RunTunnel(ctx context.Context) {
 		if text != "" && text != s.tunnel.err {
 			s.logger.Write(logging.Event{Level: "warn", Component: "tunnel", Event: "tunnel.failed", Detail: text})
 		}
+		if st.SSHError != "" && st.SSHError != s.tunnel.state.SSHError {
+			s.logger.Write(logging.Event{Level: "warn", Component: "tunnel", Event: "ssh.failed", Detail: st.SSHError})
+		}
+		if err == nil {
+			seen = s.logSSH(st, seen)
+		}
 		s.tunnel.state, s.tunnel.err = st, text
 		s.tunnel.mu.Unlock()
 		timer.Reset(tunnelEvery)
 	}
+}
+
+// logSSH writes down the visits that are new since seen.
+func (s *Server) logSSH(st tunnel.State, seen time.Time) time.Time {
+	for _, e := range st.SSHEvents {
+		if !e.At.After(seen) {
+			continue
+		}
+		seen = e.At
+		ev := logging.Event{Timestamp: e.At, Level: "info", Component: "ssh", Event: "ssh." + e.Kind, Host: e.Server, IP: e.IP}
+		switch e.Kind {
+		case tunnel.SSHClosed:
+			ev.Detail = "after " + e.Lasted.String()
+		case tunnel.SSHFailed:
+			ev.Level, ev.Detail = "warn", e.Problem
+		}
+		s.logger.Write(ev)
+	}
+	return seen
 }
 
 func (s *Server) stepTunnel(ctx context.Context, ctl *tunnel.Control) (tunnel.State, error) {
@@ -170,6 +222,17 @@ type tunnelView struct {
 	Port     int    `json:"port"`
 	Endpoint string `json:"endpoint"`
 	Error    string `json:"error"`
+
+	SSH sshView `json:"ssh"`
+}
+
+// sshView is the jump host: ssh -J <host>:<port> <user>@<server>.<host>.
+type sshView struct {
+	Enabled     bool   `json:"enabled"`
+	Port        int    `json:"port"`
+	Host        string `json:"host"`
+	Fingerprint string `json:"fingerprint"`
+	Error       string `json:"error"`
 }
 
 func (s *Server) tunnelView(ctx context.Context) (tunnelView, error) {
@@ -179,8 +242,15 @@ func (s *Server) tunnelView(ctx context.Context) (tunnelView, error) {
 	}
 	s.tunnel.mu.Lock()
 	defer s.tunnel.mu.Unlock()
-	return tunnelView{Enabled: true, Running: s.tunnel.err == "" && s.tunnel.state.Config.Port == ts.Port,
-		Port: ts.Port, Endpoint: ts.Endpoint, Error: s.tunnel.err}, nil
+	v := tunnelView{Enabled: true, Running: s.tunnel.err == "" && s.tunnel.state.Config.Port == ts.Port,
+		Port: ts.Port, Endpoint: ts.Endpoint, Error: s.tunnel.err}
+	if ts.SSH != nil && ts.SSH.Enabled {
+		v.SSH = sshView{Enabled: true, Port: ts.SSH.Port, Host: ts.SSH.Host, Error: s.tunnel.state.SSHError}
+		if v.SSH.Fingerprint, err = tunnel.SSHFingerprint(ts.SSH.Key); err != nil {
+			return v, err
+		}
+	}
+	return v, nil
 }
 
 func (s *Server) handleTunnelGet(w http.ResponseWriter, r *http.Request) {
@@ -197,6 +267,11 @@ func (s *Server) handleTunnelPut(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Port     int    `json:"port"`
 		Endpoint string `json:"endpoint"` // host, or host:port
+		SSH      struct {
+			Enabled *bool  `json:"enabled"`
+			Port    int    `json:"port"`
+			Host    string `json:"host"`
+		} `json:"ssh"`
 	}
 	if err := decodeJSON(r, &body, 4*1024); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -253,6 +328,10 @@ func (s *Server) handleTunnelPut(w http.ResponseWriter, r *http.Request) {
 		host = ips[0].String()
 	}
 	ts.Endpoint = net.JoinHostPort(host, port)
+	if err := s.changeSSH(ctx, ts, body.SSH.Enabled, body.SSH.Port, body.SSH.Host); err != nil {
+		s.writeFailure(w, err)
+		return
+	}
 	raw, err := json.Marshal(ts)
 	if err != nil {
 		s.writeFailure(w, err)
@@ -262,12 +341,65 @@ func (s *Server) handleTunnelPut(w http.ResponseWriter, r *http.Request) {
 		if err := t.SetSetting(ctx, settingTunnel, string(raw)); err != nil {
 			return err
 		}
-		return t.RecordAudit(ctx, actorFrom(r), "tunnel.set", "tunnel", ts.Endpoint, map[string]any{"port": ts.Port})
+		return t.RecordAudit(ctx, actorFrom(r), "tunnel.set", "tunnel", ts.Endpoint, map[string]any{"port": ts.Port, "ssh": sshWords(ts.SSH)})
 	}) {
 		return
 	}
 	s.tunnelSoon()
+	s.dnsSoon()
 	s.handleTunnelGet(w, r)
+}
+
+// changeSSH sets the jump host up. What is not named stays.
+func (s *Server) changeSSH(ctx context.Context, ts *tunnelSettings, enabled *bool, port int, host string) error {
+	if enabled == nil && port == 0 && host == "" {
+		return nil
+	}
+	next := sshSettings{Port: tunnel.DefaultSSHPort}
+	if ts.SSH != nil {
+		next = *ts.SSH
+	}
+	if enabled != nil {
+		next.Enabled = *enabled
+	}
+	if port < 0 || port > 65535 {
+		return badRequest(errors.New("the SSH port must be 1..65535"))
+	}
+	if port != 0 {
+		next.Port = port
+	}
+	if host != "" {
+		name, err := caddy.ValidateDomain(host)
+		if err != nil {
+			return badRequest(err)
+		}
+		next.Host = name
+	}
+	if next.Host == "" {
+		domain, err := s.store.GetDomain(ctx)
+		if err != nil {
+			return err
+		}
+		if domain == "" {
+			return badRequest(errors.New("SSH needs a name for this server: --ssh-host hub.example.com"))
+		}
+		next.Host = "hub." + domain
+	}
+	if next.Key == "" {
+		var err error
+		if next.Key, err = tunnel.NewSSHKey(); err != nil {
+			return err
+		}
+	}
+	ts.SSH = &next
+	return nil
+}
+
+func sshWords(v *sshSettings) string {
+	if v == nil || !v.Enabled {
+		return "off"
+	}
+	return net.JoinHostPort(v.Host, strconv.Itoa(v.Port))
 }
 
 func (s *Server) handleTunnelDelete(w http.ResponseWriter, r *http.Request) {
@@ -288,6 +420,7 @@ func (s *Server) handleTunnelDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.tunnelSoon()
+	s.dnsSoon()
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -447,6 +580,64 @@ func (s *Server) giveToken(w http.ResponseWriter, r *http.Request, name string, 
 	s.tunnelSoon()
 	writeJSON(w, http.StatusCreated, map[string]any{"name": name, "token": token.String(), "expires": expires,
 		"command": "curl -fsSL https://github.com/noblephox/aegis/releases/latest/download/install-agent.sh | sudo bash -s -- " + token.String()})
+}
+
+// handleServerPatch says where the SSH server of a server is.
+func (s *Server) handleServerPatch(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		SSH *string `json:"ssh"` // host:port as seen from there; "" closes the way
+	}
+	if err := decodeJSON(r, &body, 4*1024); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if body.SSH == nil {
+		writeErr(w, http.StatusBadRequest, "ssh is missing")
+		return
+	}
+	target, err := validSSHTarget(*body.SSH)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx := r.Context()
+	name := r.PathValue("name")
+	if !s.mutate(w, r, func(t *store.Store) error {
+		v, err := t.GetServer(ctx, name)
+		if errors.Is(err, store.ErrNotFound) {
+			return serverNotFound(name)
+		} else if err != nil || v.SSH == target {
+			return err
+		}
+		if err := t.SetServerSSH(ctx, v.ID, target); err != nil {
+			return err
+		}
+		words := func(s string) string { return cmp.Or(s, "off") }
+		return t.RecordAudit(ctx, actorFrom(r), "server.ssh", "server", name, diff(field{"ssh", words(v.SSH), words(target)}))
+	}) {
+		return
+	}
+	s.tunnelSoon()
+	s.handleServersList(w, r)
+}
+
+func validSSHTarget(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	host, port, err := net.SplitHostPort(raw)
+	n, convErr := strconv.Atoi(port)
+	if err == nil && net.ParseIP(host) == nil {
+		_, err = caddy.ValidateDomain(host)
+		if host == "localhost" {
+			err = nil
+		}
+	}
+	if err != nil || convErr != nil || n < 1 || n > 65535 {
+		return "", fmt.Errorf("%q is not an address with a port, like %s", raw, tunnel.DefaultSSHTarget)
+	}
+	return net.JoinHostPort(host, strconv.Itoa(n)), nil
 }
 
 func serverNotFound(name string) error {

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/noblephox/aegis/internal/auth"
 	"github.com/noblephox/aegis/internal/dns"
@@ -341,6 +344,67 @@ func TestServersJoinAndCarryProjects(t *testing.T) {
 		t.Fatalf("%+v\n%s", p, l.projectsFile())
 	}
 	waitFor(t, func() bool { _, err := os.Stat(sock); return err == nil })
+
+	// SSH: off until asked for, then at hub.<domain> for every server.
+	info := func() map[string]any { return l.do(200, "GET", "/tunnel", "")["ssh"].(map[string]any) }
+	if info()["enabled"] != false {
+		t.Fatal(info())
+	}
+	sshd, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sshd.Close()
+	go func() {
+		for {
+			c, err := sshd.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = c.Write([]byte("SSH-2.0-home\r\n"))
+			_ = c.Close()
+		}
+	}()
+	taken, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshPort := taken.Addr().(*net.TCPAddr).Port
+	_ = taken.Close()
+	root(400, "PUT", `{"ssh":{"enabled":true,"port":70000}}`)
+	root(200, "PUT", fmt.Sprintf(`{"ssh":{"enabled":true,"port":%d}}`, sshPort))
+	if got := info(); got["host"] != "hub.example.com" || !strings.HasPrefix(got["fingerprint"].(string), "SHA256:") {
+		t.Fatal(got)
+	}
+	l.do(400, "PATCH", "/servers/home", `{"ssh":"no port"}`)
+	l.do(404, "PATCH", "/servers/nowhere", `{"ssh":""}`)
+	l.do(200, "PATCH", "/servers/home", `{"ssh":"`+sshd.Addr().String()+`"}`)
+	visit := func() string {
+		c, err := ssh.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", sshPort), &ssh.ClientConfig{User: "x", HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second})
+		if err != nil {
+			return ""
+		}
+		defer c.Close()
+		far, err := c.Dial("tcp", "home.hub.example.com:22")
+		if err != nil {
+			return ""
+		}
+		raw, _ := io.ReadAll(far)
+		return string(raw)
+	}
+	waitFor(t, func() bool { return visit() == "SSH-2.0-home\r\n" })
+	hosts, err := hostsInUse(ctx, l.store)
+	if err != nil || !slices.ContainsFunc(hosts, func(h hostInUse) bool { return h.Host == "hub.example.com" && h.SSH }) {
+		t.Fatal(hosts, err)
+	}
+	l.do(200, "PATCH", "/servers/home", `{"ssh":""}`)
+	waitFor(t, func() bool { return visit() == "" })
+	before := info()["fingerprint"]
+	root(200, "PUT", `{"ssh":{"enabled":false}}`)
+	root(200, "PUT", `{"ssh":{"enabled":true}}`)
+	if got := info(); got["fingerprint"] != before || got["port"] != float64(sshPort) {
+		t.Fatal(got)
+	}
 
 	l.do(409, "DELETE", "/servers/home", "")
 	root(409, "DELETE", "")

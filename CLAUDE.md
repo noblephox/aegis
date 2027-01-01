@@ -20,7 +20,7 @@ Single-server zero-trust reverse-proxy CA and Caddy access control (`aegis` Go d
 - `tui/` — `aegis-ui`, the full-screen app that `sudo aegis` opens (Rust, ratcn): same socket and API as the CLI, and `aegis modules ... --json` for modules.
 - `internal/dns/` — Where names lead, the records of domains managed at Cloudflare (only those Aegis made), and the addresses of this server.
 - `internal/certs/` — Certificates from Let's Encrypt for domains at Cloudflare (ACME with DNS records), as files that Caddy reads.
-- `internal/tunnel/` — Tunnel to other servers: hub (`aegis tunnel run`, own service and user), agent (`aegis agent`), AmneziaWG in user space.
+- `internal/tunnel/` — Tunnel to other servers: hub (`aegis tunnel run`, own service and user), agent (`aegis agent`), AmneziaWG in user space; the jump host for SSH to those servers (`ssh.go`).
 - `scripts/install-agent.sh` — Installs or updates the agent on another server.
 - `deploy.go` — Embeds the modules' compose files into the CLI.
 - `frontend/` — Optional Ashy Next.js 16 web panel + `frontend/deploy/docker-compose.yml` (`/opt/aegis-frontend`, `network_mode: host`).

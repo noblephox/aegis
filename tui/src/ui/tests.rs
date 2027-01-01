@@ -118,6 +118,7 @@ fn domains() -> DomainList {
         project: project.into(),
         state: state.into(),
         detail: detail.into(),
+        ssh: false,
     };
     DomainList {
         domains: vec![

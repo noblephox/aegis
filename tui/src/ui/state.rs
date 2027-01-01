@@ -164,6 +164,7 @@ pub enum Msg {
     AddServer,
     InstallTunnel,
     ServerToken,
+    ServerSsh,
     RemoveServer,
     JoinCopy,
     JoinClose,
@@ -1096,6 +1097,7 @@ impl AppState {
                 self.open_module_form("tunnel", now);
             }
             Msg::ServerToken => self.new_server_token(now),
+            Msg::ServerSsh => self.switch_server_ssh(now),
             Msg::RemoveServer => self.remove_server(),
             Msg::JoinCopy => {
                 if let Some(j) = &self.join {
@@ -1533,6 +1535,29 @@ impl AppState {
             text,
             "Make command",
             action,
+        );
+    }
+
+    fn switch_server_ssh(&mut self, now: Duration) {
+        let Some(v) = self.selected_server().cloned() else {
+            return;
+        };
+        if v.ssh.is_empty() {
+            let action = Action::ServerSsh {
+                name: v.name,
+                target: "127.0.0.1:22",
+            };
+            return self.start(action, now);
+        }
+        self.confirm(
+            format!("No SSH to {}?", v.name),
+            "Nobody gets to its SSH server through Aegis any more, and open sessions end."
+                .to_string(),
+            "Turn off",
+            Action::ServerSsh {
+                name: v.name,
+                target: "",
+            },
         );
     }
 

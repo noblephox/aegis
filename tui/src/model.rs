@@ -487,8 +487,9 @@ pub fn under(host: &str, domain: &str) -> bool {
 #[serde(default)]
 pub struct HostState {
     pub host: String,
-    /// Empty is the SSO portal.
+    /// Empty is the SSO portal, or with `ssh` the way to other servers.
     pub project: String,
+    pub ssh: bool,
     /// `ok`, `missing`, `wrong`, `failed` or `unknown`.
     pub state: String,
     pub detail: String,
@@ -499,7 +500,9 @@ impl HostState {
         matches!(self.state.as_str(), "missing" | "wrong" | "failed")
     }
     pub fn owner(&self) -> &str {
-        if self.project.is_empty() {
+        if self.ssh {
+            "SSH to servers"
+        } else if self.project.is_empty() {
             "SSO portal"
         } else {
             &self.project
@@ -630,6 +633,8 @@ pub struct Server {
     pub version: String,
     pub last_seen: Option<String>,
     pub join_expires: Option<String>,
+    /// Where its SSH server is; empty closes the way.
+    pub ssh: String,
     #[serde(deserialize_with = "or_default")]
     pub projects: Vec<ServerProject>,
 }
@@ -642,6 +647,23 @@ pub struct Tunnel {
     pub port: u16,
     pub endpoint: String,
     pub error: String,
+    pub ssh: Ssh,
+}
+
+/// One port for SSH to all servers: each is `<server>.<host>` behind it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Ssh {
+    pub enabled: bool,
+    pub port: u16,
+    pub host: String,
+    pub error: String,
+}
+
+impl Ssh {
+    pub fn command(&self, server: &str) -> String {
+        format!("ssh -J {0}:{1} <user>@{server}.{0}", self.host, self.port)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]

@@ -33,7 +33,7 @@ import (
 const (
 	mtu = 1280 // fits everywhere, with room for the wrapping
 
-	agentPort = 1 // on an agent: "ping", "open <host:port>"
+	agentPort = 1 // on an agent: "ping", "open <host:port>", "ssh <visitor> <host:port>"
 	joinPort  = 2 // on the hub: "join <public key>"
 
 	// DefaultPort is the UDP port of the hub unless told otherwise.
@@ -197,7 +197,11 @@ func (l *link) callAgain(publicKey string) {
 
 // ---------- Talking ----------
 
-const lineWait = 10 * time.Second
+const (
+	lineWait = 10 * time.Second
+	// unknownRequest is what an older agent says.
+	unknownRequest = "unknown request"
+)
 
 // request sends one line and reads the one that answers: "ok[ text]" or
 // "error text". The connection is then free for whatever was agreed.
@@ -233,9 +237,9 @@ func readLine(r *bufio.Reader) (string, error) {
 type halfCloser interface{ CloseWrite() error }
 
 // pipe copies both ways until both sides are done.
-func pipe(a net.Conn, fromA io.Reader, b net.Conn, fromB io.Reader) {
+func pipe(a io.ReadWriteCloser, fromA io.Reader, b io.ReadWriteCloser, fromB io.Reader) {
 	var wg sync.WaitGroup
-	one := func(dst net.Conn, src io.Reader) {
+	one := func(dst io.WriteCloser, src io.Reader) {
 		_, err := io.Copy(dst, src)
 		if hc, ok := dst.(halfCloser); ok && err == nil {
 			_ = hc.CloseWrite()

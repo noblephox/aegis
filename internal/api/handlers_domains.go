@@ -54,10 +54,11 @@ type dnsBoard struct {
 	publicIPs  func(context.Context) []netip.Addr
 }
 
-// hostInUse is a name that Caddy serves for Aegis.
+// hostInUse is a name that leads here: Caddy serves it, or it is the jump host.
 type hostInUse struct {
 	Host    string `json:"host"`
-	Project string `json:"project"` // "" is the SSO portal
+	Project string `json:"project"`       // "" is the SSO portal, or the jump host
+	SSH     bool   `json:"ssh,omitempty"` // the jump host for SSH; it has no site
 	dns.State
 }
 
@@ -80,6 +81,14 @@ func hostsInUse(ctx context.Context, t *store.Store) ([]hostInUse, error) {
 				out = append(out, hostInUse{Host: h, Project: p.Name})
 			}
 		}
+	}
+	jump, err := sshInUse(ctx, t)
+	if err != nil {
+		return nil, err
+	}
+	// It may share its name with a site: their ports differ.
+	if jump != nil && !slices.ContainsFunc(out, func(h hostInUse) bool { return h.Host == jump.Host }) {
+		out = append(out, hostInUse{Host: jump.Host, SSH: true})
 	}
 	return out, nil
 }
@@ -492,7 +501,7 @@ func (s *Server) knownDomains(ctx context.Context, check string) (*domainsAnswer
 	views := make([]domainView, len(domains))
 	tries, active := s.certs.files.Tries(), []hostInUse{}
 	for _, h := range hosts {
-		if h.State.State != dns.Off {
+		if h.State.State != dns.Off && !h.SSH {
 			active = append(active, h)
 		}
 	}
@@ -723,6 +732,11 @@ func (s *Server) handleDomainDelete(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(used) > 0 {
 			return &apiError{status: http.StatusConflict, detail: fmt.Sprintf("Projects still use %s: %s. Take these off the projects first.", name, strings.Join(used, ", "))}
+		}
+		if jump, err := sshInUse(ctx, t); err != nil {
+			return err
+		} else if jump != nil && store.Under(jump.Host, name) {
+			return &apiError{status: http.StatusConflict, detail: fmt.Sprintf("SSH to other servers still uses %s. Give it another name first: sudo aegis modules install tunnel --ssh-host <name>", jump.Host)}
 		}
 		if err := t.DeleteDomain(ctx, name); err != nil {
 			return err

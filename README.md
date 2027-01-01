@@ -99,6 +99,32 @@ The other machine opens only its own addresses (127.0.0.1) for the main server. 
 
 The connection is AmneziaWG, a WireGuard that does not look like one. All traffic goes through this server, and if it is down, so are the projects on the others.
 
+### SSH to other servers
+
+The tunnel brings a jump host along: every server above can be reached with SSH at `<server>.hub.<your domain>`, through one TCP port (2222) of this server. Open that port in the firewall, then put the lines that `sudo aegis servers ssh` prints into `~/.ssh/config` on your own computer, once for all servers, also for later ones:
+
+```
+Host *.hub.example.com
+  ProxyJump hub.example.com:2222
+```
+
+Then `ssh alice@home.hub.example.com` works, and so do `scp`, `rsync` and git. Without these lines: `ssh -J hub.example.com:2222 alice@home.hub.example.com`.
+
+Only `hub.example.com` needs a DNS record, which Aegis makes for a domain at Cloudflare. Names below it exist only inside SSH.
+
+Aegis only passes connections on. Users, keys and passwords are up to the SSH server of each server, and a session is encrypted up to there, so this server cannot read it. It also means that **anyone who knows a server's name gets as far as its SSH sign-in**: use keys there and turn passwords off (`PasswordAuthentication no`).
+
+```sh
+sudo aegis servers ssh home off              # not this one
+sudo aegis servers ssh home 127.0.0.1:2200   # its SSH server has another port
+sudo aegis modules install tunnel --ssh-port 443 --ssh-host ssh.example.com
+sudo aegis modules install tunnel --ssh=false
+```
+
+On a server, each visitor comes from an own address in `127.0.0.0/8`, always the same one, so that a lockout hits only whoever guesses passwords. `journalctl -u aegis-agent` there and the log here say who that was. This needs an agent of this version or later; through an older one all come from `127.0.0.1`.
+
+If the tunnel was installed before this existed, turn it on once: `sudo aegis modules install tunnel --ssh`.
+
 ### Behind Cloudflare or a load balancer
 
 Caddy then sees the address of that service instead of the visitor's. Tell it whom to believe, in the global options of `/etc/caddy/Caddyfile`, or all visitors share one limit for wrong passwords:

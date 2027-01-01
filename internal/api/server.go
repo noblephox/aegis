@@ -254,6 +254,7 @@ func (s *Server) managementMux() *http.ServeMux {
 	mux.HandleFunc("GET /api/v1/servers", s.handleServersList)
 	mux.HandleFunc("POST /api/v1/servers", s.handleServerAdd)
 	mux.HandleFunc("POST /api/v1/servers/{name}/token", s.handleServerToken)
+	mux.HandleFunc("PATCH /api/v1/servers/{name}", s.handleServerPatch)
 	mux.HandleFunc("DELETE /api/v1/servers/{name}", s.handleServerDelete)
 
 	mux.HandleFunc("POST /api/v1/frontend", s.requireUnixRoot(s.handleFrontendAdd))

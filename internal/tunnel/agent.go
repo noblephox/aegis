@@ -3,6 +3,7 @@ package tunnel
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -237,11 +238,17 @@ func (a *Agent) answer(c net.Conn) {
 	}
 	_ = c.SetDeadline(time.Time{})
 	target, isOpen := strings.CutPrefix(line, "open ")
+	var visitor netip.Addr // of SSH
+	if rest, ok := strings.CutPrefix(line, "ssh "); ok {
+		ip, to, _ := strings.Cut(rest, " ")
+		visitor, err = netip.ParseAddr(ip)
+		target, isOpen = to, err == nil
+	}
 	switch {
 	case line == "ping":
 		fmt.Fprintf(c, "ok %s\n", a.Version)
 	case isOpen:
-		app, err := a.open(target)
+		app, err := a.open(target, visitor)
 		if err != nil {
 			fmt.Fprintf(c, "error %s\n", strings.ReplaceAll(err.Error(), "\n", " "))
 			break
@@ -250,13 +257,16 @@ func (a *Agent) answer(c net.Conn) {
 			_ = app.Close()
 			break
 		}
+		if visitor.IsValid() {
+			log.Printf("aegis-agent: SSH from %s, here as %s", visitor, app.LocalAddr())
+		}
 		done := make(chan struct{})
 		go a.watch(app, done)
 		pipe(c, r, app, app)
 		close(done)
 		return
 	default:
-		fmt.Fprint(c, "error unknown request\n")
+		fmt.Fprint(c, "error "+unknownRequest+"\n")
 	}
 	_ = c.SetDeadline(time.Now().Add(lineWait))
 	_, _ = c.Read(make([]byte, 1)) // the other side closes when it has read
@@ -288,8 +298,8 @@ func (a *Agent) watch(app net.Conn, done <-chan struct{}) {
 }
 
 // open connects to target if a rule allows it. The rules are read each time,
-// so a change needs no restart.
-func (a *Agent) open(target string) (net.Conn, error) {
+// so a change needs no restart. visitor is who wants SSH, if that is it.
+func (a *Agent) open(target string, visitor netip.Addr) (net.Conn, error) {
 	st, err := LoadAgent(a.Path)
 	if err != nil {
 		return nil, errors.New("the agent cannot read its settings")
@@ -316,6 +326,13 @@ func (a *Agent) open(target string) (net.Conn, error) {
 		}
 		refused = false
 		var d net.Dialer
+		if visitor.IsValid() && to.Addr().Is4() && to.Addr().IsLoopback() {
+			d.LocalAddr = &net.TCPAddr{IP: standIn(visitor).AsSlice()}
+			if c, err := d.DialContext(ctx, "tcp", to.String()); err == nil {
+				return c, nil
+			}
+			d.LocalAddr = nil // only Linux has all of 127.0.0.0/8
+		}
 		if c, err := d.DialContext(ctx, "tcp", to.String()); err == nil {
 			return c, nil
 		}
@@ -324,4 +341,13 @@ func (a *Agent) open(target string) (net.Conn, error) {
 		return nil, fmt.Errorf("that server does not allow %s; allow it there: sudo aegis agent allow %s", target, target)
 	}
 	return nil, fmt.Errorf("nothing answers at %s there", target)
+}
+
+// standIn is the address of this machine that a visitor has for the SSH server
+// here, always the same one. An SSH server and the likes of fail2ban lock out
+// addresses that guess passwords: if all came from 127.0.0.1, one guesser would
+// lock out everybody.
+func standIn(visitor netip.Addr) netip.Addr {
+	sum := sha256.Sum256([]byte(netOf(visitor).String()))
+	return netip.AddrFrom4([4]byte{127, 64 + sum[0]%128, sum[1], 1 + sum[2]%254})
 }
