@@ -187,6 +187,20 @@ func TestSSHEndsWithItsServer(t *testing.T) {
 	if _, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", itoa(last.Port)), time.Second); err == nil {
 		t.Fatal("it is off, and answers")
 	}
+
+	// Another name on the same port works at once.
+	w.cfg.SSH = &last
+	for _, host := range []string{"a.example.com", "b.example.com", "c.example.com"} {
+		renamed := last
+		renamed.Host = host
+		w.cfg.SSH = &renamed
+		if err := w.hub.Apply(w.cfg); err != nil {
+			t.Fatal(err)
+		}
+		if problem := w.hub.State().SSHError; problem != "" {
+			t.Fatal(problem)
+		}
+	}
 }
 
 func TestSSHPortTaken(t *testing.T) {

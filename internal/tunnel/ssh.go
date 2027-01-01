@@ -105,6 +105,7 @@ type jump struct {
 
 	mu       sync.Mutex
 	cfg      SSH
+	ln       net.Listener
 	conns    map[net.Conn]bool // nil once it has stopped
 	visits   map[*visit]bool
 	visitors map[netip.Prefix]*visitor
@@ -148,9 +149,23 @@ func (h *Hub) setSSH(next *SSH) error {
 		server: &ssh.ServerConfig{NoClientAuth: true, ServerVersion: "SSH-2.0-Aegis"}}
 	j.server.AddHostKey(signer)
 	h.jump = j
-	ln, err := net.Listen("tcp", ":"+strconv.Itoa(next.Port))
-	h.noteSSH(err)
-	go j.run(ctx, ln)
+	h.noteSSH(j.listen())
+	go j.run(ctx)
+	return nil
+}
+
+// listen takes the port, unless the jump host was stopped meanwhile.
+func (j *jump) listen() error {
+	ln, err := net.Listen("tcp", ":"+strconv.Itoa(j.cfg.Port))
+	if err != nil {
+		return err
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.conns == nil {
+		return ln.Close()
+	}
+	j.ln = ln
 	return nil
 }
 
@@ -177,30 +192,26 @@ func (h *Hub) sshEvent(e SSHEvent) {
 	}
 }
 
-// run takes visitors until ctx ends. ln is nil while the port is taken.
-func (j *jump) run(ctx context.Context, ln net.Listener) {
-	for ln == nil {
+// run takes visitors until ctx ends. While the port is taken it tries again.
+func (j *jump) run(ctx context.Context) {
+	for j.ln == nil {
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(retryEvery):
 		}
-		var err error
-		if ln, err = net.Listen("tcp", ":"+strconv.Itoa(j.cfg.Port)); err != nil {
-			ln = nil
+		err := j.listen()
+		if ctx.Err() != nil {
+			return
 		}
-		if ctx.Err() == nil {
-			j.hub.noteSSH(err)
-		}
+		j.hub.noteSSH(err)
 	}
-	defer context.AfterFunc(ctx, func() { _ = ln.Close() })()
 	for {
-		c, err := ln.Accept()
+		c, err := j.ln.Accept()
 		if ctx.Err() != nil {
 			if err == nil {
 				_ = c.Close()
 			}
-			_ = ln.Close()
 			return
 		}
 		if err != nil {
@@ -211,11 +222,15 @@ func (j *jump) run(ctx context.Context, ln net.Listener) {
 	}
 }
 
+// shut returns once the port is free: the next one may want it at once.
 func (j *jump) shut() {
 	j.stop()
 	j.mu.Lock()
 	conns := j.conns
 	j.conns = nil
+	if j.ln != nil {
+		_ = j.ln.Close()
+	}
 	j.mu.Unlock()
 	for c := range conns {
 		_ = c.Close()
