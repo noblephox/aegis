@@ -101,16 +101,40 @@ The connection is AmneziaWG, a WireGuard that does not look like one. All traffi
 
 ### SSH to other servers
 
-The tunnel brings a jump host along: every server above can be reached with SSH at `<server>.hub.<your domain>`, through one TCP port (2222) of this server. Open that port in the firewall, then put the lines that `sudo aegis servers ssh` prints into `~/.ssh/config` on your own computer, once for all servers, also for later ones:
+The tunnel brings a jump host along: every server above can be reached with SSH as `<server>.hub.<your domain>`, through one TCP port (2222) of this server. Open that port in the firewall. `sudo aegis servers ssh` prints the lines below with your own names.
+
+**One command, nothing to set up:**
+
+```sh
+ssh -J hub.example.com:2222 alice@home.hub.example.com
+```
+
+The port belongs to the jump host, so it stands behind `-J`. With `-p 2222` you would only reach the jump host itself, which then cannot know which server you want.
+
+**A short name for one server**, in `~/.ssh/config` on your own computer. Then `ssh home` is enough, and `scp`, `rsync` and git know the name too:
+
+```
+Host home
+  HostName home.hub.example.com
+  ProxyJump hub.example.com:2222
+  Port 22
+  User alice
+  IdentityFile ~/.ssh/id_ed25519
+  IdentitiesOnly yes
+```
+
+`Port` is the one of the server as seen through the jump host, and always 22, also if its SSH server listens somewhere else.
+
+**All servers by their full names**, also later ones, so that `ssh alice@home.hub.example.com` works:
 
 ```
 Host *.hub.example.com
   ProxyJump hub.example.com:2222
 ```
 
-Then `ssh alice@home.hub.example.com` works, and so do `scp`, `rsync` and git. Without these lines: `ssh -J hub.example.com:2222 alice@home.hub.example.com`.
+SSH compares `Host` with the name you type, not with `HostName`. So a short name needs a `ProxyJump` of its own, even with these lines there.
 
-Only `hub.example.com` needs a DNS record, which Aegis makes for a domain at Cloudflare. Names below it exist only inside SSH.
+Only `hub.example.com` needs a DNS record, which Aegis makes for a domain at Cloudflare. Names below it are for the jump host alone. **If you have a wildcard record** (`*.example.com`), it covers them too: without `-J` or `ProxyJump` you then land on this server instead of the one you meant, without an error. The host key tells them apart. If you accepted the wrong one, forget it: `ssh-keygen -R home.hub.example.com`.
 
 Aegis only passes connections on. Users, keys and passwords are up to the SSH server of each server, and a session is encrypted up to there, so this server cannot read it. It also means that **anyone who knows a server's name gets as far as its SSH sign-in**: use keys there and turn passwords off (`PasswordAuthentication no`).
 
