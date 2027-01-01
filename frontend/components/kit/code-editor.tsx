@@ -93,8 +93,10 @@ export function CodeEditor({
       translate="no"
       className={cn(
         "relative grid min-w-0 grid-cols-[minmax(0,1fr)] overflow-clip rounded-lg border border-input bg-control bg-clip-border shadow-control transition-[color,background-color,border-color,box-shadow] duration-150 ease-out not-has-[.cm-search:focus-within]:focus-within:border-ring not-has-[.cm-search:focus-within]:focus-within:ring-3 not-has-[.cm-search:focus-within]:focus-within:ring-halo",
-        !readOnly && !invalid && "hover:not-focus-within:border-control-set-line",
-        readOnly && "border-border bg-control-readonly",
+        !readOnly &&
+          !invalid &&
+          "hover:not-focus-within:border-control-set-line",
+        readOnly && "border-transparent bg-control-readonly",
         invalid &&
           "border-danger-line not-has-[.cm-search:focus-within]:focus-within:border-danger-line",
         className

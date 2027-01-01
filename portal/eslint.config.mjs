@@ -497,6 +497,12 @@ const SCREEN_RULES = [
       "Omit placeholder on controls inside <FilterField>: FilterField already supplies the pill label (.agents/skills/ashy/SKILL.md §3).",
   },
   {
+    selector:
+      "JSXElement:has(> JSXOpeningElement[name.name='FilterField']:has(JSXAttribute[name.name='onClear'])) > JSXElement > JSXOpeningElement[name.name='SelectField']",
+    message:
+      "A filter takes several values: use <MultiSelect> (checkboxes) inside <FilterField onClear>. A <SelectField> is only for what always has one value (a chart's metric), and that has no onClear (docs/DESIGN_GUIDELINES.md §7 Filters).",
+  },
+  {
     selector: "JSXOpeningElement[name.name='pre']",
     message:
       "No raw <pre> in screens: use CodeBlock from components/ui/code-block (docs/DESIGN_GUIDELINES.md §2).",

@@ -24,7 +24,10 @@ import {
   type DraftRule,
 } from "@/app/(panel)/_components/path-rules-card";
 import { ProjectEnv } from "@/app/(panel)/_components/project-env";
-import { ProjectReach } from "@/app/(panel)/_components/project-reach";
+import {
+  ProjectLinks,
+  ProjectReach,
+} from "@/app/(panel)/_components/project-reach";
 import { PROJECT_STATUS } from "@/app/(panel)/_components/project-status";
 import { LockoutNote } from "@/app/(panel)/_components/lockout-note";
 import { ActionButton } from "@/components/kit/action-button";
@@ -57,7 +60,9 @@ import {
   FieldDescription,
   FieldError,
   FieldLabel,
+  FieldTitle,
 } from "@/components/ui/field";
+import { Separator } from "@/components/ui/separator";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
@@ -469,6 +474,12 @@ export function ProjectFormScreen({
     null,
   );
   const previewRef = useRef<HTMLDivElement>(null);
+  const previewAsked = useRef(0);
+  /** Closes it; an answer that is still on its way opens it no more. */
+  const dropPreview = () => {
+    previewAsked.current++;
+    setPreview(null);
+  };
   const previewStale = preview !== null && preview.key !== payloadKey;
   const diff = useMemo(
     () =>
@@ -507,7 +518,7 @@ export function ProjectFormScreen({
     const { draft: merged, news } = mergeDraft(baseline, typed, theirs);
     setSaved(fresh.project);
     setDraft(merged);
-    setPreview(null);
+    dropPreview();
     setError(
       `Not saved: someone else changed this project meanwhile. ${newsText(baseline, typed, theirs, news)} Check it, then save again`,
     );
@@ -517,11 +528,13 @@ export function ProjectFormScreen({
   async function handlePreview() {
     if (!check()) return;
     const key = payloadKey;
+    const asked = ++previewAsked.current;
     try {
       const res = await aegisApi.projectPreview({
         ...payload,
         id: saved?.id,
       });
+      if (asked !== previewAsked.current) return;
       setPreview({ text: res.caddyfile_preview, key });
       requestAnimationFrame(() => {
         const reduce = window.matchMedia(
@@ -533,7 +546,7 @@ export function ProjectFormScreen({
         });
       });
     } catch (err) {
-      setError(plainReason(err));
+      if (asked === previewAsked.current) setError(plainReason(err));
     }
   }
 
@@ -610,7 +623,7 @@ export function ProjectFormScreen({
           (now) =>
             mergeDraft(draft, now, draftFrom(res.project, now.rules)).draft,
         );
-        setPreview(null);
+        dropPreview();
         toast.add({
           type: "success",
           title: `Saved ${res.project.name}`,
@@ -728,7 +741,6 @@ export function ProjectFormScreen({
             value={draft.name}
             onChange={(e) => set("name", e.target.value)}
             {...invalid("name")}
-            placeholder="Grafana"
           />
           {fieldError("name")}
         </Field>
@@ -879,27 +891,19 @@ export function ProjectFormScreen({
                       ? "The browser asks for the username and SSO password. An SSO portal, set up in Settings, shows a sign-in page instead."
                       : m.description;
                   return (
-                    <label
-                      key={m.key}
-                      htmlFor={`auth-${m.key}`}
-                      className={cn(
-                        "flex h-full cursor-pointer items-start gap-3 rounded-lg border border-border p-3 transition-colors duration-150",
-                        checked && "border-primary-edge bg-selected",
-                      )}
-                    >
-                      <Checkbox
-                        id={`auth-${m.key}`}
-                        className="mt-0.5"
-                        checked={checked}
-                        onCheckedChange={(v) => set(m.key, v === true)}
-                      />
-                      <span className="grid gap-0.5">
-                        <span className="text-sm font-medium">{m.title}</span>
-                        <span className="text-xs text-muted-foreground">
-                          {description}
-                        </span>
-                      </span>
-                    </label>
+                    <FieldLabel key={m.key} htmlFor={`auth-${m.key}`}>
+                      <Field orientation="horizontal">
+                        <Checkbox
+                          id={`auth-${m.key}`}
+                          checked={checked}
+                          onCheckedChange={(v) => set(m.key, v === true)}
+                        />
+                        <FieldContent>
+                          <FieldTitle>{m.title}</FieldTitle>
+                          <FieldDescription>{description}</FieldDescription>
+                        </FieldContent>
+                      </Field>
+                    </FieldLabel>
                   );
                 })}
               </div>
@@ -990,15 +994,19 @@ export function ProjectFormScreen({
         }
         actions={
           isEdit && saved ? (
-            <div className="flex flex-wrap items-center gap-2">
-              {saved.env.length > 0 ? <ProjectEnv project={saved} /> : null}
-              <Button
-                variant="outline-danger"
-                onClick={() => setDeleteOpen(true)}
-              >
-                <Trash2Icon aria-hidden />
-                Delete
-              </Button>
+            <>
+              {enabled && saved.domains.length > 0 ? (
+                <>
+                  <ProjectLinks domains={saved.domains} />
+                  <ActionsDivider />
+                </>
+              ) : null}
+              {saved.env.length > 0 ? (
+                <>
+                  <ProjectEnv project={saved} />
+                  <ActionsDivider />
+                </>
+              ) : null}
               {enabled ? (
                 <Button variant="outline" onClick={() => setDisableOpen(true)}>
                   <PauseIcon aria-hidden />
@@ -1013,7 +1021,14 @@ export function ProjectFormScreen({
                   Enable
                 </ActionButton>
               )}
-            </div>
+              <Button
+                variant="outline-danger"
+                onClick={() => setDeleteOpen(true)}
+              >
+                <Trash2Icon aria-hidden />
+                Delete
+              </Button>
+            </>
           ) : undefined
         }
       />
@@ -1056,7 +1071,6 @@ export function ProjectFormScreen({
             right={accessCard}
           />
           {pathsCard}
-
           {preview ? (
             <Card ref={previewRef} className="scroll-mt-4">
               <CardHeader className="flex flex-row items-start justify-between gap-2">
@@ -1150,6 +1164,7 @@ export function ProjectFormScreen({
                 onClick={() => {
                   setDraft(draftFrom(saved));
                   setError(null);
+                  dropPreview();
                   reset();
                   // The button that was pressed is off now.
                   requestAnimationFrame(() =>
@@ -1309,3 +1324,14 @@ const soonText = (p: AegisProject) =>
 
 const PANEL_DELETED =
   "The panel project is deleted, so Caddy stops serving this panel.";
+
+/** Between what opens the project, what sets it up and what changes it. */
+function ActionsDivider() {
+  return (
+    <Separator
+      orientation="vertical"
+      // On a phone the buttons wrap, and a line would begin or end a row.
+      className="mx-1 bg-input max-md:hidden data-vertical:h-4 data-vertical:self-center"
+    />
+  );
+}

@@ -77,7 +77,7 @@ export function EnvDialog({
         <DialogBody>
           <DialogError message={error} />
           <CodeBlock size="sm">
-            <CodeBlockContent>
+            <CodeBlockContent wrap>
               {(lines ?? known.map(masked)).join("\n")}
             </CodeBlockContent>
           </CodeBlock>
@@ -92,17 +92,12 @@ export function EnvDialog({
               <CopyButton
                 value={lines.join("\n")}
                 label=".env"
-                text="Copy"
+                text="Copy .env"
                 variant="default"
-                className="min-w-32"
               />
             </div>
           ) : (
-            <ActionButton
-              className="min-w-32"
-              icon={<EyeIcon aria-hidden />}
-              onAction={reveal}
-            >
+            <ActionButton icon={<EyeIcon aria-hidden />} onAction={reveal}>
               Show secret
             </ActionButton>
           )}

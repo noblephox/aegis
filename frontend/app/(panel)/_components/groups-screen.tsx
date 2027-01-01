@@ -31,7 +31,7 @@ import { PageHeader } from "@/components/kit/page-header";
 import { PhoneRow } from "@/components/kit/phone-row";
 import { RowMenu, rowMenuOpeners } from "@/components/kit/row-menu";
 import { SearchInput } from "@/components/kit/search-input";
-import { SelectField } from "@/components/kit/select-field";
+import { MultiSelect } from "@/components/kit/multi-select";
 import { EmptyState, NoMatches } from "@/components/kit/states";
 import { Tag } from "@/components/kit/tag";
 import { Time } from "@/components/kit/time";
@@ -44,7 +44,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import {
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldLabel,
+} from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
@@ -59,6 +64,7 @@ import {
 import { num, plural } from "@/lib/format";
 import { nameProblem } from "@/lib/identifier";
 import { groupsLockout, type OperatorContext } from "@/lib/lockout";
+import { knownPicks } from "@/lib/picks";
 
 const USAGE_OPTIONS = [
   { value: "used", label: "Assigned" },
@@ -158,13 +164,17 @@ export function GroupsScreen({
   }
   const [params, setParams, resetFilters] = useSearchState(NO_FILTERS);
   const query = params.q;
-  const usageFilter = params.usage || null;
+  const usageFilters = useMemo(
+    () => knownPicks(params.usage, USAGE_OPTIONS),
+    [params.usage],
+  );
 
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState("");
   const [newDesc, setNewDesc] = useState("");
   const [newDefaults, setNewDefaults] = useState(NO_DEFAULTS);
   const [createErr, setCreateErr] = useState<string | null>(null);
+  const [nameErr, setNameErr] = useState<string | null>(null);
   const [createBusy, setCreateBusy] = useState(false);
   const createBusyRef = useRef(false);
 
@@ -228,19 +238,22 @@ export function GroupsScreen({
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return groups.filter((g) => {
-      if (usageFilter === "used" && !inUse(g)) return false;
-      if (usageFilter === "unused" && inUse(g)) return false;
+      if (
+        usageFilters.length > 0 &&
+        !usageFilters.includes(inUse(g) ? "used" : "unused")
+      )
+        return false;
       if (!q) return true;
       return (
         g.name.toLowerCase().includes(q) ||
         g.description.toLowerCase().includes(q)
       );
     });
-  }, [groups, query, usageFilter]);
+  }, [groups, query, usageFilters]);
 
   const rowIds = useMemo(() => filtered.map((g) => g.name), [filtered]);
   const selection = useRowSelection({
-    resetKey: `${query}|${usageFilter ?? ""}`,
+    resetKey: `${query}|${usageFilters.join()}`,
     rowIds,
   });
 
@@ -249,7 +262,8 @@ export function GroupsScreen({
     [groups],
   );
 
-  const activeFilters = (query.trim() ? 1 : 0) + (usageFilter ? 1 : 0);
+  const activeFilters =
+    (query.trim() ? 1 : 0) + (usageFilters.length > 0 ? 1 : 0);
 
   const filterBar = (
     <FilterBar
@@ -268,15 +282,16 @@ export function GroupsScreen({
       <FilterField
         id="groups-usage"
         label="Usage"
-        active={usageFilter !== null}
+        active={usageFilters.length > 0}
         onClear={() => setParams({ usage: "" })}
       >
-        <SelectField
+        <MultiSelect
           id="groups-usage"
           labelledBy="groups-usage-label"
           icon={<SignalIcon aria-hidden />}
-          value={usageFilter}
-          onValueChange={(next) => setParams({ usage: next ?? "" })}
+          noun="uses"
+          value={usageFilters}
+          onChange={(next) => setParams({ usage: next.join(",") })}
           options={USAGE_OPTIONS}
         />
       </FilterField>
@@ -356,6 +371,7 @@ export function GroupsScreen({
       {
         accessorKey: "user_count",
         header: "Users",
+        meta: { align: "end" },
         cell: ({ row }) => (
           <span className="tabular-nums">{num(row.original.user_count)}</span>
         ),
@@ -363,6 +379,7 @@ export function GroupsScreen({
       {
         accessorKey: "project_count",
         header: "Projects",
+        meta: { align: "end" },
         cell: ({ row }) => (
           <span className="tabular-nums">
             {num(row.original.project_count)}
@@ -388,8 +405,12 @@ export function GroupsScreen({
   async function handleCreate() {
     if (createBusyRef.current) return;
     const wrong = nameProblem(newName);
-    setCreateErr(wrong);
-    if (wrong) return;
+    setCreateErr(null);
+    setNameErr(wrong);
+    if (wrong) {
+      document.getElementById("new-group-name")?.focus();
+      return;
+    }
     createBusyRef.current = true;
     setCreateBusy(true);
     try {
@@ -559,7 +580,7 @@ export function GroupsScreen({
         data={filtered}
         columns={columns}
         getRowId={(g) => g.name}
-        filterKey={JSON.stringify([query, usageFilter])}
+        filterKey={JSON.stringify([query, usageFilters])}
         onRowOpen={setMembers}
         rowLabel={(g) => `Show members of ${g.name}`}
         filters={filterBar}
@@ -626,6 +647,7 @@ export function GroupsScreen({
           setNewDesc("");
           setNewDefaults(NO_DEFAULTS);
           setCreateErr(null);
+          setNameErr(null);
         }}
       >
         <DialogContent>
@@ -641,20 +663,28 @@ export function GroupsScreen({
             </DialogHeader>
             <DialogBody>
               <DialogError message={createErr} />
-              <Field>
+              <Field data-invalid={Boolean(nameErr) || undefined}>
                 <FieldLabel htmlFor="new-group-name">Name</FieldLabel>
                 <Input
                   id="new-group-name"
+                  aria-invalid={Boolean(nameErr) || undefined}
+                  aria-describedby={
+                    nameErr ? "new-group-name-error" : undefined
+                  }
                   value={newName}
                   onChange={(e) => {
                     setNewName(e.target.value);
                     setCreateErr(null);
+                    setNameErr(null);
                   }}
-                  placeholder="ops"
                 />
-                <FieldDescription>
-                  Small letters, digits, dots, hyphens and underscores.
-                </FieldDescription>
+                {nameErr ? (
+                  <FieldError id="new-group-name-error">{nameErr}</FieldError>
+                ) : (
+                  <FieldDescription>
+                    Small letters, digits, dots, hyphens and underscores.
+                  </FieldDescription>
+                )}
               </Field>
               <Field>
                 <FieldLabel htmlFor="new-group-desc" optional>

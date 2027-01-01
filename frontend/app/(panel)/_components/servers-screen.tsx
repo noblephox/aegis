@@ -3,6 +3,7 @@
 import { useRef, useState } from "react";
 import {
   GlobeIcon,
+  KeyRoundIcon,
   PlusIcon,
   RefreshCwIcon,
   ServerIcon,
@@ -12,10 +13,15 @@ import {
 } from "lucide-react";
 
 import {
-  OneTimeSecret,
+  OneTimeCommand,
   secretReveal,
   useSecretGuard,
 } from "@/app/(panel)/_components/one-time-secret";
+import {
+  SshDialog,
+  SshTargetDialog,
+} from "@/app/(panel)/_components/server-ssh";
+import { SERVER_STATUS } from "@/app/(panel)/_components/server-status";
 import { useOpenNew } from "@/app/(panel)/_components/use-open-new";
 import { ActionButton } from "@/components/kit/action-button";
 import { ConfirmDialog } from "@/components/kit/confirm-dialog";
@@ -28,11 +34,7 @@ import { PageHeader } from "@/components/kit/page-header";
 import { OverflowList } from "@/components/kit/overflow-list";
 import { RowMenu } from "@/components/kit/row-menu";
 import { EmptyState } from "@/components/kit/states";
-import {
-  StatusBadge,
-  defineStatuses,
-  statusOf,
-} from "@/components/kit/status-badge";
+import { StatusBadge, statusOf } from "@/components/kit/status-badge";
 import { Time } from "@/components/kit/time";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -52,7 +54,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import {
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldLabel,
+} from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
 import { usePoll } from "@/hooks/use-poll";
@@ -63,18 +70,11 @@ import {
   type AegisServer,
   type JoinCommand,
   type ServersResponse,
+  type SshGate,
 } from "@/lib/aegis-api";
 import { nameList } from "@/lib/selection";
 import { nameProblem } from "@/lib/identifier";
 import { plainReason, plainSaveReason, plainThrow } from "@/lib/plain-error";
-
-const STATUS = defineStatuses({
-  connected: { tone: "ok", label: "Connected" },
-  offline: { tone: "danger", label: "Offline" },
-  waiting: { tone: "info", label: "Not connected yet" },
-  expired: { tone: "warn", label: "Command expired" },
-  silent: { tone: "danger", label: "No answer" },
-});
 
 const INSTALL = "sudo aegis modules install tunnel";
 
@@ -100,6 +100,9 @@ export function ServersScreen({
   // "" adds a server, a name gets that one a new command.
   const [joining, setJoining] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
+  const [sshHelp, setSshHelp] = useState(false);
+  const [sshOf, setSshOf] = useState<string | null>(null);
+  const gate = tunnel.enabled ? tunnel.ssh : undefined;
 
   useOpenNew(() => {
     if (tunnel.enabled) setJoining("");
@@ -133,6 +136,12 @@ export function ServersScreen({
             >
               Refresh
             </ActionButton>
+            {gate ? (
+              <Button variant="outline" onClick={() => setSshHelp(true)}>
+                <KeyRoundIcon aria-hidden />
+                SSH access
+              </Button>
+            ) : null}
             {tunnel.enabled ? (
               <Button onClick={() => setJoining("")}>
                 <PlusIcon aria-hidden />
@@ -149,6 +158,14 @@ export function ServersScreen({
             <TriangleAlertIcon aria-hidden />
             <AlertTitle>Other servers can&apos;t connect</AlertTitle>
             <AlertDescription>{tunnel.error}</AlertDescription>
+          </Alert>
+        ) : null}
+
+        {gate?.enabled && gate.error ? (
+          <Alert variant="destructive">
+            <TriangleAlertIcon aria-hidden />
+            <AlertTitle>SSH to other servers does not work</AlertTitle>
+            <AlertDescription>{gate.error}</AlertDescription>
           </Alert>
         ) : null}
 
@@ -177,6 +194,8 @@ export function ServersScreen({
                 key={s.name}
                 server={s}
                 projects={projects}
+                gate={gate?.enabled ? gate : undefined}
+                onSsh={() => setSshOf(s.name)}
                 onCommand={() => setJoining(s.name)}
                 onRemove={() => {
                   if (s.projects.length === 0) setRemoving(s.name);
@@ -205,6 +224,17 @@ export function ServersScreen({
         onClose={() => setJoining(null)}
       />
 
+      {gate ? (
+        <>
+          <SshDialog open={sshHelp} onOpenChange={setSshHelp} gate={gate} />
+          <SshTargetDialog
+            server={servers.find((s) => s.name === sshOf) ?? null}
+            onClose={() => setSshOf(null)}
+            onSaved={(data, at) => setOwn({ data, at })}
+          />
+        </>
+      ) : null}
+
       <ConfirmDialog
         open={removing !== null}
         onOpenChange={(open) => {
@@ -231,11 +261,16 @@ export function ServersScreen({
 function ServerCard({
   server: s,
   projects,
+  gate,
+  onSsh,
   onCommand,
   onRemove,
 }: {
   server: AegisServer;
   projects: AegisProject[];
+  /** The way for SSH, while there is one. */
+  gate?: SshGate;
+  onSsh: () => void;
   onCommand: () => void;
   onRemove: () => void;
 }) {
@@ -247,7 +282,7 @@ function ServerCard({
       <CardHeader>
         <CardTitle as="h2" className="flex flex-wrap items-center gap-2">
           {s.name}
-          <StatusBadge look={statusOf(STATUS, s.state)} />
+          <StatusBadge look={statusOf(SERVER_STATUS, s.state)} />
         </CardTitle>
         <CardAction>
           <RowMenu
@@ -261,6 +296,15 @@ function ServerCard({
                 icon: TerminalIcon,
                 onSelect: onCommand,
               },
+              ...(gate
+                ? [
+                    {
+                      label: "SSH access",
+                      icon: KeyRoundIcon,
+                      onSelect: onSsh,
+                    },
+                  ]
+                : []),
               {
                 label: "Remove",
                 icon: Trash2Icon,
@@ -295,6 +339,27 @@ function ServerCard({
               </OverflowList>
             )}
           </Definition>
+          {joining || !gate ? null : (
+            <Definition label="SSH" span>
+              {s.ssh ? (
+                <span className="flex items-center gap-1">
+                  <span
+                    className="min-w-0 font-mono [overflow-wrap:anywhere]"
+                    translate="no"
+                  >
+                    {s.name}.{gate.host}
+                  </span>
+                  <CopyButton
+                    value={`${s.name}.${gate.host}`}
+                    label={`SSH address of ${s.name}`}
+                    size="icon-xs"
+                  />
+                </span>
+              ) : (
+                <span className="text-muted-foreground">Not reachable</span>
+              )}
+            </Definition>
+          )}
           {joining ? null : (
             <>
               <Definition label="Last seen">
@@ -358,7 +423,7 @@ function JoinDialog({
 }: {
   /** null: closed; "": a new server; else a new command for that one. */
   name: string | null;
-  /** The server has connected with the command that is shown. */
+  /** The server is connected. */
   joined: boolean;
   /** It was connected before. */
   again: boolean;
@@ -369,8 +434,12 @@ function JoinDialog({
   const [typed, setTyped] = useState("");
   const [made, setMade] = useState<JoinCommand | null>(null);
   const [copied, setKept] = useState(false);
-  const kept = copied || joined; // once it is connected, nobody needs it
+  // Connected already when the command was made: then that says nothing about it.
+  const [wasJoined, setWasJoined] = useState(false);
+  const used = joined && !wasJoined;
+  const kept = copied || used; // once it is used, nobody needs it
   const [error, setError] = useState<string | null>(null);
+  const [nameErr, setNameErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const guard = useSecretGuard({
@@ -385,18 +454,22 @@ function JoinDialog({
   async function make() {
     if (busyRef.current || name === null) return;
     const wanted = typed.trim().toLowerCase();
+    setError(null);
     if (!name) {
       const wrong = nameProblem(wanted);
-      setError(wrong);
-      if (wrong) return;
+      setNameErr(wrong);
+      if (wrong) {
+        document.getElementById("server-name")?.focus();
+        return;
+      }
     }
     busyRef.current = true;
     setBusy(true);
-    setError(null);
     try {
       const res = name
         ? await aegisApi.serverToken(name)
         : await aegisApi.serverAdd(wanted);
+      setWasJoined(joined);
       setMade(res);
       onNamed(res.name);
       onMade();
@@ -406,6 +479,16 @@ function JoinDialog({
       busyRef.current = false;
       setBusy(false);
     }
+  }
+
+  async function copyCommand(command: string) {
+    try {
+      await navigator.clipboard.writeText(command);
+    } catch {
+      toast.add({ type: "error", title: "Could not copy command" });
+      return false;
+    }
+    setKept(true);
   }
 
   return (
@@ -418,26 +501,34 @@ function JoinDialog({
         setMade(null);
         setKept(false);
         setError(null);
+        setNameErr(null);
       }}
     >
-      <DialogContent>
+      <DialogContent size="lg">
         {made ? (
           secretReveal({
             guard,
             kept,
             title: `Connect ${made.name}`,
-            line: joined
+            line: used
               ? `${made.name} is connected.`
               : "Run this command on that server. It works once, within an hour.",
             missing:
               "Copy the command first: it is not shown again. You can make a new one later.",
             leave: "Close without copying",
             children: (
-              <OneTimeSecret
-                id="join-command"
-                label="command"
+              <OneTimeCommand
                 value={made.command}
                 onKept={() => setKept(true)}
+              />
+            ),
+            copy: (
+              <CopyButton
+                variant="default"
+                text="Copy command"
+                label="command"
+                value={made.command}
+                onCopy={copyCommand}
               />
             ),
           })
@@ -465,18 +556,27 @@ function JoinDialog({
               </DialogDescription>
 
               {name ? null : (
-                <Field>
+                <Field data-invalid={Boolean(nameErr) || undefined}>
                   <FieldLabel htmlFor="server-name">Name</FieldLabel>
                   <Input
                     id="server-name"
+                    aria-invalid={Boolean(nameErr) || undefined}
+                    aria-describedby={nameErr ? "server-name-error" : undefined}
                     value={typed}
-                    onChange={(e) => setTyped(e.target.value)}
-                    placeholder="home"
+                    onChange={(e) => {
+                      setTyped(e.target.value);
+                      setNameErr(null);
+                      setError(null);
+                    }}
                     autoCapitalize="none"
                   />
-                  <FieldDescription>
-                    Small letters, digits, dots, hyphens and underscores.
-                  </FieldDescription>
+                  {nameErr ? (
+                    <FieldError id="server-name-error">{nameErr}</FieldError>
+                  ) : (
+                    <FieldDescription>
+                      Small letters, digits, dots, hyphens and underscores.
+                    </FieldDescription>
+                  )}
                 </Field>
               )}
             </DialogBody>

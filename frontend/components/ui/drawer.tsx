@@ -243,7 +243,7 @@ function DrawerFooter({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="drawer-footer"
       className={cn(
-        "mt-auto flex shrink-0 flex-wrap items-center justify-end gap-2 border-t bg-overlay-band p-(--overlay-px) pb-[max(var(--overlay-px),env(safe-area-inset-bottom))] group-data-[swipe-direction=up]/drawer-popup:pb-(--overlay-px) sm:flex-row sm:justify-end pointer-coarse:[&_[data-slot=button]:not([data-size^=icon]):not([class~=size-6]):not([class~=size-7]):not([class~=size-8]):not([class~=size-9])]:px-4 pointer-coarse:[&_[data-slot=drawer-close]:not([data-size^=icon]):not([class~=size-6]):not([class~=size-7]):not([class~=size-8]):not([class~=size-9])]:px-4",
+        "mt-auto flex shrink-0 flex-wrap items-center justify-end gap-2 border-t bg-subtle p-(--overlay-px) pb-[max(var(--overlay-px),env(safe-area-inset-bottom))] group-data-[swipe-direction=up]/drawer-popup:pb-(--overlay-px) sm:flex-row sm:justify-end pointer-coarse:[&_[data-slot=button]:not([data-size^=icon]):not([class~=size-6]):not([class~=size-7]):not([class~=size-8]):not([class~=size-9])]:px-4 pointer-coarse:[&_[data-slot=drawer-close]:not([data-size^=icon]):not([class~=size-6]):not([class~=size-7]):not([class~=size-8]):not([class~=size-9])]:px-4",
         className
       )}
       {...props}

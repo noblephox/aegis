@@ -27,9 +27,62 @@ import {
 import { leadsAway, nameHref, usedNames } from "@/lib/names";
 import { whyClosed } from "@/lib/project-state";
 
-const SHOWN = 3;
+/** Links to a saved project's sites, in the page's header: one, the others in a menu. */
+export function ProjectLinks({ domains }: { domains: string[] }) {
+  const [first, ...rest] = domains;
+  if (!first) return null;
+  return (
+    <>
+      <Button
+        variant="ghost"
+        // A long name is cut, or it would send the others to a second row. Under the
+        // title its text starts where the title does.
+        className="max-w-full min-w-0 max-sm:-ml-2.5 group-data-[actions=below]/title-row:-ml-2.5 sm:max-w-72"
+        render={
+          <a
+            href={`https://${first}`}
+            target="_blank"
+            rel="noopener noreferrer"
+          />
+        }
+        nativeButton={false}
+      >
+        {/* All small letters, some below the line, and no frame round them: on the
+            others' line they look too low. */}
+        <span className="relative -top-px truncate">{first}</span>
+        <ExternalLinkIcon aria-hidden />
+      </Button>
+      {rest.length > 0 ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={<Button variant="ghost" aria-label="More domains" />}
+          >
+            {rest.length} more
+            <ChevronDownIcon aria-hidden />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent className="w-auto max-w-[calc(100vw-2rem)]">
+            {rest.map((d) => (
+              <DropdownMenuItem
+                key={d}
+                render={
+                  <a
+                    href={`https://${d}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  />
+                }
+              >
+                <span className="truncate">{d}</span>
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : null}
+    </>
+  );
+}
 
-/** Links to a saved project's sites, and what keeps people from opening them. */
+/** What keeps people from opening a saved project's sites. */
 export function ProjectReach({
   project: p,
   names: known,
@@ -109,79 +162,28 @@ export function ProjectReach({
 
   const places = [...new Set(reasons.flatMap((r) => r.hrefs))];
 
+  if (reasons.length === 0) return null;
   return (
-    <>
-      {p.domains.length > 0 ? (
-        <div className="flex flex-wrap gap-2">
-          {p.domains.slice(0, SHOWN).map((d) => (
-            <Button
-              key={d}
-              variant="outline"
-              className="max-w-full min-w-0"
-              render={
-                <a
-                  href={`https://${d}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                />
-              }
-              nativeButton={false}
-            >
-              <span className="truncate">{d}</span>
-              <ExternalLinkIcon aria-hidden />
-            </Button>
+    <Alert variant="warn">
+      <TriangleAlertIcon aria-hidden />
+      <AlertTitle>{title}</AlertTitle>
+      <AlertDescription>
+        <ul className="grid gap-1">
+          {reasons.map((r) => (
+            <li key={r.text}>{r.text}</li>
           ))}
-          {p.domains.length > SHOWN ? (
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                render={<Button variant="outline" aria-label="More domains" />}
-              >
-                {p.domains.length - SHOWN} more
-                <ChevronDownIcon aria-hidden />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent className="w-auto max-w-[calc(100vw-2rem)]">
-                {p.domains.slice(SHOWN).map((d) => (
-                  <DropdownMenuItem
-                    key={d}
-                    render={
-                      <a
-                        href={`https://${d}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      />
-                    }
-                  >
-                    <span className="truncate">{d}</span>
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          ) : null}
-        </div>
-      ) : null}
-      {reasons.length > 0 ? (
-        <Alert variant="warn">
-          <TriangleAlertIcon aria-hidden />
-          <AlertTitle>{title}</AlertTitle>
-          <AlertDescription>
-            <ul className="grid gap-1">
-              {reasons.map((r) => (
-                <li key={r.text}>{r.text}</li>
-              ))}
-            </ul>
-            {places.length > 0 ? (
-              <div className="mt-2 flex flex-wrap gap-2">
-                {places.map((href) => (
-                  <LinkButton key={href} href={href}>
-                    {placeName(href)}
-                  </LinkButton>
-                ))}
-              </div>
-            ) : null}
-          </AlertDescription>
-        </Alert>
-      ) : null}
-    </>
+        </ul>
+        {places.length > 0 ? (
+          <div className="mt-2 flex flex-wrap gap-2">
+            {places.map((href) => (
+              <LinkButton key={href} href={href}>
+                {placeName(href)}
+              </LinkButton>
+            ))}
+          </div>
+        ) : null}
+      </AlertDescription>
+    </Alert>
   );
 }
 

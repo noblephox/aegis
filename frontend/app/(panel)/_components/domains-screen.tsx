@@ -4,7 +4,6 @@ import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AtSignIcon, GlobeIcon, PlusIcon, RefreshCwIcon } from "lucide-react";
 
-import { AddressesCard } from "@/app/(panel)/_components/addresses-card";
 import {
   DomainDialog,
   type Editing,
@@ -33,15 +32,17 @@ import {
   type UsedName,
 } from "@/lib/aegis-api";
 import { plural } from "@/lib/format";
-import { domainHref, domainState, projectsOf } from "@/lib/names";
+import { domainHref, domainState, ownerOf, projectsOf } from "@/lib/names";
 import { plainReason } from "@/lib/plain-error";
 
 /** For a phone, in words: the portal is no project. */
 function usedBy(d: AegisDomain) {
   const projects = new Set(d.hosts.map((h) => h.project).filter(Boolean)).size;
-  const portal = d.hosts.some((h) => !h.project);
-  if (projects === 0) return portal ? "SSO portal" : "No projects";
-  return plural(projects, "project") + (portal ? " and SSO portal" : "");
+  const rest = d.hosts.filter((h) => !h.project).map(ownerOf);
+  if (projects === 0 && rest.length > 0) return rest.join(", ");
+  return [projects ? plural(projects, "project") : "No projects", ...rest].join(
+    ", ",
+  );
 }
 
 const dnsOf = (d: AegisDomain) =>
@@ -170,21 +171,6 @@ export function DomainsScreen({
         }
       />
 
-      {data.addresses ? (
-        <AddressesCard
-          addresses={data.addresses}
-          onSaved={(addresses) => {
-            setOwn({ data: { ...data, addresses }, at: Date.now() });
-            // The names may lead here now, or no longer.
-            const at = Date.now();
-            void aegisApi
-              .domainsList()
-              .then((fresh) => setOwn({ data: fresh, at }))
-              .catch(() => {});
-          }}
-        />
-      ) : null}
-
       <DataTable
         urlState
         label="Domains"
@@ -264,13 +250,11 @@ export function NamesTable({
       },
       {
         id: "project",
-        accessorFn: (h) => h.project || "SSO portal",
+        accessorFn: ownerOf,
         header: "Project",
         meta: { minWidth: 160, grow: 2, priority: 2 },
         cell: ({ row }) => (
-          <span className="truncate font-medium">
-            {row.original.project || "SSO portal"}
-          </span>
+          <span className="truncate font-medium">{ownerOf(row.original)}</span>
         ),
       },
       {
@@ -293,19 +277,21 @@ export function NamesTable({
       columns={columns}
       getRowId={(h) => h.host}
       rowHref={(h) =>
-        !h.project
-          ? "/settings"
-          : projectIds[h.project]
-            ? `/projects/${projectIds[h.project]}`
-            : ""
+        h.ssh
+          ? "/servers"
+          : !h.project
+            ? "/settings"
+            : projectIds[h.project]
+              ? `/projects/${projectIds[h.project]}`
+              : ""
       }
-      rowLabel={(h) => `Open ${h.project || "SSO portal"}`}
+      rowLabel={(h) => `Open ${ownerOf(h)}`}
       mobileRow={(h) => (
         <PhoneRow
           mono
           name={h.host}
           badge={<StatusBadge look={statusOf(NAME_STATUS, h.state)} />}
-          facts={[h.project || "SSO portal"]}
+          facts={[ownerOf(h)]}
         />
       )}
       pageSize={10}

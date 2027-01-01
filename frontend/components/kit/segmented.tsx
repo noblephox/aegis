@@ -15,8 +15,8 @@ const useIsomorphicLayoutEffect =
   typeof window !== "undefined" ? useLayoutEffect : useEffect
 
 /**
- * The segmented track: a rail (`h-8`) whose chosen part is an outlined
- * button as high as the rail. It is as wide as its choices, in a form field
+ * The segmented track: a rail (`h-8`) and in it the chosen part, a
+ * stronger fill with 2px of rail all round, no outlines. It is as wide as its choices, in a form field
  * too, and scrolls sideways on its own when they can't fit (no scrollbar
  * drawn); focus rings are inset so the scroller never clips them.
  * Shared by `Tabs` and `Segmented` (a mode, a density), so a panel never
@@ -230,7 +230,7 @@ export function Segmented<T extends string>({
               "z-10 has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 has-[>svg:first-child:not(:last-child)]:pl-1.5 has-[>svg:last-child:not(:first-child)]:pr-1.5",
               selected
                 ? pill
-                  ? "text-foreground"
+                  ? "text-segment-fg"
                   : SEGMENTED_SELECTED
                 : SEGMENTED_IDLE
             )}

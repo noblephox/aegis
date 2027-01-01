@@ -101,7 +101,8 @@ export function takenNames(
   const hosts = list ? usedNames(list) : [];
   return new Map(
     hosts
-      .filter((h) => !h.project || h.project !== except)
+      // SSH has a port of its own: a site may have the same name.
+      .filter((h) => !h.ssh && (!h.project || h.project !== except))
       .map((h) => [h.host, h.project || "SSO portal"]),
   );
 }

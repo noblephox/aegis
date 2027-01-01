@@ -1,9 +1,10 @@
 "use client";
 
-import { useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { PlusIcon, XIcon } from "lucide-react";
 
 import { focusIfLost } from "@/app/(panel)/_components/focus-if-lost";
+import { useKeepInView } from "@/app/(panel)/_components/keep-in-view";
 import { MultiSelect } from "@/components/kit/multi-select";
 import { Segmented } from "@/components/kit/segmented";
 import { SortableList } from "@/components/kit/sortable-list";
@@ -19,6 +20,7 @@ import {
 import { Field, FieldDescription, FieldError } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import type { AegisGroup, PathRule } from "@/lib/aegis-api";
+import { slideFrom } from "@/lib/motion";
 import { coveredBy } from "@/lib/path-rules";
 import { cn } from "@/lib/utils";
 
@@ -45,6 +47,15 @@ export function draftRules(
     }
     return { ...rule, key };
   });
+}
+
+/** For a row just added: one that no row has. The rows outlive this card (a
+ *  project that is public for a moment, one just created), so it is read off them:
+ *  two rows with one key would be changed and removed together. */
+export function newRuleKey(rules: readonly DraftRule[]): string {
+  let n = 1;
+  while (rules.some((r) => r.key === `new-${n}`)) n += 1;
+  return `new-${n}`;
 }
 
 const ADD_ID = "add-path";
@@ -81,7 +92,6 @@ export function PathRulesCard({
   /** Saved by an older version: the last row asks for all its groups. */
   allOfThem: boolean;
 }) {
-  const added = useRef(0);
   const options = availableGroups.map((g) => ({
     value: g.name,
     label: g.name,
@@ -89,26 +99,51 @@ export function PathRulesCard({
   const set = (key: string, part: Partial<PathRule>) =>
     onRules(rules.map((r) => (r.key === key ? { ...r, ...part } : r)));
 
+  const card = useRef<HTMLDivElement>(null);
+  const keepInView = useKeepInView(card);
+
+  // The first path changes the last row: it gets room for a cross and its text
+  // moves in line with the field above. Both glide there.
+  const crossRoom = useRef<HTMLSpanElement>(null);
+  const lastPath = useRef<HTMLSpanElement>(null);
+  const some = rules.length > 0;
+  const hadSome = useRef(some);
+  useLayoutEffect(() => {
+    if (hadSome.current === some) return;
+    hadSome.current = some;
+    slideFrom(crossRoom.current, { marginLeft: some ? "-36px" : "20px" });
+    slideFrom(lastPath.current, { paddingLeft: some ? "0px" : "10px" });
+  }, [some]);
+
   function add() {
-    const key = `new-${(added.current += 1)}`;
+    const key = newRuleKey(rules);
+    keepInView();
     onRules([
       ...rules,
       { key, path: "", access: isPanel ? "anyone" : "groups", groups: [] },
     ]);
-    requestAnimationFrame(() => document.getElementById(pathId(key))?.focus());
+    // The card scrolls itself into view: the browser would jump.
+    requestAnimationFrame(() =>
+      document.getElementById(pathId(key))?.focus({ preventScroll: true }),
+    );
   }
 
   return (
-    <Card>
+    <Card ref={card}>
       <CardHeader>
         <CardTitle as="h2">Access by path</CardTitle>
         {isPanel ? (
           <CardDescription>
             Here a path can only be opened to anyone.
           </CardDescription>
-        ) : rules.length > 0 ? (
-          <CardDescription>The first path that fits counts.</CardDescription>
-        ) : null}
+        ) : (
+          // Always a line here, or the card would jump with the first path.
+          <CardDescription>
+            {rules.length > 0
+              ? "The first path that fits counts."
+              : "Add a path to give it access of its own."}
+          </CardDescription>
+        )}
         <CardAction>
           <Button id={ADD_ID} variant="outline" onClick={add}>
             <PlusIcon aria-hidden />
@@ -130,6 +165,7 @@ export function PathRulesCard({
             >
               <div className={ROW}>
                 <span
+                  ref={lastPath}
                   className={cn(
                     PATH,
                     LINE,
@@ -154,7 +190,16 @@ export function PathRulesCard({
                   onGroups={onGroups}
                   options={options}
                 />
-                <span className="size-8 shrink-0 @max-[40rem]:hidden" />
+                {/* Room for the cross the rows above have; it glides open with
+                    the first of them, and -ml-3 takes back the row's gap. */}
+                <span
+                  aria-hidden
+                  ref={crossRoom}
+                  className={cn(
+                    "h-8 shrink-0 @max-[40rem]:hidden",
+                    rules.length > 0 ? cn(CROSS, "w-8") : "-ml-3 w-0",
+                  )}
+                />
               </div>
               {problem ? (
                 <FieldError>{problem}</FieldError>
@@ -205,12 +250,13 @@ export function PathRulesCard({
                     onGroups={(next) => set(rule.key, { groups: next })}
                     options={options}
                   />
-                  <div className={LINE}>
+                  <div className={cn(LINE, CROSS)}>
                     <Button
                       variant="ghost"
                       size="icon"
                       aria-label={`Remove ${path || "the new path"}`}
                       onClick={() => {
+                        keepInView();
                         onRules(rules.filter((r) => r.key !== rule.key));
                         focusIfLost(ADD_ID);
                       }}
@@ -241,6 +287,9 @@ const PATH = "w-1/3 shrink-0 @max-[40rem]:w-auto @max-[40rem]:flex-1";
 /** As high as a field, for what stands beside one. */
 const LINE =
   "flex min-h-8 items-center max-sm:min-h-10 pointer-coarse:min-h-10";
+
+/** The cross has 8px on both sides, as the handle at the other end has. */
+const CROSS = "-mr-2 -ml-1 shrink-0";
 
 function Who({
   of,

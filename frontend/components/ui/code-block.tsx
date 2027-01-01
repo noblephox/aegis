@@ -20,7 +20,7 @@ const codeBlockVariants = cva(
     variants: {
       variant: {
         default:
-          "border border-border bg-control-readonly text-foreground has-[>[data-slot=code-block-content]:focus-visible]:border-ring has-[>[data-slot=code-block-content]:focus-visible]:ring-halo",
+          "border border-transparent bg-control-readonly text-foreground has-[>[data-slot=code-block-content]:focus-visible]:border-ring has-[>[data-slot=code-block-content]:focus-visible]:ring-halo",
         destructive:
           "border border-danger-edge bg-danger-bg text-danger-fg has-[>[data-slot=code-block-content]:focus-visible]:border-danger-line has-[>[data-slot=code-block-content]:focus-visible]:ring-danger-ring",
       },
@@ -253,7 +253,7 @@ function CodeBlockContent({
       tabIndex={0}
       style={{ counterReset: `line ${startLine - 1}`, ...style }}
       className={cn(
-        "min-h-0 min-w-0 overflow-auto px-3 py-3 text-start font-mono text-xs leading-5 outline-none group-has-data-[slot=code-block-footer]/code-block:pb-2 group-has-[>[data-slot=code-block-actions]]/code-block:pe-10 group-data-[size=lg]/code-block:text-sm group-data-[size=lg]/code-block:leading-relaxed group-data-[size=sm]/code-block:px-2.5 group-data-[size=sm]/code-block:py-2.5 group-data-[size=sm]/code-block:group-has-data-[slot=code-block-footer]/code-block:pb-1.5 group-data-[size=sm]/code-block:group-has-[>[data-slot=code-block-actions]]/code-block:pe-9 data-wrap:wrap-break-word data-wrap:whitespace-pre-wrap",
+        "min-h-0 min-w-0 overflow-auto px-3 py-3 text-start font-mono text-xs leading-5 outline-none group-has-data-[slot=code-block-footer]/code-block:pb-2 group-has-[>[data-slot=code-block-actions]]/code-block:pe-10 group-data-[size=lg]/code-block:text-sm group-data-[size=lg]/code-block:leading-relaxed group-data-[size=sm]/code-block:px-2.5 group-data-[size=sm]/code-block:py-2.5 group-data-[size=sm]/code-block:group-has-data-[slot=code-block-footer]/code-block:pb-1.5 group-data-[size=sm]/code-block:group-has-[>[data-slot=code-block-actions]]/code-block:pe-9 data-wrap:wrap-anywhere data-wrap:whitespace-pre-wrap",
         className
       )}
       {...props}

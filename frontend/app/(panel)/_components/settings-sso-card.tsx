@@ -5,6 +5,8 @@ import {
   FileTextIcon,
   GlobeLockIcon,
   HourglassIcon,
+  PowerIcon,
+  SaveIcon,
   TriangleAlertIcon,
 } from "lucide-react";
 
@@ -23,7 +25,6 @@ import {
 import { Button } from "@/components/ui/button";
 import {
   Card,
-  CardAction,
   CardContent,
   CardDescription,
   CardFooter,
@@ -299,8 +300,6 @@ export function SettingsSSOCard({
         <CardTitle as="h2" className="flex items-center gap-2">
           <GlobeLockIcon className="size-4" aria-hidden />
           SSO portal
-        </CardTitle>
-        <CardAction>
           <StatusBadge
             look={
               signedOut
@@ -310,7 +309,7 @@ export function SettingsSSOCard({
                   : STATE[sso.state]
             }
           />
-        </CardAction>
+        </CardTitle>
         <CardDescription>
           Optional. A sign-in page of its own: one sign-in counts for every SSO
           project. Without it, the browser asks for the password.
@@ -404,14 +403,17 @@ export function SettingsSSOCard({
           ) : null}
         </form>
       </CardContent>
-      <CardFooter className="mt-auto flex-wrap gap-2">
+      <CardFooter className="mt-auto flex-wrap justify-end gap-2">
         {sso.state === "off" ? (
           <ActionButton onAction={submit}>Set up SSO portal</ActionButton>
         ) : (
           <>
-            <ActionButton onAction={submit} disabled={edited.length === 0}>
-              Save
-            </ActionButton>
+            {signedOut ? null : (
+              <Button variant="outline" onClick={() => setOffOpen(true)}>
+                <PowerIcon aria-hidden />
+                Turn off
+              </Button>
+            )}
             <ActionButton
               variant="outline"
               icon={<FileTextIcon aria-hidden />}
@@ -424,11 +426,13 @@ export function SettingsSSOCard({
                 Switch now
               </Button>
             ) : null}
-            {signedOut ? null : (
-              <Button variant="outline" onClick={() => setOffOpen(true)}>
-                Turn off
-              </Button>
-            )}
+            <ActionButton
+              icon={<SaveIcon aria-hidden />}
+              onAction={submit}
+              disabled={edited.length === 0}
+            >
+              Save
+            </ActionButton>
           </>
         )}
       </CardFooter>

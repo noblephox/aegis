@@ -22,11 +22,9 @@ import { DialogError } from "@/components/kit/form-errors";
 import { LeaveGuardDialog, useCloseGuard } from "@/components/kit/leave-guard";
 import { MultiSelect } from "@/components/kit/multi-select";
 import { OverflowList } from "@/components/kit/overflow-list";
-import { NameStack } from "@/components/kit/name-stack";
 import { PageHeader } from "@/components/kit/page-header";
 import { PhoneRow } from "@/components/kit/phone-row";
 import { SearchInput } from "@/components/kit/search-input";
-import { SelectField } from "@/components/kit/select-field";
 import { EmptyState, NoMatches } from "@/components/kit/states";
 import {
   StatusBadge,
@@ -49,7 +47,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import {
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldLabel,
+} from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
 import { useSearchState } from "@/hooks/use-search-state";
@@ -70,6 +73,8 @@ import {
 } from "@/lib/expiry";
 import { day, num, plural } from "@/lib/format";
 import { nameProblem } from "@/lib/identifier";
+import { picksOf } from "@/lib/facets";
+import { knownPicks } from "@/lib/picks";
 
 const USER_STATUS = defineStatuses({
   enabled: { tone: "ok", label: "Enabled" },
@@ -199,7 +204,6 @@ function UserPhoneRow({
 
 /** The filters as the address holds them: Back brings them all back. */
 const NO_FILTERS = { q: "", group: "", credential: "", status: "" };
-const listOf = (value: string) => value.split(",").filter(Boolean);
 
 const STATUS_OPTIONS = [
   { value: "enabled", label: "Enabled" },
@@ -242,15 +246,18 @@ export function UsersScreen({
   }
   const [params, setParams, resetFilters] = useSearchState(NO_FILTERS);
   const query = params.q;
-  const groupFilters = useMemo(() => listOf(params.group), [params.group]);
+  const groupFilters = useMemo(() => picksOf(params.group), [params.group]);
   const credFilters = useMemo(
     () =>
-      listOf(params.credential).filter(
+      knownPicks(params.credential, [OLD_CA, ...CRED_OPTIONS]).filter(
         (c) => c !== OLD_CA.value || isRotating(caKeys),
       ),
     [params.credential, caKeys],
   );
-  const statusFilter = params.status || null;
+  const statusFilters = useMemo(
+    () => knownPicks(params.status, STATUS_OPTIONS),
+    [params.status],
+  );
   const onOld = users.filter((u) => onOldCA(u, caKeys)).length;
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -262,6 +269,7 @@ export function UsersScreen({
     groupsCatalog.filter((g) => g.default_users).map((g) => g.name);
   const [newNote, setNewNote] = useState("");
   const [createErr, setCreateErr] = useState<string | null>(null);
+  const [nameErr, setNameErr] = useState<string | null>(null);
   const [createBusy, setCreateBusy] = useState(false);
   const createBusyRef = useRef(false);
   const typed = [
@@ -312,8 +320,11 @@ export function UsersScreen({
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return users.filter((u) => {
-      if (statusFilter === "enabled" && !u.enabled) return false;
-      if (statusFilter === "disabled" && u.enabled) return false;
+      if (
+        statusFilters.length > 0 &&
+        !statusFilters.includes(u.enabled ? "enabled" : "disabled")
+      )
+        return false;
       if (
         groupFilters.length > 0 &&
         !groupFilters.some((g) => u.groups.includes(g))
@@ -339,13 +350,13 @@ export function UsersScreen({
         u.note.toLowerCase().includes(q)
       );
     });
-  }, [users, query, groupFilters, credFilters, statusFilter, now, caKeys]);
+  }, [users, query, groupFilters, credFilters, statusFilters, now, caKeys]);
 
   const activeFilters =
     (query.trim() ? 1 : 0) +
     (groupFilters.length > 0 ? 1 : 0) +
     (credFilters.length > 0 ? 1 : 0) +
-    (statusFilter ? 1 : 0);
+    (statusFilters.length > 0 ? 1 : 0);
 
   const filterBar = (
     <FilterBar
@@ -398,15 +409,16 @@ export function UsersScreen({
       <FilterField
         id="users-status"
         label="Status"
-        active={statusFilter !== null}
+        active={statusFilters.length > 0}
         onClear={() => setParams({ status: "" })}
       >
-        <SelectField
+        <MultiSelect
           id="users-status"
           labelledBy="users-status-label"
           icon={<SignalIcon aria-hidden />}
-          value={statusFilter}
-          onValueChange={(next) => setParams({ status: next ?? "" })}
+          noun="statuses"
+          value={statusFilters}
+          onChange={(next) => setParams({ status: next.join(",") })}
           options={STATUS_OPTIONS}
         />
       </FilterField>
@@ -419,9 +431,17 @@ export function UsersScreen({
         accessorKey: "username",
         header: "User",
         cell: ({ row }) => (
-          <NameStack mono note={row.original.note}>
-            {row.original.username}
-          </NameStack>
+          <span className="font-mono font-medium">{row.original.username}</span>
+        ),
+      },
+      {
+        accessorKey: "note",
+        header: "Note",
+        meta: { grow: 2, priority: 2 },
+        cell: ({ row }) => (
+          <span className="text-muted-foreground">
+            {row.original.note || "—"}
+          </span>
         ),
       },
       {
@@ -462,7 +482,7 @@ export function UsersScreen({
       },
       {
         accessorKey: "active_sessions",
-        meta: { priority: 3 },
+        meta: { priority: 3, align: "end" },
         header: "Sessions",
         cell: ({ row }) => (
           <span className="tabular-nums">
@@ -488,8 +508,12 @@ export function UsersScreen({
   async function handleCreate() {
     if (createBusyRef.current) return;
     const wrong = nameProblem(newUsername, "The username");
-    setCreateErr(wrong);
-    if (wrong) return;
+    setCreateErr(null);
+    setNameErr(wrong);
+    if (wrong) {
+      document.getElementById("new-user-name")?.focus();
+      return;
+    }
     createBusyRef.current = true;
     setCreateBusy(true);
     try {
@@ -580,7 +604,7 @@ export function UsersScreen({
           query,
           groupFilters,
           credFilters,
-          statusFilter,
+          statusFilters,
         ])}
         rowHref={(u) => `/users/${encodeURIComponent(u.username)}`}
         rowLabel={(u) => `Open ${u.username}`}
@@ -613,6 +637,7 @@ export function UsersScreen({
           setNewGroups(null);
           setNewNote("");
           setCreateErr(null);
+          setNameErr(null);
         }}
       >
         <DialogContent>
@@ -628,20 +653,26 @@ export function UsersScreen({
             </DialogHeader>
             <DialogBody>
               <DialogError message={createErr} />
-              <Field>
+              <Field data-invalid={Boolean(nameErr) || undefined}>
                 <FieldLabel htmlFor="new-user-name">Username</FieldLabel>
                 <Input
                   id="new-user-name"
+                  aria-invalid={Boolean(nameErr) || undefined}
+                  aria-describedby={nameErr ? "new-user-name-error" : undefined}
                   value={newUsername}
                   onChange={(e) => {
                     setNewUsername(e.target.value);
                     setCreateErr(null);
+                    setNameErr(null);
                   }}
-                  placeholder="alice or billing-worker"
                 />
-                <FieldDescription>
-                  Small letters, digits, dots, hyphens and underscores.
-                </FieldDescription>
+                {nameErr ? (
+                  <FieldError id="new-user-name-error">{nameErr}</FieldError>
+                ) : (
+                  <FieldDescription>
+                    Small letters, digits, dots, hyphens and underscores.
+                  </FieldDescription>
+                )}
               </Field>
               <Field>
                 <FieldLabel

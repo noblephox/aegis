@@ -18,8 +18,8 @@ export const TAG_CLASS =
  * only when its own parent is narrower than it.
  *
  * - `fill` (default): a descriptive word (a type, a plan, an environment,
- *   a kind). A bordered rounded pill (`border-pill-line bg-pill`), see-through, so
- *   it stands off a lit row as off a resting one, and clearer still in a field.
+ *   a kind). A rounded pill with a soft line (`border-pill-line bg-pill`), see-through, so it stands off
+ *   a lit row as off a resting one. Never in a field: its values are text.
  * - `dashed`: "not the normal case" (off, expired, removed, not judged): plain
  *   grey text, no fill and no outline.
  */

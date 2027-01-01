@@ -5,7 +5,6 @@ import {
   ArrowLeftRightIcon,
   CopyIcon,
   ListFilterIcon,
-  SearchIcon,
   Trash2Icon,
   XIcon,
 } from "lucide-react"
@@ -27,8 +26,9 @@ import {
   OptionRow,
   OptionRows,
   useOptionItems,
+  OptionSearch,
+  ownWidth,
 } from "@/components/kit/option-list"
-import { ClearButton } from "@/components/kit/search-input"
 import { StatusText, type StatusLook } from "@/components/kit/status-badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -100,7 +100,10 @@ const BOOLEAN_OPTIONS: readonly QueryFilterOption[] = [
 ]
 
 function makeRuleId(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
     return crypto.randomUUID()
   }
   return `rule-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
@@ -170,54 +173,17 @@ function OptionsEditor<Row>({
   return (
     <div data-slot="filter-editor" className="flex flex-col gap-1">
       {options.length > 6 ? (
-        <div
-          data-slot="select-header"
-          className="-mx-1 border-b border-border px-1.5 pt-0.5 pb-1.5"
-        >
-          <div className="relative">
-            <SearchIcon
-              className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
-              aria-hidden
-            />
-            <Input
-              ref={searchRef}
-              // eslint-disable-next-line no-restricted-syntax -- the list's own filter
-              type="search"
-              size={1}
-              autoComplete="off"
-              spellCheck={false}
-              value={query}
-              onChange={(e) => {
-                onHoldWidth?.()
-                setQuery(e.target.value)
-              }}
-              placeholder={`Search ${inSentence(field.label)}...`}
-              aria-label={`Search ${inSentence(field.label)}`}
-              aria-controls={listId}
-              className={cn(
-                "h-8 pl-8 text-sm text-ellipsis shadow-none max-sm:text-base pointer-coarse:h-10 pointer-coarse:text-base [&::-webkit-search-cancel-button]:hidden",
-                query ? "pr-8 pointer-coarse:pr-10" : "pr-2.5"
-              )}
-            />
-            <ClearButton
-              aria-label="Clear search"
-              aria-hidden={!query || undefined}
-              tabIndex={query ? 0 : -1}
-              onClick={() => {
-                if (!query) return
-                onHoldWidth?.()
-                setQuery("")
-                searchRef.current?.focus()
-              }}
-              className={cn(
-                "absolute top-1/2 right-1 -translate-y-1/2 pointer-coarse:right-1.5 pointer-coarse:size-7",
-                query
-                  ? "scale-100 opacity-100"
-                  : "pointer-events-none scale-75 opacity-0"
-              )}
-            />
-          </div>
-        </div>
+        <OptionSearch
+          inputRef={searchRef}
+          words={`Search ${inSentence(field.label)}...`}
+          aria-label={`Search ${inSentence(field.label)}`}
+          listId={listId}
+          query={query}
+          onQuery={(next) => {
+            onHoldWidth?.()
+            setQuery(next)
+          }}
+        />
       ) : null}
       <WidgetScroll scrollable={shown.length > 8}>
         <OptionListbox
@@ -400,17 +366,10 @@ function InputEditor<Row>({
         ) : null}
       </div>
       <div className="flex justify-end gap-2">
-        <Button
-          type="button"
-          variant="ghost"
-          onClick={onClose}
-        >
+        <Button type="button" variant="ghost" onClick={onClose}>
           Cancel
         </Button>
-        <Button
-          type="submit"
-          disabled={!ready}
-        >
+        <Button type="submit" disabled={!ready}>
           Apply
         </Button>
       </div>
@@ -476,7 +435,6 @@ function FilterChip<Row>({
   const stackedSheet = inSheet && hasValue
   const dateValue = hasValue && field.kind === "date"
   const optionValue = OPTION_KINDS.has(field.kind)
-  const optionSearch = optionValue && optionsOf(field).length > 6
 
   const opLayout = useFormPopoverLayout({
     open: opOpen,
@@ -495,7 +453,7 @@ function FilterChip<Row>({
   })
 
   const holdValWidth = React.useCallback(() => {
-    const width = valPopup.current?.offsetWidth ?? 0
+    const width = ownWidth(valPopup.current)
     if (width > 0)
       setValMinWidth((prev) => (prev !== null && prev >= width ? prev : width))
   }, [])
@@ -515,7 +473,9 @@ function FilterChip<Row>({
     if (
       !pressed ||
       trigger?.contains(pressed) ||
-      pressed.closest('[data-slot="popover-content"],[data-slot="select-content"]')
+      pressed.closest(
+        '[data-slot="popover-content"],[data-slot="select-content"]'
+      )
     ) {
       onDraftDismiss?.(false)
       return
@@ -606,7 +566,7 @@ function FilterChip<Row>({
       </CutText>
       <span
         aria-hidden
-        className="invisible col-start-1 row-start-1 h-0 overflow-hidden truncate font-medium select-none"
+        className="invisible col-start-1 row-start-1 h-0 truncate overflow-hidden font-medium select-none"
       >
         {text}
       </span>
@@ -741,7 +701,9 @@ function FilterChip<Row>({
         SEGMENT,
         tone,
         "min-w-0 shrink cursor-default overflow-hidden [&_svg]:text-muted-foreground",
-        stackedSheet ? "max-w-[50%] rounded-tl-lg rounded-bl-none" : "rounded-l-lg",
+        stackedSheet
+          ? "max-w-[50%] rounded-tl-lg rounded-bl-none"
+          : "rounded-l-lg",
         set ? "text-foreground" : "text-muted-foreground",
         inSheet && !stackedSheet && "max-w-[40%]"
       )}
@@ -927,18 +889,13 @@ function FilterChip<Row>({
           style={
             optionValue && valMinWidth
               ? {
-                  minWidth: optionSearch
-                    ? `max(var(--anchor-width), 13rem, ${valMinWidth}px)`
-                    : `max(var(--anchor-width), ${valMinWidth}px)`,
+                  minWidth: `max(var(--anchor-width), ${valMinWidth}px)`,
                 }
               : undefined
           }
           className={
             optionValue
-              ? cn(
-                  LIST_POPUP,
-                  optionSearch && "min-w-[max(var(--anchor-width),13rem)]"
-                )
+              ? LIST_POPUP
               : "w-max max-w-[calc(100vw-2rem)] p-(--popover-pad)"
           }
           onKeyDown={optionValue ? optionListKeys : undefined}
@@ -987,7 +944,7 @@ function FilterChip<Row>({
               SEGMENT,
               tone,
               SEGMENT_BUTTON,
-              "-ml-px w-8 justify-center px-0 text-muted-foreground hover:text-foreground aria-expanded:text-foreground pointer-coarse:w-10 in-data-[sheet=true]:w-10",
+              "-ml-px w-8 justify-center px-0 text-muted-foreground hover:text-foreground in-data-[sheet=true]:w-10 aria-expanded:text-foreground pointer-coarse:w-10",
               stackedSheet ? "rounded-tr-lg rounded-br-none" : "rounded-r-lg"
             )}
           />
@@ -1028,7 +985,7 @@ function FilterChip<Row>({
         SEGMENT,
         tone,
         SEGMENT_BUTTON,
-        "-ml-px w-8 justify-center px-0 text-muted-foreground hover:text-foreground pointer-coarse:w-10 in-data-[sheet=true]:w-10",
+        "-ml-px w-8 justify-center px-0 text-muted-foreground hover:text-foreground in-data-[sheet=true]:w-10 pointer-coarse:w-10",
         stackedSheet ? "rounded-tr-lg rounded-br-none" : "rounded-r-lg"
       )}
     >
@@ -1115,7 +1072,7 @@ function AddFilter<Row>({
     : fields
   const search = fields.length > 6
   const holdWidth = React.useCallback(() => {
-    const width = popup.current?.offsetWidth ?? 0
+    const width = ownWidth(popup.current)
     if (width > 0)
       setMinWidth((prev) => (prev !== null && prev >= width ? prev : width))
   }, [])
@@ -1184,67 +1141,25 @@ function AddFilter<Row>({
         style={
           minWidth
             ? {
-                minWidth: search
-                  ? `max(var(--anchor-width), 13rem, ${minWidth}px)`
-                  : `max(var(--anchor-width), ${minWidth}px)`,
+                minWidth: `max(var(--anchor-width), ${minWidth}px)`,
               }
             : undefined
         }
-        className={cn(
-          LIST_POPUP,
-          search && "min-w-[max(var(--anchor-width),13rem)]"
-        )}
+        className={LIST_POPUP}
         onKeyDown={optionListKeys}
       >
         {search ? (
-          <div
-            data-slot="select-header"
-            className="-mx-1 border-b border-border px-1.5 pt-0.5 pb-1.5"
-          >
-            <div className="relative">
-              <SearchIcon
-                className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
-                aria-hidden
-              />
-              <Input
-                ref={searchRef}
-                // eslint-disable-next-line no-restricted-syntax -- the list's own filter
-                type="search"
-                size={1}
-                autoComplete="off"
-                spellCheck={false}
-                value={query}
-                onChange={(e) => {
-                  holdWidth()
-                  setQuery(e.target.value)
-                }}
-                placeholder="Search attributes..."
-                aria-label="Search attributes"
-                aria-controls={listId}
-                className={cn(
-                  "h-8 pl-8 text-sm text-ellipsis shadow-none max-sm:text-base pointer-coarse:h-10 pointer-coarse:text-base [&::-webkit-search-cancel-button]:hidden",
-                  query ? "pr-8 pointer-coarse:pr-10" : "pr-2.5"
-                )}
-              />
-              <ClearButton
-                aria-label="Clear search"
-                aria-hidden={!query || undefined}
-                tabIndex={query ? 0 : -1}
-                onClick={() => {
-                  if (!query) return
-                  holdWidth()
-                  setQuery("")
-                  searchRef.current?.focus()
-                }}
-                className={cn(
-                  "absolute top-1/2 right-1 -translate-y-1/2 pointer-coarse:right-1.5 pointer-coarse:size-7",
-                  query
-                    ? "scale-100 opacity-100"
-                    : "pointer-events-none scale-75 opacity-0"
-                )}
-              />
-            </div>
-          </div>
+          <OptionSearch
+            inputRef={searchRef}
+            words="Search attributes..."
+            aria-label="Search attributes"
+            listId={listId}
+            query={query}
+            onQuery={(next) => {
+              holdWidth()
+              setQuery(next)
+            }}
+          />
         ) : null}
         <WidgetScroll scrollable={shown.length > 8}>
           <OptionListbox
@@ -1384,10 +1299,7 @@ export function QueryFilters<Row = Record<string, unknown>>({
   const addAttribute = (field: QueryFilterField<Row>) => {
     const id = makeRuleId()
     draftRuleIdRef.current = id
-    onChange([
-      ...rules,
-      { id, field: field.id, operator: null, values: [] },
-    ])
+    onChange([...rules, { id, field: field.id, operator: null, values: [] }])
     setAutoOpen((prev) => ({
       ruleId: id,
       stage: "operator",

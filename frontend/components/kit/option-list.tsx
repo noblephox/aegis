@@ -39,9 +39,10 @@ import { cn } from "@/lib/utils"
  * lit row and Enter picks it (`optionListKeys`); Escape and Tab close and
  * focus returns to the trigger (Base UI Popover).
  * - Width: in a `FilterField` the list fits its longest option, never
- * narrower than its pill, 208px at least with a search box, 352px at most.
+ * narrower than its pill or the words in its search box, 352px at most.
  * As a form field the caller gives its width (`formWidth`). `holdWidth`
- * keeps the list from shrinking while it stays open (picks, typing).
+ * keeps the list from shrinking while it stays open (picks, typing); with its
+ * pill it grows and shrinks.
  * - Search shows past `searchAt` options (the caller decides); more than 8
  * rows reserve the scrollbar's gutter so counts are never covered.
  * - A rule (`separator`) between groups; a row whose count is 0 is greyed
@@ -77,6 +78,19 @@ export function useOptionItems<O extends { separator?: boolean }>(
   )
 }
 
+/**
+ * How wide a popup is by what is in it. The part of its width that comes from
+ * the button over it does not count: held, that part would stay when the
+ * button gets narrower again.
+ */
+export function ownWidth(popup: HTMLElement | null) {
+  if (!popup) return 0
+  popup.style.setProperty("--anchor-width", "0px")
+  const width = popup.offsetWidth
+  popup.style.removeProperty("--anchor-width")
+  return width
+}
+
 export function useOptionList({ holdWidth = false } = {}) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState("")
@@ -84,17 +98,17 @@ export function useOptionList({ holdWidth = false } = {}) {
   const popupRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const listId = useId()
-  /** Keep the open list at least as wide as it is now. */
+  /** Keep the open list at least as wide as its options need now. */
   const hold = () => {
     if (!holdWidth) return
-    const width = popupRef.current?.offsetWidth ?? 0
+    const width = ownWidth(popupRef.current)
     if (width > 0)
       setMinWidth((prev) => (prev !== null && prev >= width ? prev : width))
   }
   useEffect(() => {
     if (!open || !holdWidth) return
     const raf = window.requestAnimationFrame(() => {
-      const width = popupRef.current?.offsetWidth ?? 0
+      const width = ownWidth(popupRef.current)
       if (width > 0)
         setMinWidth((prev) => (prev !== null && prev >= width ? prev : width))
     })
@@ -124,6 +138,85 @@ const TRIGGER =
 const RULE = <li role="separator" className="-mx-1 my-0.5 h-px bg-border" />
 
 const ReserveTickContext = createContext<boolean>(true)
+
+/**
+ * The search over a list in a popup, and the line that parts it from the
+ * options. Frameless: the popup is its frame, and it has the cursor while that is
+ * open. The popup is never narrower than its words.
+ */
+export function OptionSearch({
+  inputRef,
+  words,
+  "aria-label": ariaLabel,
+  listId,
+  query,
+  onQuery,
+}: {
+  inputRef: React.RefObject<HTMLInputElement | null>
+  /** "Search groups...": its placeholder. */
+  words: string
+  "aria-label": string
+  listId: string
+  query: string
+  onQuery: (query: string) => void
+}) {
+  return (
+    <div
+      data-slot="select-header"
+      className="-mx-1 -mt-1 flex flex-col border-b border-border p-1"
+    >
+      {/* An input has no width of its own: this keeps room for its words. */}
+      <span
+        aria-hidden
+        data-slot="select-search-room"
+        className="invisible h-0 overflow-hidden pr-2.5 pl-8 text-sm whitespace-nowrap max-sm:text-base pointer-coarse:text-base"
+      >
+        {words}
+      </span>
+      <div className="relative">
+        <SearchIcon
+          className="pointer-events-none absolute top-1/2 left-[9px] size-3.5 -translate-y-1/2 text-muted-foreground"
+          aria-hidden
+        />
+        <Input
+          ref={inputRef}
+          // eslint-disable-next-line no-restricted-syntax -- the list's own filter
+          type="search"
+          // No intrinsic width: the list is sized by its options, not by the
+          // browser's default 20-character input.
+          size={1}
+          autoComplete="off"
+          spellCheck={false}
+          aria-label={ariaLabel}
+          aria-controls={listId}
+          placeholder={words}
+          value={query}
+          onChange={(e) => onQuery(e.target.value)}
+          className={cn(
+            "h-8 border-0 bg-transparent pl-8 text-sm text-ellipsis shadow-none focus-visible:ring-0 max-sm:text-base pointer-coarse:h-10 pointer-coarse:text-base [&::-webkit-search-cancel-button]:hidden",
+            query ? "pr-8 pointer-coarse:pr-10" : "pr-2.5"
+          )}
+        />
+        <ClearButton
+          aria-label="Clear search"
+          aria-hidden={!query || undefined}
+          tabIndex={query ? 0 : -1}
+          onClick={() => {
+            if (!query) return
+            onQuery("")
+            inputRef.current?.focus()
+          }}
+          className={cn(
+            "absolute top-1/2 right-1 -translate-y-1/2 pointer-coarse:right-1.5 pointer-coarse:size-7",
+            query
+              ? "scale-100 opacity-100"
+              : "pointer-events-none scale-75 opacity-0"
+          )}
+        />
+      </div>
+    </div>
+  )
+}
 
 /**
  * A pill at the right end of its card or page: its list lines up with the
@@ -236,6 +329,8 @@ export function OptionList({
   const explicitNoun = noun && noun !== "options" ? noun : undefined
   const named = Boolean(field?.active && summary)
 
+  const searchWords =
+    fieldLabel && !explicitNoun ? `Search ${fieldLabel}...` : searchPlaceholder
   return (
     <Popover
       open={open}
@@ -332,10 +427,7 @@ export function OptionList({
         style={
           minWidth
             ? {
-                minWidth:
-                  field && search
-                    ? `max(var(--anchor-width), 13rem, ${minWidth}px)`
-                    : `max(var(--anchor-width), ${minWidth}px)`,
+                minWidth: `max(var(--anchor-width), ${minWidth}px)`,
               }
             : undefined
         }
@@ -343,10 +435,7 @@ export function OptionList({
           "gap-1 p-1",
           field
             ? cn(
-                "w-max max-w-[min(22rem,calc(100vw-2rem))]",
-                search
-                  ? "min-w-[max(var(--anchor-width),13rem)]"
-                  : "min-w-(--anchor-width)"
+                "w-max max-w-[min(22rem,calc(100vw-2rem))] min-w-(--anchor-width)"
               )
             : formWidth,
           popupClassName
@@ -354,61 +443,17 @@ export function OptionList({
         onKeyDown={optionListKeys}
       >
         {search ? (
-          <div
-            data-slot="select-header"
-            className="-mx-1 flex flex-col gap-1.5 border-b border-border px-1.5 pt-0.5 pb-1.5"
-          >
-            <div className="relative">
-              <SearchIcon
-                className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
-                aria-hidden
-              />
-              <Input
-                ref={searchRef}
-                // eslint-disable-next-line no-restricted-syntax -- the list's own filter
-                type="search"
-                // No intrinsic width: the list is sized by its options, not
-                // by the browser's default 20-character input.
-                size={1}
-                autoComplete="off"
-                spellCheck={false}
-                aria-label={`Search ${explicitNoun ?? fieldLabel ?? noun}`}
-                aria-controls={listId}
-                placeholder={
-                  explicitNoun
-                    ? searchPlaceholder
-                    : fieldLabel
-                      ? `Search ${fieldLabel}...`
-                      : searchPlaceholder
-                }
-                value={query}
-                onChange={(e) => {
-                  hold()
-                  setQuery(e.target.value)
-                }}
-                className={cn(
-                  "h-8 pl-8 text-sm text-ellipsis shadow-none max-sm:text-base pointer-coarse:h-10 pointer-coarse:text-base [&::-webkit-search-cancel-button]:hidden",
-                  query ? "pr-8 pointer-coarse:pr-10" : "pr-2.5"
-                )}
-              />
-              <ClearButton
-                aria-label="Clear search"
-                aria-hidden={!query || undefined}
-                tabIndex={query ? 0 : -1}
-                onClick={() => {
-                  if (!query) return
-                  setQuery("")
-                  searchRef.current?.focus()
-                }}
-                className={cn(
-                  "absolute top-1/2 right-1 -translate-y-1/2 pointer-coarse:right-1.5 pointer-coarse:size-7",
-                  query
-                    ? "scale-100 opacity-100"
-                    : "pointer-events-none scale-75 opacity-0"
-                )}
-              />
-            </div>
-          </div>
+          <OptionSearch
+            inputRef={searchRef}
+            words={searchWords}
+            aria-label={`Search ${explicitNoun ?? fieldLabel ?? noun}`}
+            listId={listId}
+            query={query}
+            onQuery={(next) => {
+              hold()
+              setQuery(next)
+            }}
+          />
         ) : null}
         <WidgetScroll scrollable={count > 8}>
           <OptionListbox
@@ -472,8 +517,7 @@ export function OptionListbox({
     light(ref.current, first)
     // Typing on after the arrows scrolled the list. Not as it opens: the
     // popup has no place yet, and the page would scroll.
-    if (inSearchOf(ref.current))
-      first?.scrollIntoView?.({ block: "nearest" })
+    if (inSearchOf(ref.current)) first?.scrollIntoView?.({ block: "nearest" })
   }, [query])
   // The lit row can go or be disabled under the cursor (new counts).
   useIsomorphicLayoutEffect(() => {

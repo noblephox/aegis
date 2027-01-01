@@ -45,3 +45,20 @@ export function afterMotion(ms: number, run: () => void): () => void {
     window.clearTimeout(timer)
   }
 }
+
+/**
+ * `element.animate` for what makes room as a row comes or goes: from `from` to
+ * where the element now stands. It holds still until the first frame is drawn,
+ * as that one can take long and would eat the motion. Nothing under reduced
+ * motion.
+ */
+export function slideFrom(element: Element | null | undefined, from: Keyframe) {
+  if (!element?.animate) return
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return
+  const motion = element.animate([from, {}], {
+    duration: DURATION.fold,
+    easing: EASE_DRAWER,
+  })
+  motion.pause()
+  requestAnimationFrame(() => requestAnimationFrame(() => motion.play()))
+}

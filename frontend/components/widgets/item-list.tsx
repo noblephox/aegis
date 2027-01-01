@@ -27,6 +27,8 @@ export function ItemList({
     key: string
     icon: LucideIcon
     title: string
+    /** Right after the title: its state (a `StatusBadge`). */
+    badge?: React.ReactNode
     detail?: React.ReactNode
     /** At the row's end: an amount, a count. */
     value?: React.ReactNode
@@ -72,9 +74,19 @@ export function ItemList({
               className="size-4 shrink-0 text-muted-foreground"
             />
             <div className="grid min-w-0 flex-1 gap-0.5">
-              <CutText as="div" className="text-sm font-medium">
-                {item.title}
-              </CutText>
+              {item.badge ? (
+                // As high as a title alone, so rows with a badge and without agree.
+                <div className="flex min-w-0 items-center gap-1.5 *:last:-my-0.5 *:last:shrink-0">
+                  <CutText as="div" className="text-sm font-medium">
+                    {item.title}
+                  </CutText>
+                  {item.badge}
+                </div>
+              ) : (
+                <CutText as="div" className="text-sm font-medium">
+                  {item.title}
+                </CutText>
+              )}
               {item.detail ? (
                 <CutText
                   as="div"

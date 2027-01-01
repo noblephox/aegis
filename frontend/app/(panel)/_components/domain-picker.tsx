@@ -8,7 +8,6 @@ import {
   OptionRow,
   useOptionList,
 } from "@/components/kit/option-list";
-import { Tag } from "@/components/kit/tag";
 import { domainChoices, domainOf, whyNoChoice } from "@/lib/domain-choices";
 
 const SHOWN = 6;
@@ -84,7 +83,7 @@ export function DomainPicker({
       invalid={invalid}
       active={value.length > 0}
       summary={value.join(", ")}
-      triggerClassName="h-auto min-h-8 w-full pr-2 pl-1.5 max-sm:min-h-10 pointer-coarse:min-h-10"
+      triggerClassName="h-auto min-h-8 w-full max-sm:min-h-10 max-sm:text-base pointer-coarse:min-h-10 pointer-coarse:text-base"
       formWidth="w-(--anchor-width)"
       search
       noun="domains"
@@ -146,21 +145,19 @@ export function DomainPicker({
       }
     >
       {value.length === 0 ? (
-        <span className="pl-1 text-muted-foreground">
+        <span className="text-muted-foreground">
           None: Caddy does not serve it
         </span>
       ) : (
         <span
           id={`${id}-value`}
-          className="flex min-w-0 flex-1 flex-wrap items-center gap-1 py-1"
+          className="min-w-0 flex-1 py-1 leading-5 whitespace-normal wrap-anywhere"
         >
-          {value.slice(0, SHOWN).map((name) => (
-            <Tag key={name} size="compact" className="max-w-full">
-              <span className="truncate">{name}</span>
-            </Tag>
-          ))}
+          {value.slice(0, SHOWN).join(", ")}
           {value.length > SHOWN ? (
-            <Tag size="compact">{`+${value.length - SHOWN}`}</Tag>
+            <span className="text-muted-foreground tabular-nums">
+              {` +${value.length - SHOWN}`}
+            </span>
           ) : null}
         </span>
       )}

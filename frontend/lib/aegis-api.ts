@@ -268,11 +268,12 @@ export type ProjectPayload = {
 /** The fields to change; with `version`, refused (409) once it is another. */
 export type ProjectPatch = Partial<ProjectPayload> & { version?: number };
 
-/** A name that Caddy serves, and where its DNS record leads. */
+/** A name that leads here, and where its DNS record leads. */
 export type UsedName = {
   host: string;
-  /** "" is the SSO portal. */
+  /** "" is the SSO portal, or with `ssh` the way to other servers. */
   project: string;
+  ssh?: boolean;
   state: "ok" | "new" | "missing" | "wrong" | "failed" | "unknown" | "off";
   /** What to do about it. */
   detail?: string;
@@ -368,7 +369,19 @@ export type AegisServer = {
   version: string;
   last_seen?: string;
   join_expires?: string;
+  /** Where its SSH server is, as seen from there; "" closes the way. */
+  ssh?: string;
   projects: { name: string; upstream: string; error?: string }[];
+};
+
+/** One port for SSH to all servers: each is `<server>.<host>` behind it. */
+export type SshGate = {
+  enabled: boolean;
+  port: number;
+  host: string;
+  /** Of its host key, as a client shows it at the first visit. */
+  fingerprint: string;
+  error: string;
 };
 
 export type ServersResponse = {
@@ -378,6 +391,8 @@ export type ServersResponse = {
     port: number;
     endpoint: string;
     error: string;
+    /** Missing: Aegis on this server is from before it. */
+    ssh?: SshGate;
   };
   servers: AegisServer[];
 };
@@ -562,6 +577,9 @@ export function createAegisApi(fetchFn: Fetcher) {
         method: "DELETE",
       }),
 
+    /** `known`: what Aegis knows already, without a new look. */
+    addressesGet: (known = false) =>
+      fetchFn<Addresses>(`/addresses${known ? "?check=0" : ""}`),
     /** The family that is left out stays as it is. */
     addressesSet: (body: AddressesChange) =>
       fetchFn<Addresses>("/addresses", {
@@ -579,6 +597,12 @@ export function createAegisApi(fetchFn: Fetcher) {
     serverToken: (name: string) =>
       fetchFn<JoinCommand>(`/servers/${segment(name)}/token`, {
         method: "POST",
+      }),
+    /** "" closes the way. */
+    serverSsh: (name: string, ssh: string) =>
+      fetchFn<ServersResponse>(`/servers/${segment(name)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ ssh }),
       }),
     serverDelete: (name: string) =>
       fetchFn<void>(`/servers/${segment(name)}`, { method: "DELETE" }),

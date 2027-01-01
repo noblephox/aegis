@@ -58,7 +58,11 @@ export function domainState(d: AegisDomain): DomainState {
   return served.some((h) => h.state === "unknown") ? "unknown" : "ok";
 }
 
-/** The projects that have names under a domain, each once; "" is the portal. */
+/** Who has a name. */
+export const ownerOf = (h: UsedName) =>
+  h.project || (h.ssh ? "SSH to servers" : "SSO portal");
+
+/** Who has names under a domain, each once. */
 export const projectsOf = (d: AegisDomain): string[] => [
-  ...new Set(d.hosts.map((h) => h.project || "SSO portal")),
+  ...new Set(d.hosts.map(ownerOf)),
 ];

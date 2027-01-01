@@ -20,6 +20,7 @@ import {
   DOMAIN_STATUS,
 } from "@/app/(panel)/_components/domain-status";
 import { ActionButton } from "@/components/kit/action-button";
+import { SERVER_STATUS } from "@/app/(panel)/_components/server-status";
 import { useNow } from "@/components/kit/ashy-context";
 import { Facts } from "@/components/kit/facts";
 import { CardStack } from "@/components/kit/layout";
@@ -66,6 +67,7 @@ import {
   domainHref,
   domainState,
   leadsAway,
+  ownerOf,
 } from "@/lib/names";
 import { opensForGroups } from "@/lib/path-rules";
 import { caddyWaitReason, plainReason } from "@/lib/plain-error";
@@ -185,8 +187,11 @@ function attentionItems(
         key: `server-${s.name}`,
         icon: ServerOffIcon,
         title: s.name,
-        detail: `Server has not connected yet: ${on} can't be reached`,
-        look: ATTENTION.waiting,
+        detail:
+          s.state === "expired"
+            ? `Its command was not used within an hour: ${on} can't be reached`
+            : `Server has not connected yet: ${on} can't be reached`,
+        look: SERVER_STATUS[s.state === "expired" ? "expired" : "waiting"],
         href: "/servers",
         rank: rank(ATTENTION.waiting),
       });
@@ -221,7 +226,7 @@ function attentionItems(
       items.push({
         key: `names-${d.name}`,
         icon: AtSignIcon,
-        title: away.length === 1 ? away[0].project || "SSO portal" : d.name,
+        title: away.length === 1 ? ownerOf(away[0]) : d.name,
         detail:
           away.length === 1
             ? `${away[0].host} does not lead to this server`
@@ -253,7 +258,7 @@ function attentionItems(
       title: `${label} address`,
       detail: `${one.mode === "set" ? one.address : one.found} does not lead to this server`,
       look: ADDRESS_STATUS.other,
-      href: "/domains",
+      href: "/settings",
       rank: rank(ADDRESS_STATUS.other),
     });
   }
@@ -261,7 +266,7 @@ function attentionItems(
     items.push({
       key: `name-${h.host}`,
       icon: AtSignIcon,
-      title: h.project || "SSO portal",
+      title: ownerOf(h),
       detail: `${h.host} does not lead to this server`,
       look: ATTENTION.dns,
       href: "/domains",
@@ -439,7 +444,7 @@ function NeedsAttention({
             icon: item.icon,
             title: item.title,
             detail: item.detail,
-            value: <StatusBadge look={item.look} />,
+            badge: <StatusBadge look={item.look} />,
             href: item.href,
           }))}
         />

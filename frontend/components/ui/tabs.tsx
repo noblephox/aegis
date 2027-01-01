@@ -6,27 +6,27 @@ import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "cn"
 
 // Local edit: the segmented look lives here (the bottom layer); kit/segmented and
-// the theme switcher reuse it. A rail without an outline; the chosen part is
-// as high as the rail and is the filter pill beside it: its outline, its corner,
-// white in Light, lit in Dark. Where the rail scrolls, it is cut at its edge.
+// the theme switcher reuse it. No outlines: a rail as strong as the
+// button beside it, and in it the chosen part, a clear step stronger, with 2px
+// of rail all round and a corner that follows the rail's.
 export const SEGMENTED_TRACK =
-  "isolate inline-flex h-8 w-fit max-w-full shrink-0 items-center overflow-x-auto rounded-lg bg-segment-track text-muted-foreground no-scrollbar pointer-coarse:h-10 in-data-[slot=field]:max-sm:h-10 in-data-[slot=field]:max-sm:text-base in-data-[slot=field]:pointer-coarse:text-base"
+  "isolate inline-flex h-8 w-fit max-w-full shrink-0 items-center overflow-x-auto rounded-lg bg-segment-track p-0.5 text-muted-foreground no-scrollbar pointer-coarse:h-10 in-data-[slot=field]:max-sm:h-10 in-data-[slot=field]:max-sm:text-base in-data-[slot=field]:pointer-coarse:text-base"
 
-// As high as the rail, 32px and 40px on touch; `min-w-10` stops narrow items from
+// 28px in the 32px rail, 36px in 40px on touch (pressed over all 40); `min-w-10` stops narrow items from
 // overlapping horizontally on coarse pointers.
 export const SEGMENTED_ITEM =
-  "touch-hit relative inline-flex h-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-transparent bg-clip-border px-2.5 text-sm font-medium whitespace-nowrap transition-colors duration-100 outline-none select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-(--disabled-opacity) aria-disabled:cursor-not-allowed aria-disabled:opacity-(--disabled-opacity) pointer-coarse:h-10 pointer-coarse:min-w-10 in-data-[slot=field]:max-sm:h-10 in-data-[slot=field]:max-sm:text-base in-data-[slot=field]:pointer-coarse:text-base [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
+  "touch-hit relative inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-transparent bg-clip-border px-2.5 text-sm font-medium whitespace-nowrap transition-colors duration-100 outline-none select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-(--disabled-opacity) aria-disabled:cursor-not-allowed aria-disabled:opacity-(--disabled-opacity) pointer-coarse:h-9 pointer-coarse:min-w-10 in-data-[slot=field]:max-sm:h-9 in-data-[slot=field]:max-sm:text-base in-data-[slot=field]:pointer-coarse:text-base [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
 
-/** The chosen part: an outlined button, lit. */
+/** The chosen part: a fill, no line (its border shows only in forced colours). */
 export const SEGMENTED_PILL =
-  "rounded-lg border border-input bg-segment-pill bg-clip-border"
-export const SEGMENTED_SELECTED = `${SEGMENTED_PILL} text-foreground`
+  "rounded-md border border-transparent bg-segment-pill bg-clip-border"
+export const SEGMENTED_SELECTED = `${SEGMENTED_PILL} text-segment-fg`
 /** Not selected: hover only brightens the text; only the selected item has a fill. */
 export const SEGMENTED_IDLE =
   "not-disabled:not-aria-disabled:hover:text-foreground"
 
 /*
- * Tabs are the segmented look above. Only the selected tab has an outline and a fill; hover
+ * Tabs are the segmented look above. Only the selected tab has a fill; hover
  * only brightens the text. Switching is a colour fade, no
  * sliding pill, so the first paint needs no hand-off and never flashes.
  */
@@ -124,8 +124,8 @@ function TabsTrigger({
         SEGMENTED_ITEM,
         SEGMENTED_IDLE,
         // = SEGMENTED_SELECTED on the active tab (literal, so Tailwind sees it).
-        "data-active:border-input data-active:bg-segment-pill data-active:text-foreground",
-        "group-data-vertical/tabs:w-full group-data-vertical/tabs:justify-start has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 has-[>svg:first-child:not(:last-child)]:pl-1.5 has-[>svg:last-child:not(:first-child)]:pr-1.5 group-data-vertical/tabs:pointer-coarse:h-10",
+        "data-active:bg-segment-pill data-active:text-segment-fg",
+        "group-data-vertical/tabs:w-full group-data-vertical/tabs:justify-start has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 has-[>svg:first-child:not(:last-child)]:pl-1.5 has-[>svg:last-child:not(:first-child)]:pr-1.5 group-data-vertical/tabs:pointer-coarse:h-9",
         className
       )}
       {...props}

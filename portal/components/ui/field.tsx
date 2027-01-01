@@ -57,20 +57,20 @@ function FieldGroup({ className, ...props }: React.ComponentProps<"div">) {
 }
 
 const fieldVariants = cva(
-  "group/field flex w-full gap-2 data-[invalid=true]:[&>[data-slot=field-label]]:text-danger-fg data-[invalid=true]:[&>[data-slot=field-content]>[data-slot=field-label]]:text-danger-fg",
+  "group/field flex w-full gap-2 data-[invalid=true]:[&>[data-slot=field-content]>[data-slot=field-label]]:text-danger-fg data-[invalid=true]:[&>[data-slot=field-label]]:text-danger-fg",
   {
     variants: {
       orientation: {
         vertical:
           // A slider and its value take the width a form gives a number or a date.
           // What a number field says about the last text stands in the note's place.
-          "has-[[data-slot=number-field-note]]:[&>:is([data-slot=field-note],[data-slot=field-error],[data-slot=field-description])]:hidden flex-col gap-1.5 *:w-full [&>.sr-only]:w-auto [&>[data-slot=field-label]:not(:has(>[data-slot=field]))]:w-fit sm:[&>:has(>[data-slot=slider])]:max-w-(--field-w)",
+          "flex-col gap-1.5 *:w-full [&>.sr-only]:w-auto sm:[&>:has(>[data-slot=slider])]:max-w-(--field-w) has-[[data-slot=number-field-note]]:[&>:is([data-slot=field-note],[data-slot=field-error],[data-slot=field-description])]:hidden [&>[data-slot=field-label]:not(:has(>[data-slot=field]))]:w-fit",
         // A switch stands before its label, 12px from it, and the label takes a
         // press from there on: on touch as high as the switch's own (40px).
         horizontal:
-          "has-[>[role=switch]]:gap-3 has-[>[role=switch]]:[&_[data-slot=field-label]]:relative has-[>[role=switch]]:[&_[data-slot=field-label]]:after:absolute has-[>[role=switch]]:[&_[data-slot=field-label]]:after:-start-3 has-[>[role=switch]]:[&_[data-slot=field-label]]:after:end-0 has-[>[role=switch]]:[&_[data-slot=field-label]]:after:inset-y-0 pointer-coarse:has-[>[role=switch]]:[&_[data-slot=field-label]]:after:-inset-y-2.5 flex-row items-center has-[>[data-slot=field-content]]:items-start has-[>[role=switch]]:items-start has-[>[role=checkbox]]:items-start has-[>[role=radio]]:items-start *:data-[slot=field-label]:flex-auto [&>[role=checkbox]]:mt-0.5 [&>[role=radio]]:mt-0.5 [&>[role=switch]]:mt-0",
+          "flex-row items-center has-[>[data-slot=field-content]]:items-start has-[>[role=checkbox]]:items-start has-[>[role=radio]]:items-start has-[>[role=switch]]:items-start has-[>[role=switch]]:gap-3 *:data-[slot=field-label]:flex-auto has-[>[role=switch]]:[&_[data-slot=field-label]]:relative has-[>[role=switch]]:[&_[data-slot=field-label]]:after:absolute has-[>[role=switch]]:[&_[data-slot=field-label]]:after:inset-y-0 has-[>[role=switch]]:[&_[data-slot=field-label]]:after:-start-3 has-[>[role=switch]]:[&_[data-slot=field-label]]:after:end-0 pointer-coarse:has-[>[role=switch]]:[&_[data-slot=field-label]]:after:-inset-y-2.5 [&>[role=checkbox]]:mt-0.5 [&>[role=radio]]:mt-0.5 [&>[role=switch]]:mt-0",
         responsive:
-          "flex-col gap-1.5 @max-md/field-group:[&>:not([role=checkbox],[role=radio],[role=switch],[data-slot=field-label],.sr-only)]:w-full [&>[data-slot=field-label]:not(:has(>[data-slot=field]))]:w-fit @md/field-group:flex-row @md/field-group:items-center @md/field-group:gap-2 @md/field-group:has-[>[data-slot=field-content]]:items-start @md/field-group:has-[>[role=switch]]:items-start @md/field-group:has-[>[role=checkbox]]:items-start @md/field-group:has-[>[role=radio]]:items-start @md/field-group:*:data-[slot=field-label]:flex-auto @md/field-group:[&>[role=checkbox]]:mt-0.5 @md/field-group:[&>[role=radio]]:mt-0.5 @md/field-group:[&>[role=switch]]:mt-0",
+          "flex-col gap-1.5 @md/field-group:flex-row @md/field-group:items-center @md/field-group:gap-2 @md/field-group:has-[>[data-slot=field-content]]:items-start @md/field-group:has-[>[role=checkbox]]:items-start @md/field-group:has-[>[role=radio]]:items-start @md/field-group:has-[>[role=switch]]:items-start @md/field-group:*:data-[slot=field-label]:flex-auto @max-md/field-group:[&>:not([role=checkbox],[role=radio],[role=switch],[data-slot=field-label],.sr-only)]:w-full [&>[data-slot=field-label]:not(:has(>[data-slot=field]))]:w-fit @md/field-group:[&>[role=checkbox]]:mt-0.5 @md/field-group:[&>[role=radio]]:mt-0.5 @md/field-group:[&>[role=switch]]:mt-0",
       },
     },
     defaultVariants: {
@@ -114,7 +114,9 @@ function describeFieldControl(field: HTMLElement | null) {
   const extras = Array.from(
     field.querySelectorAll<HTMLElement>("[data-field-control]")
   ).filter(own)
-  const targets = [...new Set([control, ...extras].filter(Boolean) as HTMLElement[])]
+  const targets = [
+    ...new Set([control, ...extras].filter(Boolean) as HTMLElement[]),
+  ]
   if (!targets.length) return
   for (const note of notes) note.id ||= `field-note-${++noteSeq}`
   const ids = notes.map((note) => note.id)
@@ -246,8 +248,8 @@ function FieldLabel({
         const target = htmlFor ? document.getElementById(htmlFor) : null
         suppressReopenRef.current = Boolean(
           target &&
-            (target.getAttribute("aria-expanded") === "true" ||
-              target.hasAttribute("data-popup-open"))
+          (target.getAttribute("aria-expanded") === "true" ||
+            target.hasAttribute("data-popup-open"))
         )
       }}
       onClick={(event) => {
@@ -271,7 +273,9 @@ function FieldLabel({
               return
             }
             if (
-              !target.matches("button,input,select,textarea,meter,output,progress")
+              !target.matches(
+                "button,input,select,textarea,meter,output,progress"
+              )
             ) {
               target.querySelector<HTMLElement>(FIELD_CONTROL)?.focus()
             }
@@ -279,7 +283,7 @@ function FieldLabel({
         }
       }}
       className={cn(
-        "group/field-label peer/field-label flex w-fit gap-2 text-sm leading-5 font-medium transition-[color,background-color,border-color,box-shadow] duration-150 ease-out group-data-[disabled=true]/field:opacity-(--disabled-opacity) has-[>[data-slot=field]]:rounded-lg has-[>[data-slot=field]]:border has-[>[data-slot=field]]:border-input has-[>[data-slot=field]]:bg-control has-[>[data-slot=field]]:bg-clip-border has-[>[data-slot=field]]:not-has-aria-invalid:not-has-[[data-invalid=true]]:has-data-checked:border-primary-edge has-[>[data-slot=field]]:has-aria-invalid:border-danger-line has-[>[data-slot=field]]:has-[[data-invalid=true]]:border-danger-line has-[>[data-slot=field]]:has-[:disabled,[aria-disabled=true],[data-disabled]:not([data-disabled=false])]:cursor-not-allowed has-[>[data-slot=field]]:has-[:disabled,[aria-disabled=true],[data-disabled]:not([data-disabled=false])]:opacity-(--disabled-opacity) has-[>[data-slot=field]]:has-[:disabled,[aria-disabled=true],[data-disabled]:not([data-disabled=false])]:[&_:disabled]:opacity-100 has-[>[data-slot=field]]:has-[:disabled,[aria-disabled=true],[data-disabled]:not([data-disabled=false])]:[&_[data-slot=checkbox]]:opacity-100 has-[>[data-slot=field]]:has-[:disabled,[aria-disabled=true],[data-disabled]:not([data-disabled=false])]:[&_[data-slot=radio-group-item]]:opacity-100 has-[>[data-slot=field]]:has-[:disabled,[aria-disabled=true],[data-disabled]:not([data-disabled=false])]:[&_[data-slot=switch]]:opacity-100 has-[>[data-slot=field]]:has-[:disabled,[aria-disabled=true],[data-disabled]:not([data-disabled=false])]:[&_[data-slot=field-label]]:opacity-100 has-[>[data-slot=field]]:has-[[readonly],[data-readonly]:not([data-readonly=false]),[aria-readonly=true]]:cursor-default has-[>[data-slot=field]]:not-has-[:disabled,[aria-disabled=true],[data-disabled]:not([data-disabled=false]),[readonly],[data-readonly]:not([data-readonly=false]),[aria-readonly=true]]:cursor-pointer has-[>[data-slot=field]]:not-has-[:disabled,[aria-disabled=true],[data-disabled]:not([data-disabled=false]),[readonly],[data-readonly]:not([data-readonly=false]),[aria-readonly=true]]:hover:bg-control-hover has-[>[data-slot=field]]:has-[:focus-visible]:border-ring has-[>[data-slot=field]]:has-[:focus-visible]:ring-3 has-[>[data-slot=field]]:has-[:focus-visible]:ring-halo *:data-[slot=field]:p-2.5",
+        "group/field-label peer/field-label flex w-fit gap-2 text-sm leading-5 font-medium transition-[color,background-color,border-color,box-shadow] duration-150 ease-out group-data-[disabled=true]/field:opacity-(--disabled-opacity) has-[>[data-slot=field]]:rounded-lg has-[>[data-slot=field]]:border has-[>[data-slot=field]]:border-transparent has-[>[data-slot=field]]:bg-control has-[>[data-slot=field]]:bg-clip-border has-[>[data-slot=field]]:not-has-[:disabled,[aria-disabled=true],[data-disabled]:not([data-disabled=false]),[readonly],[data-readonly]:not([data-readonly=false]),[aria-readonly=true]]:cursor-pointer has-[>[data-slot=field]]:not-has-[:disabled,[aria-disabled=true],[data-disabled]:not([data-disabled=false]),[readonly],[data-readonly]:not([data-readonly=false]),[aria-readonly=true]]:hover:bg-control-hover has-[>[data-slot=field]]:has-aria-invalid:border-danger-line has-[>[data-slot=field]]:not-has-aria-invalid:not-has-[[data-invalid=true]]:has-data-checked:bg-subtle has-[>[data-slot=field]]:not-has-aria-invalid:not-has-[[data-invalid=true]]:not-has-[:disabled,[aria-disabled=true],[data-disabled]:not([data-disabled=false]),[readonly],[data-readonly]:not([data-readonly=false]),[aria-readonly=true]]:has-data-checked:hover:bg-secondary-hover has-[>[data-slot=field]]:has-[:disabled,[aria-disabled=true],[data-disabled]:not([data-disabled=false])]:cursor-not-allowed has-[>[data-slot=field]]:has-[:disabled,[aria-disabled=true],[data-disabled]:not([data-disabled=false])]:opacity-(--disabled-opacity) has-[>[data-slot=field]]:has-[:focus-visible]:border-ring has-[>[data-slot=field]]:has-[:focus-visible]:ring-3 has-[>[data-slot=field]]:has-[:focus-visible]:ring-halo has-[>[data-slot=field]]:has-[[data-invalid=true]]:border-danger-line has-[>[data-slot=field]]:has-[[readonly],[data-readonly]:not([data-readonly=false]),[aria-readonly=true]]:cursor-default *:data-[slot=field]:p-2.5 has-[>[data-slot=field]]:has-[:disabled,[aria-disabled=true],[data-disabled]:not([data-disabled=false])]:[&_:disabled]:opacity-100 has-[>[data-slot=field]]:has-[:disabled,[aria-disabled=true],[data-disabled]:not([data-disabled=false])]:[&_[data-slot=checkbox]]:opacity-100 has-[>[data-slot=field]]:has-[:disabled,[aria-disabled=true],[data-disabled]:not([data-disabled=false])]:[&_[data-slot=field-label]]:opacity-100 has-[>[data-slot=field]]:has-[:disabled,[aria-disabled=true],[data-disabled]:not([data-disabled=false])]:[&_[data-slot=radio-group-item]]:opacity-100 has-[>[data-slot=field]]:has-[:disabled,[aria-disabled=true],[data-disabled]:not([data-disabled=false])]:[&_[data-slot=switch]]:opacity-100",
         "has-[>[data-slot=field]]:w-full has-[>[data-slot=field]]:flex-col",
         optional && "items-baseline",
         className

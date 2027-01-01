@@ -10,7 +10,6 @@ import {
   useOptionItems,
   useOptionList,
 } from "@/components/kit/option-list"
-import { Tag } from "@/components/kit/tag"
 import { num } from "@/lib/format"
 import { TOUCH_FIELD } from "@/lib/touch-field"
 import { cn } from "@/lib/utils"
@@ -26,8 +25,8 @@ export type SelectOption = {
   separator?: boolean
 }
 
-/** The tags of a form field: a hundred picks do not grow it, the list has them all. */
-const MAX_TAGS = 6
+/** The values a form field names: a hundred picks do not grow it, the list has them all. */
+const MAX_VALUES = 6
 
 function optionText(option: SelectOption): string {
   return (
@@ -38,9 +37,9 @@ function optionText(option: SelectOption): string {
 
 /**
  * Select over a fixed list, with facet counts: a filter in a `FilterField`,
- * or a form field, which shows its picks as tags, six and then "+N", and wraps. The list,
+ * or a form field, which shows its picks as text, six and then "+N", and wraps. The list,
  * search box, rows and keyboard are the kit's one listbox (`option-list.tsx`).
- * - Multi-select (`multiple={true}`): left checkbox + subtle selected row tint
+ * - Multi-select (`multiple={true}`): left checkbox
  *   + flush-right plain counts. Several picks mean "any of these" (OR); a
  *   precise query (all of, none of) is `QueryFilters`. The pill reads
  *   "canary +1".
@@ -53,8 +52,8 @@ function optionText(option: SelectOption): string {
  *   the `FilterField` pill's `×` button.
  * - Inside a `FilterField`, drops its own frame in the content-sized pill
  *   (as wide as its word or its value) and sizes its popover to its
- *   longest option: never narrower than the pill, 208px at least when it
- *   holds a search box, 352px at most. As a form field the list is 208px
+ *   longest option: never narrower than the pill or its search text,
+ *   352px at most. As a form field the list is 208px
  *   (at least its trigger) and never shrinks while open.
  */
 export function MultiSelect({
@@ -128,9 +127,9 @@ export function MultiSelect({
       : value.length === 1
         ? textOf(value[0])
         : `${textOf(value[0])} +${num(value.length - 1)}`
-  const asTags = !field && multiple && value.length > 0
+  const asText = !field && multiple && value.length > 0
   // Never "+1": the one it hides takes no more room.
-  const tagsShown = value.length > MAX_TAGS + 1 ? MAX_TAGS : value.length
+  const valuesShown = value.length > MAX_VALUES + 1 ? MAX_VALUES : value.length
   const standaloneValues =
     !field && value.length > 0 ? value.map(textOf).join(", ") : ""
 
@@ -154,8 +153,8 @@ export function MultiSelect({
         triggerClassName={[
           "h-8 max-w-full",
           !field && TOUCH_FIELD,
-          asTags &&
-            "h-auto min-h-8 pr-2 pl-1.5 in-data-[slot=field]:max-sm:h-auto in-data-[slot=field]:max-sm:min-h-10 in-data-[slot=field]:pointer-coarse:h-auto in-data-[slot=field]:pointer-coarse:min-h-10",
+          asText &&
+            "h-auto min-h-8 in-data-[slot=field]:max-sm:h-auto in-data-[slot=field]:max-sm:min-h-10 in-data-[slot=field]:pointer-coarse:h-auto in-data-[slot=field]:pointer-coarse:min-h-10",
           className,
         ]}
         icon={icon}
@@ -222,15 +221,13 @@ export function MultiSelect({
           <span className="min-w-0 truncate text-muted-foreground">
             {placeholder}
           </span>
-        ) : asTags ? (
-          <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1 py-1">
-            {value.slice(0, tagsShown).map((v) => (
-              <Tag key={v} size="compact">
-                {textOf(v)}
-              </Tag>
-            ))}
-            {value.length > tagsShown ? (
-              <Tag size="compact">{`+${num(value.length - tagsShown)}`}</Tag>
+        ) : asText ? (
+          <span className="min-w-0 flex-1 py-1 leading-5 wrap-anywhere whitespace-normal">
+            {value.slice(0, valuesShown).map(textOf).join(", ")}
+            {value.length > valuesShown ? (
+              <span className="text-muted-foreground tabular-nums">
+                {` +${num(value.length - valuesShown)}`}
+              </span>
             ) : null}
           </span>
         ) : (

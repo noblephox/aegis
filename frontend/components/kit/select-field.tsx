@@ -48,7 +48,7 @@ export type SelectFieldOption<V extends string = string> = {
  * - Inside a `FilterField` (or past `searchAt` options): the kit's one
  * searchable listbox (`option-list.tsx`: popup, search, rows, keyboard,
  * shared with `MultiSelect`). In a filter it fits its longest option (never
- * narrower than the pill, 208px at least with a search box, 352px at most);
+ * narrower than the pill or its search text, 352px at most);
  * as a form field it fits its longest option from 208px (or the trigger) to
  * 480px. Search shows past `searchAt` (6) options. No internal `Clear`
  * footer: clearable filters use the `FilterField` pill's `×` button.
@@ -113,7 +113,7 @@ export function SelectField<V extends string = string>({
   const field = useFilterField()
   const shown = field && !field.active ? null : current
   const visibleSummary = shown ? textOf(shown) : ""
-  const list = useOptionList()
+  const list = useOptionList({ holdWidth: true })
   const usePopoverMenu = Boolean(field) || options.length > searchAt
   const showSearch = options.length > searchAt
   const filtered = useOptionItems(options, textOf, list.q)
@@ -243,7 +243,7 @@ export function SelectField<V extends string = string>({
           {icon ? (
             <span
               className={cn(
-                "inline-flex shrink-0 text-muted-foreground transition-colors duration-150 [[aria-expanded=true]_&]:text-foreground [[data-popup-open]_&]:text-foreground [&>svg]:size-3.5",
+                "inline-flex shrink-0 text-muted-foreground transition-colors duration-150 [&>svg]:size-3.5 [[aria-expanded=true]_&]:text-foreground [[data-popup-open]_&]:text-foreground",
                 !disabled && "group-hover/select-trigger:text-foreground",
                 active && "text-foreground"
               )}
@@ -281,8 +281,7 @@ export function SelectField<V extends string = string>({
               value={option.value}
               label={textOf(option)}
               disabled={
-                option.disabled ||
-                (option.hint === 0 && value !== option.value)
+                option.disabled || (option.hint === 0 && value !== option.value)
               }
               translate={mono ? "no" : undefined}
               className={cn(mono && "font-mono text-xs leading-5")}

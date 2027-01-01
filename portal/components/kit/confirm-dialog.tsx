@@ -246,7 +246,7 @@ export function ConfirmDialog({
                     size and padding, a copy button at its end, and a clear
                     gap before the input, so "what to type" and "where" never
                     blur into one block. */}
-                <div className="mb-1.5 flex min-h-8 items-center gap-1 rounded-lg border border-border bg-control-readonly pr-1 pl-2.5 text-foreground">
+                <div className="mb-1.5 flex min-h-8 items-center gap-1 rounded-lg border border-transparent bg-control-readonly pr-1 pl-2.5 text-foreground">
                   <code
                     id={`${inputId}-name`}
                     // Typed back character for character: never machine-translated.

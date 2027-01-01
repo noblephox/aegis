@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -130,6 +131,51 @@ const press = (name: string) =>
   fireEvent.click(screen.getByRole("button", { name }));
 
 describe("the project form", () => {
+  it("keeps two added paths apart when the project was public in between", () => {
+    show();
+    const add = (path: string) => {
+      press("Add path");
+      const fields = screen.getAllByLabelText("Path");
+      fireEvent.change(fields[fields.length - 1], { target: { value: path } });
+    };
+    const paths = () =>
+      screen.queryAllByLabelText<HTMLInputElement>("Path").map((f) => f.value);
+    const before = paths();
+    add("/first/*");
+    fireEvent.click(screen.getByRole("radio", { name: "Everyone (public)" }));
+    expect(screen.queryByText("Access by path")).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: "Signed-in users" }));
+    add("/second/*");
+    // Typing in one, or taking it out, must not touch the other.
+    expect(paths()).toEqual([...before, "/first/*", "/second/*"]);
+    press("Remove /second/*");
+    expect(paths()).toEqual([...before, "/first/*"]);
+  });
+
+  it("has its first address in the header, the others in a menu", () => {
+    show();
+    const header = screen.getByRole("heading", { level: 1 }).closest("header")!;
+    const links = [...header.querySelectorAll('a[target="_blank"]')];
+    expect(links.map((a) => a.getAttribute("href"))).toEqual([
+      `https://${wiki.domains[0]}`,
+    ]);
+    expect(within(header).queryByText(/^\d+ more$/) !== null).toBe(
+      wiki.domains.length > 1,
+    );
+    // To open, to set up, to change: what deletes it stands last.
+    const names = [
+      ...header.querySelectorAll(
+        '[data-slot="page-actions"] [data-slot="button"]',
+      ),
+    ];
+    expect(names.at(-1)?.textContent).toBe("Delete");
+    expect(names.at(-2)?.textContent).toBe("Disable");
+    cleanup();
+    // A disabled project has nothing to open.
+    show({ ...wiki, enabled: false });
+    expect(document.querySelector('header a[target="_blank"]')).toBeNull();
+  });
+
   it("sends only what was changed, with the version it started from", async () => {
     show();
     type(/^Note/, "hello");
@@ -473,9 +519,9 @@ describe("the project form", () => {
     show({ ...wiki, env });
     press("Show .env");
     await screen.findByText(/PROXY_SECRET=••••/);
-    expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy .env" })).toBeNull();
     press("Show secret");
     await screen.findByText(/PROXY_SECRET=made-up/);
-    screen.getByRole("button", { name: "Copy" });
+    screen.getByRole("button", { name: "Copy .env" });
   });
 });

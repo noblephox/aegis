@@ -3,6 +3,7 @@
 import { useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
+  HistoryIcon,
   GlobeIcon,
   KeyRoundIcon,
   LayersIcon,
@@ -366,6 +367,7 @@ export function UserDetailScreen({
             <LinkButton
               href={`/audit?of=${encodeURIComponent(`user:${user.username}`)}`}
             >
+              <HistoryIcon aria-hidden />
               History
             </LinkButton>
             <Button variant="outline-danger" onClick={() => ask("user")}>
@@ -420,12 +422,13 @@ export function UserDetailScreen({
                   placeholder="No groups"
                   options={groupOptions}
                   value={[...draft.groups]}
-                  onChange={(groups) =>
+                  onChange={(groups) => {
+                    setProfileError(null);
                     setView((prev) => ({
                       ...prev,
                       draft: { ...prev.draft, groups },
-                    }))
-                  }
+                    }));
+                  }}
                   disabled={groupOptions.length === 0}
                 />
                 <FieldDescription>
@@ -449,6 +452,7 @@ export function UserDetailScreen({
                   }}
                   onChange={(e) => {
                     const note = e.target.value;
+                    setProfileError(null);
                     setView((prev) => ({
                       ...prev,
                       draft: { ...prev.draft, note },
@@ -457,7 +461,7 @@ export function UserDetailScreen({
                 />
               </Field>
             </CardContent>
-            <CardFooter className="mt-auto flex-col items-start gap-3">
+            <CardFooter className="mt-auto flex-col items-end gap-3">
               {/* Beside the button that was pressed: on a phone the top of the
                 card is out of sight. */}
               {profileError ? (
@@ -484,7 +488,7 @@ export function UserDetailScreen({
             <CardContent className="flex flex-1 flex-col">
               <ul
                 className={cn(
-                  "grid flex-1 auto-rows-fr divide-y border-t sm:grid-cols-[auto_minmax(0,1fr)_auto_auto]",
+                  "grid flex-1 auto-rows-fr divide-y border-t sm:grid-cols-[auto_minmax(0,1fr)_auto]",
                   CARD_BLEED,
                 )}
               >
@@ -780,16 +784,19 @@ function CanOpen({
             ]
               .filter(Boolean)
               .join(" · "),
+            badge: needs && !noWayIn ? <StatusBadge look={NEEDS} /> : undefined,
             value:
-              needs && !noWayIn ? (
-                <StatusBadge look={NEEDS} />
-              ) : (
+              needs && !noWayIn ? undefined : (
                 <span
                   className="flex items-center gap-1"
                   title={via.join(", ")}
                 >
-                  <Tag mono>{via[0]}</Tag>
-                  {via.length > 1 ? <Tag>{`+${via.length - 1}`}</Tag> : null}
+                  {via.slice(0, 2).map((group) => (
+                    <Tag key={group} mono>
+                      {group}
+                    </Tag>
+                  ))}
+                  {via.length > 2 ? <Tag>{`+${via.length - 2}`}</Tag> : null}
                 </span>
               ),
             href: `/projects/${p.id}`,
@@ -903,16 +910,20 @@ function Method({
   return (
     <li
       className={cn(
-        // The badges and the buttons stand in columns of their own.
+        // The buttons stand in a column of their own.
         "flex flex-wrap items-center gap-x-3 gap-y-2 py-3 sm:col-span-full sm:grid sm:grid-cols-subgrid",
         CARD_INSET,
       )}
     >
       <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-      <NameStack className="flex-1 max-sm:min-w-40" note={children}>
+      {/* The state is the method's, so it stands by its name. */}
+      <NameStack
+        className="flex-1 max-sm:min-w-40"
+        note={children}
+        trailing={<StatusBadge look={look} />}
+      >
         {title}
       </NameStack>
-      <StatusBadge look={look} />
       <div
         className={cn(
           "flex gap-2 max-sm:w-full sm:grid",

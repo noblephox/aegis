@@ -2,7 +2,12 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { DownloadIcon, ShieldAlertIcon, ShieldCheckIcon } from "lucide-react";
+import {
+  DownloadIcon,
+  RotateCwIcon,
+  ShieldAlertIcon,
+  ShieldCheckIcon,
+} from "lucide-react";
 
 import { LockoutNote } from "@/app/(panel)/_components/lockout-note";
 import { ActionButton } from "@/components/kit/action-button";
@@ -139,6 +144,7 @@ export function SettingsCACard({
               </ActionButton>
             ) : (
               <Button variant="outline" onClick={() => setRotateMode("grace")}>
+                <RotateCwIcon aria-hidden />
                 Start rotation
               </Button>
             )}

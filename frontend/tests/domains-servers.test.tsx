@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -11,7 +12,6 @@ import { DomainDetailScreen } from "@/app/(panel)/_components/domain-detail-scre
 import { DomainsScreen } from "@/app/(panel)/_components/domains-screen";
 import { ServersScreen } from "@/app/(panel)/_components/servers-screen";
 import type {
-  Addresses,
   AegisProject,
   DomainDetail,
   DomainsResponse,
@@ -153,64 +153,6 @@ describe("the domains page", () => {
       method: "PUT",
       path: "/api/domains/example.net",
       body: { dns: "cloudflare", token: "cf-secret" },
-    });
-  });
-});
-
-describe("this server's addresses", () => {
-  const found: Addresses = {
-    ipv4: {
-      mode: "auto",
-      address: "",
-      found: "203.0.113.5",
-      check: { state: "here", detail: "" },
-    },
-    ipv6: {
-      mode: "auto",
-      address: "",
-      found: "",
-      check: { state: "unconfirmed", detail: "" },
-    },
-  };
-  it("changes one family, once its address looks right", async () => {
-    answer = (path) =>
-      path.endsWith("/addresses")
-        ? {
-            ...found,
-            ipv6: {
-              mode: "set",
-              address: "2001:db8::1",
-              found: "",
-              check: {
-                state: "other",
-                detail: "Another server answers there.",
-              },
-            },
-          }
-        : { ...domains, addresses: undefined };
-    render(
-      <DomainsScreen
-        initial={{ ...domains, addresses: found }}
-        projectIds={{}}
-      />,
-    );
-    screen.getByText("Leads here");
-    screen.getByText("None found");
-    fireEvent.click(screen.getAllByRole("radio", { name: "Set" })[1]);
-    const field = screen
-      .getAllByLabelText("IPv6 address")
-      .find((el) => el.tagName === "INPUT")!;
-    fireEvent.change(field, { target: { value: "203.0.113.9" } });
-    press("Save");
-    await screen.findByText("Enter an address like 2001:db8::10");
-    expect(sent).toHaveLength(0);
-    fireEvent.change(field, { target: { value: "2001:db8::1" } });
-    await waitFor(() => {
-      // Once the first press has let go of the button.
-      if (sent.length === 0) press("Save");
-      expect(sent[0]?.body).toEqual({
-        ipv6: { mode: "set", address: "2001:db8::1" },
-      });
     });
   });
 });
@@ -380,6 +322,82 @@ describe("domainState", () => {
 });
 
 describe("the servers page", () => {
+  it("says a missing name under its field, and sends nothing", async () => {
+    render(<ServersScreen initial={servers} projects={[]} />);
+    press("Add server");
+    const field = await screen.findByLabelText("Name");
+    press("Make command");
+    await screen.findByText(/name is missing/);
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    expect(field.getAttribute("aria-describedby")).toBe("server-name-error");
+    expect(sent).toEqual([]);
+    fireEvent.change(field, { target: { value: "attic" } });
+    expect(screen.queryByText(/name is missing/)).toBeNull();
+  });
+
+  it("says how to reach servers with SSH, and closes the way to one", async () => {
+    const gate = {
+      enabled: true,
+      port: 2222,
+      host: "hub.example.com",
+      fingerprint: "SHA256:abc",
+      error: "",
+    };
+    const open: ServersResponse = {
+      tunnel: { ...servers.tunnel, ssh: gate },
+      servers: servers.servers.map((s) => ({ ...s, ssh: "127.0.0.1:22" })),
+    };
+    answer = () => ({
+      ...open,
+      servers: open.servers.map((s) => ({ ...s, ssh: "" })),
+    });
+    render(<ServersScreen initial={open} projects={[]} />);
+    screen.getByText("home.hub.example.com");
+    press("SSH access");
+    await screen.findByText(/ProxyJump hub\.example\.com:2222/);
+    press("Done");
+    fireEvent.click(await screen.findByRole("button", { name: /for home/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /SSH/ }));
+    const field = await screen.findByLabelText("Address of its SSH server");
+    fireEvent.change(field, { target: { value: "no port" } });
+    press("Save");
+    await screen.findByText(/address with a port/);
+    expect(sent).toEqual([]);
+    fireEvent.click(screen.getByRole("radio", { name: "Not reachable" }));
+    press("Save");
+    await screen.findByText("Not reachable", { selector: "dd *" });
+    expect(sent).toEqual([
+      { method: "PATCH", path: sent[0].path, body: { ssh: "" } },
+    ]);
+  });
+
+  it("without SSH on this server there is nothing about it", () => {
+    render(<ServersScreen initial={servers} projects={[]} />);
+    expect(screen.queryByText(/SSH/)).toBeNull();
+  });
+
+  it("a new command for a connected server is not taken for a used one", async () => {
+    const connected: ServersResponse = {
+      ...servers,
+      servers: servers.servers.map((s) => ({ ...s, state: "connected" })),
+    };
+    answer = (path) =>
+      path.endsWith("/servers")
+        ? connected
+        : {
+            ...connected,
+            name: "home",
+            command: "curl X | sudo bash",
+            expires: "",
+          };
+    render(<ServersScreen initial={connected} projects={[]} />);
+    fireEvent.click(screen.getAllByRole("button", { name: /home/ })[0]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: /command/i }));
+    press("Make command");
+    await screen.findByText(/Run this command on that server/);
+    screen.getByRole("button", { name: "Close without copying" });
+  });
+
   it("shows the command of a new server once", async () => {
     answer = (path) =>
       path.endsWith("/servers") && sent.length === 0
@@ -411,6 +429,41 @@ describe("the servers page", () => {
     press("Make command");
     await screen.findByText("Connect attic");
     expect(sent[0]).toMatchObject({ method: "POST", body: { name: "attic" } });
+    // All of it can be read, and once it is copied there is nothing to lose.
+    screen.getByText("curl X | sudo bash");
+    screen.getByRole("button", { name: "Close without copying" });
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    press("Copy command");
+    await screen.findByRole("button", { name: "Done" });
+    expect(writeText).toHaveBeenCalledWith("curl X | sudo bash");
+  });
+
+  it("keeps a command that could not be copied, and takes one copied by hand", async () => {
+    answer = (path) =>
+      path.endsWith("/servers") && sent.length === 0
+        ? servers
+        : {
+            ...servers,
+            name: "attic",
+            command: "curl X | sudo bash",
+            expires: "",
+          };
+    render(<ServersScreen initial={servers} projects={[]} />);
+    press("Add server");
+    fireEvent.change(await screen.findByLabelText("Name"), {
+      target: { value: "attic" },
+    });
+    press("Make command");
+    const command = await screen.findByText("curl X | sudo bash");
+    const writeText = vi.fn(async () => Promise.reject(new Error("no")));
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    press("Copy command");
+    await waitFor(() => expect(writeText).toHaveBeenCalled());
+    await act(async () => {});
+    screen.getByRole("button", { name: "Close without copying" });
+    fireEvent.copy(command);
+    await screen.findByRole("button", { name: "Done" });
   });
 
   it("says how to install the tunnel while there is none", () => {

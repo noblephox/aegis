@@ -16,7 +16,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import {
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldLabel,
+} from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
 import {
@@ -79,6 +84,10 @@ export function DomainDialog({
     useState<AegisDomain["certificates"]>("port80");
   const [token, setToken] = useState("");
   const [error, setError] = useState<string | null>(null);
+  // What is wrong with a field stands under it.
+  const [wrong, setWrong] = useState<Partial<Record<"name" | "token", string>>>(
+    {},
+  );
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
 
@@ -91,6 +100,7 @@ export function DomainDialog({
     setCertificates("port80");
     setToken("");
     setError(null);
+    setWrong({});
   }
   const title = !shown?.domain
     ? "Add a domain"
@@ -113,16 +123,22 @@ export function DomainDialog({
   async function save() {
     if (busyRef.current) return;
     const target = domain?.name ?? name.trim().toLowerCase().replace(/\.$/, "");
-    if (!isDomain(target)) {
-      setError("Enter the domain alone, like example.org");
-      return;
-    }
-    if (!domain && known.includes(target)) {
-      setError(`${target} is here already`);
-      return;
-    }
-    if (dns === "cloudflare" && !token.trim()) {
-      setError("Paste a Cloudflare API token");
+    const now = {
+      ...(!isDomain(target)
+        ? { name: "Enter the domain alone, like example.org" }
+        : !domain && known.includes(target)
+          ? { name: `${target} is here already` }
+          : {}),
+      ...(dns === "cloudflare" && !token.trim()
+        ? { token: "Paste a Cloudflare API token" }
+        : {}),
+    };
+    setWrong(now);
+    if (now.name || now.token) {
+      setError(null);
+      document
+        .getElementById(now.name && !domain ? "domain-name" : "domain-token")
+        ?.focus();
       return;
     }
     busyRef.current = true;
@@ -179,16 +195,27 @@ export function DomainDialog({
           <DialogBody>
             <DialogError message={error} />
             {shown?.domain ? null : (
-              <Field>
+              <Field data-invalid={Boolean(wrong.name) || undefined}>
                 <FieldLabel htmlFor="domain-name">Domain</FieldLabel>
                 <Input
                   id="domain-name"
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  aria-invalid={Boolean(wrong.name) || undefined}
+                  aria-describedby={
+                    wrong.name ? "domain-name-error" : undefined
+                  }
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    setError(null);
+                    setWrong((all) => ({ ...all, name: undefined }));
+                  }}
                   placeholder="example.org"
                   autoCapitalize="none"
                   spellCheck={false}
                 />
+                {wrong.name ? (
+                  <FieldError id="domain-name-error">{wrong.name}</FieldError>
+                ) : null}
               </Field>
             )}
             {shown?.domain ? null : (
@@ -201,6 +228,7 @@ export function DomainDialog({
                   onChange={(v) => {
                     setDns(v);
                     setError(null);
+                    setWrong({});
                   }}
                   options={[
                     { value: "cloudflare", label: "Aegis makes them" },
@@ -215,7 +243,7 @@ export function DomainDialog({
               </Field>
             )}
             {dns === "cloudflare" ? (
-              <Field>
+              <Field data-invalid={Boolean(wrong.token) || undefined}>
                 <FieldLabel htmlFor="domain-token">
                   Cloudflare API token
                 </FieldLabel>
@@ -227,8 +255,19 @@ export function DomainDialog({
                   data-lpignore="true"
                   data-bwignore
                   value={token}
-                  onChange={(e) => setToken(e.target.value)}
+                  aria-invalid={Boolean(wrong.token) || undefined}
+                  aria-describedby={
+                    wrong.token ? "domain-token-error" : undefined
+                  }
+                  onChange={(e) => {
+                    setToken(e.target.value);
+                    setError(null);
+                    setWrong((all) => ({ ...all, token: undefined }));
+                  }}
                 />
+                {wrong.token ? (
+                  <FieldError id="domain-token-error">{wrong.token}</FieldError>
+                ) : null}
                 <FieldDescription>
                   Make one at Cloudflare under My Profile, API Tokens, with the
                   permission Zone / DNS / Edit for this domain.

@@ -141,7 +141,7 @@ export function SettingsBackupCard({
           <button type="submit" hidden />
         </form>
       </CardContent>
-      <CardFooter className="mt-auto gap-2">
+      <CardFooter className="mt-auto justify-end gap-2">
         <ActionButton icon={<DownloadIcon aria-hidden />} onAction={download}>
           Download backup
         </ActionButton>

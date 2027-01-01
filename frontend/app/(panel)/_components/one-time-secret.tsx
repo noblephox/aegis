@@ -5,6 +5,7 @@ import { useEffect, useRef } from "react";
 import { useCloseGuard } from "@/components/kit/leave-guard";
 import { SecretField } from "@/components/kit/secret-field";
 import { Button } from "@/components/ui/button";
+import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block";
 import {
   DialogBody,
   DialogDescription,
@@ -75,6 +76,7 @@ export function secretReveal({
   line,
   missing,
   leave,
+  copy,
   children,
 }: {
   guard: SecretGuard;
@@ -86,6 +88,8 @@ export function secretReveal({
   missing: string;
   /** The way out without it: the secret is already in force. */
   leave: string;
+  /** Its button to copy, where the text has none of its own. */
+  copy?: React.ReactNode;
   children: React.ReactNode;
 }) {
   const warn = guard.asking && !kept;
@@ -102,11 +106,38 @@ export function secretReveal({
       </DialogHeader>
       <DialogBody>{children}</DialogBody>
       <DialogFooter>
-        <Button variant={kept ? "default" : "outline"} onClick={guard.close}>
+        <Button
+          variant={kept && !copy ? "default" : "outline"}
+          onClick={guard.close}
+        >
           {kept ? "Done" : leave}
         </Button>
+        {copy}
       </DialogFooter>
     </>
+  );
+}
+
+/** A command shown once, all of it: too long for a field of one line. One click
+ *  takes the whole of it; `secretReveal` has the button that copies it. */
+export function OneTimeCommand({
+  value,
+  onKept,
+}: {
+  value: string;
+  onKept: () => void;
+}) {
+  return (
+    <CodeBlock>
+      <CodeBlockContent
+        wrap
+        aria-label="Command"
+        className="break-all select-all"
+        onCopy={onKept}
+      >
+        {value}
+      </CodeBlockContent>
+    </CodeBlock>
   );
 }
 

@@ -27,12 +27,12 @@ import { CopyButton } from "@/components/kit/copy-button";
 import { SetCrumb } from "@/components/kit/crumbs";
 import { DataTable, type Columns } from "@/components/kit/data-table";
 import { Definition, DefinitionList } from "@/components/kit/definition";
+import { MultiSelect } from "@/components/kit/multi-select";
 import { PageHeader, Section } from "@/components/kit/page-header";
 import { PhoneRow } from "@/components/kit/phone-row";
 import { FilterBar, FilterField } from "@/components/kit/filter-bar";
 import { SearchInput } from "@/components/kit/search-input";
 import { Segmented } from "@/components/kit/segmented";
-import { SelectField } from "@/components/kit/select-field";
 import { EmptyState, NoMatches } from "@/components/kit/states";
 import { StatusBadge } from "@/components/kit/status-badge";
 import { Tag } from "@/components/kit/tag";
@@ -58,6 +58,7 @@ import {
 } from "@/lib/aegis-api";
 import { nameList } from "@/lib/selection";
 import { leadsAway, nameAdvice, projectsOf } from "@/lib/names";
+import { knownPicks } from "@/lib/picks";
 import {
   isConflict,
   isNotFound,
@@ -459,6 +460,11 @@ function RecordsTable({
   problem: string;
 }) {
   const [params, setParams, resetParams] = useSearchState(NO_FILTERS);
+  const types = [...new Set(records.map((r) => r.type))].sort();
+  const pickedTypes = knownPicks(
+    params.type,
+    types.map((t) => ({ value: t })),
+  );
   const rows = useMemo(
     () => records.map((r, i) => ({ ...r, id: `${i}` })),
     [records],
@@ -469,7 +475,11 @@ function RecordsTable({
         accessorKey: "type",
         header: "Type",
         meta: { width: "fit" },
-        cell: ({ row }) => <Tag mono>{row.original.type}</Tag>,
+        cell: ({ row }) => (
+          <span className="font-mono text-xs text-muted-foreground">
+            {row.original.type}
+          </span>
+        ),
       },
       {
         accessorKey: "name",
@@ -517,17 +527,16 @@ function RecordsTable({
     ],
     [],
   );
-  const types = [...new Set(records.map((r) => r.type))].sort();
   const q = params.record.trim().toLowerCase();
   const shown = rows.filter(
     (r) =>
-      (!params.type || r.type === params.type) &&
+      (pickedTypes.length === 0 || pickedTypes.includes(r.type)) &&
       (!q ||
         [r.name, contentOf(r), noteOf(r)].some((x) =>
           x.toLowerCase().includes(q),
         )),
   );
-  const active = (q ? 1 : 0) + (params.type ? 1 : 0);
+  const active = (q ? 1 : 0) + (pickedTypes.length > 0 ? 1 : 0);
   // One page needs no search.
   const filters =
     rows.length > 20 || active > 0 ? (
@@ -547,15 +556,16 @@ function RecordsTable({
         <FilterField
           id="records-type"
           label="Type"
-          active={params.type !== ""}
+          active={pickedTypes.length > 0}
           onClear={() => setParams({ type: "" })}
         >
-          <SelectField
+          <MultiSelect
             id="records-type"
             labelledBy="records-type-label"
             icon={<ListIcon aria-hidden />}
-            value={params.type || null}
-            onValueChange={(next) => setParams({ type: next ?? "" })}
+            noun="types"
+            value={pickedTypes}
+            onChange={(next) => setParams({ type: next.join(",") })}
             options={types.map((t) => ({ value: t, label: t }))}
           />
         </FilterField>

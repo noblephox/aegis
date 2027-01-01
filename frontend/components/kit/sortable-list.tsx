@@ -6,17 +6,15 @@ import { flushSync } from "react-dom"
 
 import { Button } from "@/components/ui/button"
 import { CARD_BLEED, CARD_INSET } from "@/components/ui/card"
-import { DURATION, EASE_OUT } from "@/lib/motion"
-import {
-  dropIndex,
-  moveItem,
-  rowOffset,
-  type RowBox,
-} from "@/lib/sort-drag"
+import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
+import { DURATION, EASE_OUT, slideFrom } from "@/lib/motion"
+import { dropIndex, moveItem, rowOffset, type RowBox } from "@/lib/sort-drag"
 import { cn } from "@/lib/utils"
 
 /** How far the pointer goes before a press is a drag. */
 const SLACK = 4
+/** What a handle takes from its row: itself and the gap, less its bleed. */
+const HANDLE_ROOM = 32
 /** Within this of the view's edge the page scrolls along, faster the closer it gets. */
 const EDGE = 56
 const EDGE_SPEED = 14
@@ -101,9 +99,8 @@ export function SortableList<T>({
 
   const focusHandle = (index: number) => {
     refocusing.current = true
-    const handle = rowsNow()[index]?.querySelector<HTMLElement>(
-      "[data-sort-handle]"
-    )
+    const handle =
+      rowsNow()[index]?.querySelector<HTMLElement>("[data-sort-handle]")
     handle?.focus({ preventScroll: true })
     refocusing.current = false
   }
@@ -234,7 +231,20 @@ export function SortableList<T>({
     })
   }
 
-  const sortable = !disabled && items.length > 1
+  // One row has no order: no handle, and no room kept for one. While the list is
+  // disabled the room stays, or every row would jump.
+  const handles = items.length > 1
+  const had = useRef(handles)
+  // The room comes and goes with the second row: every row glides aside for it.
+  useIsomorphicLayoutEffect(() => {
+    if (had.current === handles) return
+    had.current = handles
+    const from = handles ? -HANDLE_ROOM : HANDLE_ROOM
+    for (const row of list.current?.children ?? []) {
+      slideFrom(row.lastElementChild, { marginLeft: `${from}px` })
+      slideFrom(row.querySelector("[data-sort-handle]"), { opacity: 0 })
+    }
+  }, [handles])
   return (
     <div data-slot="sortable-list" className={cn(CARD_BLEED, className)}>
       <span id={helpId} hidden>
@@ -243,11 +253,7 @@ export function SortableList<T>({
       <span aria-live="assertive" className="sr-only">
         {said}
       </span>
-      <ul
-        ref={list}
-        aria-label={label}
-        className="relative divide-y border-t"
-      >
+      <ul ref={list} aria-label={label} className="relative divide-y border-t">
         {items.map((item, index) => {
           const key = itemKey(item)
           return (
@@ -268,61 +274,64 @@ export function SortableList<T>({
                   className="pointer-events-none absolute inset-0 border border-popup-line shadow-popup"
                 />
               ) : null}
-              <Button
-                variant="ghost"
-                size="icon"
-                data-sort-handle=""
-                aria-label={`Move ${itemLabel(item)}`}
-                aria-describedby={helpId}
-                className={cn(
-                  "-ml-2 cursor-grab touch-none text-muted-foreground [-webkit-touch-callout:none]",
-                  // As high as the field it stands before, which grows by touch.
-                  "group-has-data-[slot=field]/sort:max-sm:h-10 group-has-data-[slot=field]/sort:pointer-coarse:h-10",
-                  lifted === key && "cursor-grabbing",
-                  !sortable && "invisible"
-                )}
-                onPointerDown={(event) => {
-                  if (event.button !== 0 || !event.isPrimary || !list.current)
-                    return
-                  event.currentTarget.setPointerCapture?.(event.pointerId)
-                  const scroller = scrollerOf(list.current)
-                  drag.current = {
-                    pointer: event.pointerId,
-                    from: index,
-                    to: index,
-                    startY: event.clientY,
-                    y: event.clientY,
-                    boxes: [],
-                    rows: [],
-                    scroller,
-                    scrolled: scroller.scrollTop,
-                    moving: false,
-                    frame: 0,
-                    onKey: (key) => {
-                      if (key.key !== "Escape") return
-                      // It ends the drag, not the dialog around the list.
-                      key.preventDefault()
-                      key.stopPropagation()
-                      latest.current.end(false)
-                    },
-                  }
-                }}
-                onPointerMove={(event) => {
-                  const at = drag.current
-                  if (at?.pointer !== event.pointerId) return
-                  at.y = event.clientY
-                  if (!at.moving && Math.abs(at.y - at.startY) > SLACK) lift(at)
-                }}
-                onPointerUp={() => end(true)}
-                onPointerCancel={() => end(false)}
-                onLostPointerCapture={() => end(false)}
-                onKeyDown={(event) => onKeyDown(event, index)}
-                onBlur={() => {
-                  if (!refocusing.current) found.current = null
-                }}
-              >
-                <GripVerticalIcon aria-hidden />
-              </Button>
+              {handles ? (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  data-sort-handle=""
+                  aria-label={`Move ${itemLabel(item)}`}
+                  aria-describedby={helpId}
+                  className={cn(
+                    "-ml-2 cursor-grab touch-none text-muted-foreground [-webkit-touch-callout:none]",
+                    // As high as the field it stands before, which grows by touch.
+                    "group-has-data-[slot=field]/sort:max-sm:h-10 group-has-data-[slot=field]/sort:pointer-coarse:h-10",
+                    lifted === key && "cursor-grabbing",
+                    disabled && "invisible"
+                  )}
+                  onPointerDown={(event) => {
+                    if (event.button !== 0 || !event.isPrimary || !list.current)
+                      return
+                    event.currentTarget.setPointerCapture?.(event.pointerId)
+                    const scroller = scrollerOf(list.current)
+                    drag.current = {
+                      pointer: event.pointerId,
+                      from: index,
+                      to: index,
+                      startY: event.clientY,
+                      y: event.clientY,
+                      boxes: [],
+                      rows: [],
+                      scroller,
+                      scrolled: scroller.scrollTop,
+                      moving: false,
+                      frame: 0,
+                      onKey: (key) => {
+                        if (key.key !== "Escape") return
+                        // It ends the drag, not the dialog around the list.
+                        key.preventDefault()
+                        key.stopPropagation()
+                        latest.current.end(false)
+                      },
+                    }
+                  }}
+                  onPointerMove={(event) => {
+                    const at = drag.current
+                    if (at?.pointer !== event.pointerId) return
+                    at.y = event.clientY
+                    if (!at.moving && Math.abs(at.y - at.startY) > SLACK)
+                      lift(at)
+                  }}
+                  onPointerUp={() => end(true)}
+                  onPointerCancel={() => end(false)}
+                  onLostPointerCapture={() => end(false)}
+                  onKeyDown={(event) => onKeyDown(event, index)}
+                  onBlur={() => {
+                    if (!refocusing.current) found.current = null
+                  }}
+                >
+                  <GripVerticalIcon aria-hidden />
+                </Button>
+              ) : null}
               <div className="min-w-0 flex-1">{children(item, index)}</div>
             </li>
           )
@@ -332,9 +341,7 @@ export function SortableList<T>({
             data-slot="sortable-last"
             className={cn("flex items-start gap-2 py-3", CARD_INSET)}
           >
-            {items.length > 0 ? (
-              <span className="-ml-2 size-8 shrink-0" />
-            ) : null}
+            {handles ? <span className="-ml-2 size-8 shrink-0" /> : null}
             <div className="min-w-0 flex-1">{last}</div>
           </li>
         ) : null}

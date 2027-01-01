@@ -280,7 +280,7 @@ export function ErrorBlock({
   return (
     <div
       className={cn(
-        "relative overflow-clip rounded-lg border border-border bg-control-readonly transition-[border-color,box-shadow] duration-150 ease-out has-[>pre:focus-visible]:border-ring has-[>pre:focus-visible]:ring-3 has-[>pre:focus-visible]:ring-halo",
+        "relative overflow-clip rounded-lg border border-transparent bg-control-readonly transition-[border-color,box-shadow] duration-150 ease-out has-[>pre:focus-visible]:border-ring has-[>pre:focus-visible]:ring-3 has-[>pre:focus-visible]:ring-halo",
         className
       )}
     >
@@ -319,7 +319,12 @@ export function SkeletonCard({
   className?: string
 }) {
   return (
-    <div className={cn("flex min-w-0 flex-col gap-4 surface p-(--surface-pad)", className)}>
+    <div
+      className={cn(
+        "flex min-w-0 flex-col gap-4 surface p-(--surface-pad)",
+        className
+      )}
+    >
       {children ?? (
         <>
           <Skeleton className="h-6 w-2/5 shrink-0" />
@@ -331,7 +336,15 @@ export function SkeletonCard({
 }
 
 /** How wide that many filter pills are, by the words filters have. */
-const PILLS_W = ["", "w-24", "w-54.5", "w-80", "w-110", "w-138", "w-173"] as const
+const PILLS_W = [
+  "",
+  "w-24",
+  "w-54.5",
+  "w-80",
+  "w-110",
+  "w-138",
+  "w-173",
+] as const
 
 /**
  * The filter row above a list: a calm search bar plus, when filters exist, one
@@ -657,7 +670,11 @@ export function PageSkeleton({
             <div className={cn(TITLE_CELL, !meta && "[--title-basis:7rem]")}>
               <div className="flex min-h-8 min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                 <Skeleton
-                  className={cn("h-8 max-w-full min-w-0", titleWidth, !meta && "w-full max-w-56")}
+                  className={cn(
+                    "h-8 max-w-full min-w-0",
+                    titleWidth,
+                    !meta && "w-full max-w-56"
+                  )}
                 />
                 {meta ? (
                   // One calm bar on the badges' 32px line, as wide as that many.

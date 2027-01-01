@@ -232,7 +232,7 @@ function PillRadios<T extends string>({
               "z-10 px-2",
               selected
                 ? pill
-                  ? "text-foreground"
+                  ? "text-segment-fg"
                   : SEGMENTED_SELECTED
                 : SEGMENTED_IDLE
             )}

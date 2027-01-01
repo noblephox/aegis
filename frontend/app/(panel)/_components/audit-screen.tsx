@@ -41,6 +41,7 @@ import { useSearchState } from "@/hooks/use-search-state";
 import { aegisApi, type AuditEntry, type LogEvent } from "@/lib/aegis-api";
 import { plainReason } from "@/lib/plain-error";
 import { num } from "@/lib/format";
+import { picksOf } from "@/lib/facets";
 import {
   parseJsonDetails,
   parseKeyValueDetails,
@@ -139,7 +140,6 @@ const AUDIT_FILTERS = {
 };
 const EVENT_FILTERS = { eq: "", level: "", source: "" };
 const DEFAULTS = { view: "audit", ...AUDIT_FILTERS, ...EVENT_FILTERS };
-const listOf = (value: string) => value.split(",").filter(Boolean);
 
 /** How many entries one request brings; the API gives at most 500. */
 const PAGE = 200;
@@ -182,9 +182,9 @@ export function AuditScreen({
   }
 
   const query = params.q;
-  const actors = useMemo(() => listOf(params.actor), [params.actor]);
-  const targetTypes = useMemo(() => listOf(params.target), [params.target]);
-  const actions = useMemo(() => listOf(params.action), [params.action]);
+  const actors = useMemo(() => picksOf(params.actor), [params.actor]);
+  const targetTypes = useMemo(() => picksOf(params.target), [params.target]);
+  const actions = useMemo(() => picksOf(params.action), [params.action]);
 
   const { from, to, of } = params;
   const [loadedOf, setLoadedOf] = useState(initialOf);
@@ -198,8 +198,8 @@ export function AuditScreen({
       : false;
 
   const eventQuery = params.eq;
-  const levels = useMemo(() => listOf(params.level), [params.level]);
-  const components = useMemo(() => listOf(params.source), [params.source]);
+  const levels = useMemo(() => picksOf(params.level), [params.level]);
+  const components = useMemo(() => picksOf(params.source), [params.source]);
 
   const [inspected, setInspected] = useState<Inspected | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -527,13 +527,19 @@ export function AuditScreen({
         accessorKey: "actor",
         header: "Actor",
         meta: { width: "fit" },
-        cell: ({ row }) => <Tag mono>{row.original.actor}</Tag>,
+        cell: ({ row }) => (
+          <span className="font-mono text-xs">{row.original.actor}</span>
+        ),
       },
       {
         accessorKey: "action",
         header: "Action",
         meta: { width: "fit" },
-        cell: ({ row }) => <Tag mono>{row.original.action}</Tag>,
+        cell: ({ row }) => (
+          <span className="font-mono text-xs text-muted-foreground">
+            {row.original.action}
+          </span>
+        ),
       },
       {
         id: "target",
@@ -572,7 +578,11 @@ export function AuditScreen({
         accessorKey: "event",
         header: "Event",
         meta: { width: "fit" },
-        cell: ({ row }) => <Tag mono>{row.original.event}</Tag>,
+        cell: ({ row }) => (
+          <span className="font-mono text-xs text-muted-foreground">
+            {row.original.event}
+          </span>
+        ),
       },
       {
         accessorKey: "actor",
@@ -580,7 +590,7 @@ export function AuditScreen({
         meta: { width: "fit" },
         cell: ({ row }) =>
           row.original.actor ? (
-            <Tag mono>{row.original.actor}</Tag>
+            <span className="font-mono text-xs">{row.original.actor}</span>
           ) : (
             <span className="text-muted-foreground">—</span>
           ),

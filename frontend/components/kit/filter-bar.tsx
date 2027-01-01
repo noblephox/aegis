@@ -55,7 +55,10 @@ const SM_QUERY = "(min-width: 640px)"
 const SHORT_QUERY = "(max-height: 500px) and (pointer: coarse)"
 
 function subscribeSm(onChange: () => void) {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+  if (
+    typeof window === "undefined" ||
+    typeof window.matchMedia !== "function"
+  ) {
     return () => {}
   }
   const queries = [SM_QUERY, SHORT_QUERY].map((q) => window.matchMedia(q))
@@ -66,7 +69,10 @@ function subscribeSm(onChange: () => void) {
 
 /** Room for the pills: `sm` and up, and not a short touch screen. */
 function getSmSnapshot() {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+  if (
+    typeof window === "undefined" ||
+    typeof window.matchMedia !== "function"
+  ) {
     return true
   }
   return (
@@ -441,8 +447,7 @@ export function FilterBar({
             setOpen(true)
           }}
           className={cn(
-            "relative shrink-0 sm:[@media_not_all_and_(max-height:500px)_and_(pointer:coarse)]:hidden",
-
+            "relative shrink-0 sm:[@media_not_all_and_(max-height:500px)_and_(pointer:coarse)]:hidden"
           )}
         >
           <ListFilterIcon data-icon="inline-start" aria-hidden />
@@ -699,12 +704,6 @@ export function FilterField({
         {label}
       </label>
       <FilterFieldContext value={state}>{children}</FilterFieldContext>
-      <span
-        aria-hidden
-        className="pointer-events-none invisible h-0 min-w-0 truncate px-5 text-sm font-medium select-none"
-      >
-        {label}
-      </span>
       {showClear ? (
         <ClearButton
           surface="pill"
@@ -721,7 +720,7 @@ export function FilterField({
           className={cn(
             "col-start-2 row-start-1",
             animateClearIn &&
-              "animate-in fade-in-0 zoom-in-95 duration-150 ease-out",
+              "animate-in duration-150 ease-out fade-in-0 zoom-in-95",
             inSheet
               ? "mr-[5px] size-7"
               : "mr-[3px] pointer-coarse:mr-[5px] pointer-coarse:size-7"
@@ -779,7 +778,7 @@ export function FilterToggle({
         checked={checked}
         onCheckedChange={(next) => onCheckedChange(next === true)}
         // The pill carries the focus ring.
-        className="focus-visible:border-box-line focus-visible:ring-0 focus-visible:outline-none data-checked:focus-visible:border-transparent data-checked:focus-visible:outline-none data-indeterminate:focus-visible:border-transparent data-indeterminate:focus-visible:outline-none"
+        className="focus-visible:border-box-line focus-visible:ring-0 focus-visible:outline-none data-indeterminate:focus-visible:border-transparent data-indeterminate:focus-visible:outline-none data-checked:focus-visible:border-transparent data-checked:focus-visible:outline-none"
       />
       <span className="inline-grid min-w-0">
         <span className="col-start-1 row-start-1 truncate">{children}</span>

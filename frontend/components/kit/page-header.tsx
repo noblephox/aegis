@@ -105,9 +105,10 @@ export function PageHeader({
         "max-w-full min-w-0 font-semibold text-balance [overflow-wrap:anywhere] outline-none",
         mono
           ? "font-mono text-xl leading-8 tracking-normal"
-          : // Half a pixel down: Chromium draws the letters 0.75px above the
-            // middle of the badges and buttons beside them (less has no effect).
-            "relative top-[0.5px] font-heading text-2xl leading-8 tracking-tight"
+          : // A pixel up: the middle of the badges and buttons beside it then lies
+            // between those of its capitals and its small letters. In line with
+            // the capitals, a badge stands 2.5px too high beside a name like "api".
+            "relative -top-px font-heading text-2xl leading-8 tracking-tight"
       )}
     >
       {typeof title === "string" ? withBreaks(title) : title}

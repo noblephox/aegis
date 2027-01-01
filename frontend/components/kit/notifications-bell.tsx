@@ -575,7 +575,7 @@ export function NotificationsBell({
           </LoadingGate>
         </FadeScroll>
         {safeAllHref ? (
-          <div className="border-t bg-overlay-band p-3">
+          <div className="border-t bg-subtle p-3">
             <LinkButton
               href={safeAllHref}
               variant="outline"

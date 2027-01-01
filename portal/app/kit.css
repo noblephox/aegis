@@ -109,7 +109,7 @@
   --color-table-hover: var(--table-hover);
   /* A badge or a tag (docs/DESIGN_GUIDELINES.md §6, "What Sits in a Cell"): fill
      and edge are shares of the text colour, see-through, so it stands off a lit
-     row as off a resting one, and more in a control. A status has its own ink. */
+     row as off a resting one. A status has its own ink. */
   --color-pill: var(--pill-bg);
   --color-pill-line: var(--pill-line);
   --color-warn-pill: var(--warn-pill);
@@ -129,6 +129,7 @@
   /* Labels/tags sit just slightly calmer than primary body text, calibrated to
      clear >= 7:1 AAA on page/card/quiet/sidebar (Light 76% / Dark & Night 90%). */
   --color-label-fg: var(--label-fg);
+  --color-segment-fg: var(--segment-fg);
   /* The one outline of an outlined pressable, and its hover wash. */
   --color-action-line: color-mix(in oklab, var(--input) 86%, transparent);
   /* The other outlines that are a share of the text colour, one per job
@@ -208,6 +209,7 @@
 :root:not(.dark),
 .light {
   --label-fg: color-mix(in oklab, var(--foreground) 76%, var(--muted-foreground));
+  --segment-fg: var(--foreground);
   --disabled-opacity: 0.6;
   --kbd-shadow: 0 1px 0 var(--border);
   --kbd-line-inverse: color-mix(in oklab, var(--card) 25%, transparent);
@@ -224,6 +226,8 @@
 :is(:root:not(.dark), .light) :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(.dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])),
 .dark .light :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(.dark .light .dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])) {
   --label-fg: color-mix(in oklab, var(--foreground) 90%, var(--muted-foreground));
+  /* On the chosen part of a switch, the brightest fill text lies on (R1). */
+  --segment-fg: color-mix(in oklab, var(--foreground) 10%, white);
   --disabled-opacity: 0.45;
   --kbd-shadow: 0 1px 0 oklch(0 0 0 / 0.35);
   --kbd-line-inverse: color-mix(in oklab, var(--foreground) 18%, transparent);
@@ -265,11 +269,12 @@
   /* In the base's colour, like the shadows: black turns white cards a dead grey. */
   --backdrop: oklch(from var(--shadow-ink) l c h / 0.27);
   --nested-modal-brightness: 0.92;
-  /* Omnidirectional quiet shadows + control-grade --popup-line so floating
-     menus separate cleanly over bright white cards on every edge (including tops). */
+  /* What floats is set off by its line and three layers of shadow, near to wide,
+     in Dark more than by its fill, which is nearly a card's. */
   --popup-shadow:
-    0 1px 4px 0 oklch(from var(--shadow-ink) l c h / 0.1),
-    0 6px 20px -2px oklch(from var(--shadow-ink) l c h / 0.12);
+    0 2px 7px 0 oklch(from var(--shadow-ink) l c h / 0.12),
+    0 11px 26px -1px oklch(from var(--shadow-ink) l c h / 0.14),
+    0 20px 46px 0 oklch(from var(--shadow-ink) l c h / 0.09);
   --tooltip-shadow: 0 2px 6px -1px oklch(from var(--shadow-ink) l c h / 0.1);
   --toast-shadow:
     0 1px 4px 0 oklch(from var(--shadow-ink) l c h / 0.1),
@@ -332,8 +337,9 @@
   --backdrop: oklch(0 0 0 / 0.58);
   --nested-modal-brightness: 0.82;
   --popup-shadow:
-    0 2px 8px 0 oklch(0 0 0 / 0.4),
-    0 12px 28px -2px oklch(0 0 0 / 0.48);
+    0 2px 7px 0 oklch(0 0 0 / 0.48),
+    0 11px 26px -1px oklch(0 0 0 / 0.55),
+    0 20px 46px 0 oklch(0 0 0 / 0.36);
   --tooltip-shadow: 0 2px 8px -1px oklch(0 0 0 / 0.24);
   --toast-shadow:
     0 2px 8px 0 oklch(0 0 0 / 0.42),
@@ -352,8 +358,9 @@
   .cm-tooltip
 ) {
   --popup-shadow:
-    0 2px 8px 0 oklch(0 0 0 / 0.4),
-    0 12px 28px -2px oklch(0 0 0 / 0.48);
+    0 2px 7px 0 oklch(0 0 0 / 0.48),
+    0 11px 26px -1px oklch(0 0 0 / 0.55),
+    0 20px 46px 0 oklch(0 0 0 / 0.36);
   --tooltip-shadow: 0 2px 8px -1px oklch(0 0 0 / 0.24);
 }
 
@@ -604,7 +611,7 @@
 [data-theme],
 :is(:root:not(.dark), .light) :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(.dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])),
 .dark .light :is([data-slot="sidebar-inner"], [data-sidebar-surface]):not(.dark .light .dark :is([data-slot="sidebar-inner"], [data-sidebar-surface])) {
-  --code-selection: color-mix(in srgb, var(--on-card-wash) calc(var(--on-card-selected-a) * 1.15), transparent);
+  --code-selection: color-mix(in srgb, var(--on-card-wash) var(--on-card-hover-a), transparent);
 }
 
 
@@ -1254,20 +1261,6 @@ textarea:-webkit-autofill:focus {
   }
 }
 
-/* Popover rows (NotificationsBell) take --accent on hover/focus to match menu items;
-   table rows and clickable cards share unified --table-hover. */
-[data-slot="popover-content"] .row-host:is(
-  :has([data-row-link]:focus-visible),
-  :has([data-row-select]:focus-visible)
-) {
-  background-color: var(--accent);
-}
-@media (hover: hover) {
-  [data-slot="popover-content"] .row-host:hover {
-    background-color: var(--accent);
-  }
-}
-
 .surface > :is(table, ul, div) :is(
   tbody > tr.row-host:last-child,
   ul > li:last-child > .row-host:not([data-slot="tree-row"]),
@@ -1837,12 +1830,12 @@ ul.surface > :is(.row-host:first-child, li:first-child > .row-host) [data-row-li
     --card-spacing: 0.75rem;
   }
 }
-/* PageHeader -> first content block uses --surface-pad (16px desktop / 12px phone),
+/* PageHeader -> first content block uses --card-gap (12px desktop / 8px phone),
    in the page, its skeleton and the copy PageFrame holds. */
 :is([data-slot="page-body"], [data-slot="page-ghost"]) > header:first-child,
 [data-slot="page-skeleton"] > [data-slot="skeleton-header"]:first-child,
 [data-slot="page-skeleton-ghost"] > [data-slot="skeleton-header"]:first-child {
-  margin-bottom: calc(var(--surface-pad) - var(--page-px));
+  margin-bottom: calc(var(--card-gap) - var(--page-px));
 }
 body[data-has-form-bar] {
   --page-area-h: calc(
@@ -2464,58 +2457,6 @@ html[data-sidebar-auto-fold="1"]
   background-color: var(--table);
 }
 
-/* A full-size control in a card's corner takes the title down with it
-   (components/ui/card.tsx). Where cards stand side by side the others of the row
-   follow, so their titles stay level; in one column each stands for itself. */
-@container page (min-width: 56rem) {
-  [data-slot="split-row"]:has(> [data-slot="card"] > [data-slot="card-header"] [data-slot="card-action"] :is(button, a, input, [data-slot="skeleton"]):not([data-size$="xs"], [data-slot="entity-chip"]))
-    > [data-slot="card"] > [data-slot="card-header"] {
-    --card-row-lift: 1;
-  }
-  [data-slot="main-aside"]:has(> * > [data-slot="card"]:first-child > [data-slot="card-header"] [data-slot="card-action"] :is(button, a, input, [data-slot="skeleton"]):not([data-size$="xs"], [data-slot="entity-chip"]), > aside > div > [data-slot="card"]:first-child > [data-slot="card-header"] [data-slot="card-action"] :is(button, a, input, [data-slot="skeleton"]):not([data-size$="xs"], [data-slot="entity-chip"])) {
-    > * > [data-slot="card"]:first-child > [data-slot="card-header"],
-    > aside > div > [data-slot="card"]:first-child > [data-slot="card-header"] {
-      --card-row-lift: 1;
-    }
-  }
-}
-@container form (min-width: 52rem) {
-  [data-slot="form-grid"]:has(> * > [data-slot="card"]:first-child > [data-slot="card-header"] [data-slot="card-action"] :is(button, a, input, [data-slot="skeleton"]):not([data-size$="xs"], [data-slot="entity-chip"]))
-    > * > [data-slot="card"]:first-child > [data-slot="card-header"] {
-    --card-row-lift: 1;
-  }
-}
-@container page (min-width: 33rem) {
-  [data-slot="card-grid"][data-min="16rem"]:has(> [data-slot="card"] > [data-slot="card-header"] [data-slot="card-action"] :is(button, a, input, [data-slot="skeleton"]):not([data-size$="xs"], [data-slot="entity-chip"]))
-    > [data-slot="card"] > [data-slot="card-header"] {
-    --card-row-lift: 1;
-  }
-}
-@container page (min-width: 39rem) {
-  [data-slot="card-grid"][data-min="19rem"]:has(> [data-slot="card"] > [data-slot="card-header"] [data-slot="card-action"] :is(button, a, input, [data-slot="skeleton"]):not([data-size$="xs"], [data-slot="entity-chip"]))
-    > [data-slot="card"] > [data-slot="card-header"] {
-    --card-row-lift: 1;
-  }
-}
-@container page (min-width: 41rem) {
-  [data-slot="card-grid"][data-min="20rem"]:has(> [data-slot="card"] > [data-slot="card-header"] [data-slot="card-action"] :is(button, a, input, [data-slot="skeleton"]):not([data-size$="xs"], [data-slot="entity-chip"]))
-    > [data-slot="card"] > [data-slot="card-header"] {
-    --card-row-lift: 1;
-  }
-}
-@container page (min-width: 49rem) {
-  [data-slot="card-grid"][data-min="24rem"]:has(> [data-slot="card"] > [data-slot="card-header"] [data-slot="card-action"] :is(button, a, input, [data-slot="skeleton"]):not([data-size$="xs"], [data-slot="entity-chip"]))
-    > [data-slot="card"] > [data-slot="card-header"] {
-    --card-row-lift: 1;
-  }
-}
-@container page (min-width: 57rem) {
-  [data-slot="card-grid"][data-min="28rem"]:has(> [data-slot="card"] > [data-slot="card-header"] [data-slot="card-action"] :is(button, a, input, [data-slot="skeleton"]):not([data-size$="xs"], [data-slot="entity-chip"]))
-    > [data-slot="card"] > [data-slot="card-header"] {
-    --card-row-lift: 1;
-  }
-}
-
 /* In a card grown level with its neighbour (MainAside), a code block at its end takes the height. */
 [data-slot="main-aside"] [data-slot="card"]:last-child > [data-slot="card-content"]:last-child:has(> [data-slot="code-block"]:last-child) {
   display: flex;
@@ -2571,8 +2512,12 @@ html[data-sidebar-auto-fold="1"]
 [data-slot="card"]:not([data-widget="kpi-card"]):has(> [data-slot="card-header"]):has(> [data-slot="card-content"]) {
   gap: var(--surface-pad);
 }
-[data-slot="card"]:not([data-widget="kpi-card"]):has(> [data-slot="card-header"]):has(> [data-slot="card-content"] > [data-slot="item-list"]:first-child) {
-  gap: var(--card-gap);
+/* Rows that start with a line: a button hangs over the title's line below
+   (CardAction), so here the header is as high as the button, and the line
+   stands as far under it as the card's edge over it. */
+[data-slot="card"]:not([data-widget="kpi-card"]):has(> [data-slot="card-content"] > :is([data-slot="item-list"], [data-slot="sortable-list"], [data-slot="accordion"]):first-child)
+  > [data-slot="card-header"]:has([data-slot="card-action"] :is(button, a, input, [data-slot="skeleton"]):not([data-size$="xs"], [data-slot="entity-chip"], [data-variant="ghost"][data-size="icon"])) {
+  --card-action-hang: 0px;
 }
 [data-slot="card"]:not([data-widget="kpi-card"]) [data-slot="card-header"]:not(.flex) {
   row-gap: 0.3125rem;

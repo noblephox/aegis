@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { FileTextIcon, Trash2Icon } from "lucide-react";
+import { FileTextIcon, SaveIcon, Trash2Icon } from "lucide-react";
 
 import { ActionButton } from "@/components/kit/action-button";
 import { ConfirmDialog } from "@/components/kit/confirm-dialog";
@@ -248,7 +248,14 @@ export function SettingsLogsCard({
                   value={textOf(f.key)}
                   onChange={(e) => {
                     setTyped((t) => ({ ...t, [f.key]: e.target.value }));
-                    setErrors((x) => ({ ...x, [f.key]: undefined }));
+                    setErrors((x) => ({
+                      ...x,
+                      [f.key]: undefined,
+                      // It is about both sizes.
+                      ...(f.key === "log_max_size_mb"
+                        ? { log_max_total_mb: undefined }
+                        : {}),
+                    }));
                     setFailure(null);
                   }}
                 />
@@ -290,8 +297,12 @@ export function SettingsLogsCard({
           <button type="submit" hidden />
         </form>
       </CardContent>
-      <CardFooter className="gap-2">
-        <ActionButton onAction={() => save()} disabled={labels.length === 0}>
+      <CardFooter className="justify-end gap-2">
+        <ActionButton
+          icon={<SaveIcon aria-hidden />}
+          onAction={() => save()}
+          disabled={labels.length === 0}
+        >
           Save
         </ActionButton>
       </CardFooter>

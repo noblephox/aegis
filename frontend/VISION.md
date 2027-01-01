@@ -80,7 +80,7 @@ rulebooks.** What is wrong is theirs; how it is cured was left to us, so a cure 
    table has, a pager included. A lit card keeps its inner lines visible.
 8. **Pages are fuller.** Wide cards that hold one value or one chip are a waste of the screen. Try the denser
    layout, look at it, and take it back when it is not better.
-9. **Tabs and segmented switches belong to the buttons**: same height, roundness, edge and type.
+9. **Tabs and segmented switches belong to the buttons**: the rail has their height, roundness, fill and type.
 10. **The three dots of a row are as strong as the row's text.**
 11. **Filters stand directly over what they filter.** Figures do not come between them and the data.
 12. **A panel opened inside a card does not repeat the card's own lines.** One separator does one job.
@@ -140,7 +140,8 @@ The complaints are the owner's, the cures ours.
 2. **Nothing fades into the dark.** What is out of view is cut at the edge of what holds it.
 3. **Badges, titles and the marks beside them share one middle**, to half a pixel, whatever their type.
 4. **Copy and reveal buttons are one size everywhere, and are lit over all of it.**
-5. **A switch is a quiet rail with an outlined button on it**, as high as the rail. The rail has no outline.
+5. **A switch is a rail as strong as a button, and in it the chosen part as a stronger fill**, `2px` inside it all
+   round. No outlines: with one, the chosen part looked higher than its rail.
 6. **A frame lies inside what it frames**, so no ground shows between the two in the corners.
 7. **A cross is a dialog's cross** wherever a panel is closed: `32px`.
 8. **A filled button is a pixel smaller on every side** than the outlined ones beside it, so it looks as large; no line, no
@@ -171,10 +172,40 @@ the demo's too. The complaints are the owner's, the cures ours.
    the side menu: there everything changes at once *(picked)*.
 9. **An order that decides something is set by drag and drop**, in the rows themselves, with one line that says what
    the order does. No priority numbers, no up and down buttons *(picked)*.
-10. **A badge stands off its card at a glance**, and a value picked in a field stands off the field. Neutral, but
-    never the same grey as what it lies on *(picked)*.
+10. **A badge stands off its card at a glance.** Neutral, but never the same grey as what it lies on *(picked)*. A value
+    picked in a field is text, no badge in the field *(changed by the look at surfaces below)*.
 11. **A setting says what each choice does.** Two named choices ("Aegis makes them", "By hand") rather than a switch
     whose off side the reader has to work out *(picked)*.
+
+## The owner's look at surfaces, 2026-12-31
+
+*(picked)* **It wins over everything above.** What was wrong: things deep inside each other (a badge in a field in a
+card) lost their contrast, because every level was a little lighter than the last and had an outline to make up for it.
+
+1. **Three fills, far enough apart to be seen**: quiet, clear, strong. No fourth, and no thing with a grey of its own.
+2. **A field on a card is hollow**: an outline, no fill. On the page itself (search, filters) it has a fill, darker than a button's.
+3. **No badges inside fields and buttons.** The values of a field are its text.
+4. **An option to tick never has a line**: a faint box while it is off, a soft fill when it is on. A bright frame shouted, a
+   brighter fill was too much for so large an area: *the larger the area, the softer the fill*. A thin line only while it
+   was off came and went with every tick *(tried and taken back, 2027-01-01)*.
+5. **A status always has its pill**, "Enabled" too. As plain text it no longer lined up with "Disabled" and looked like
+   another kind of thing *(tried and taken back)*.
+6. **Fewer fills that say nothing**: a category in a table is text.
+   Status is then found at once. A table keeps its lit head over darker rows *(a head without a fill was tried and taken back)*.
+   The foot of a card or a dialog has a lighter band and a line: with the line alone it did not part *(tried and taken back)*.
+7. **Every card title stands at the same height**, with a button beside it or without. The button has its own room, the
+   same above it as below it when a line follows, and never pushes the title down.
+8. **One line does one job.** The search in a list has no frame of its own: the popup is the frame, one line parts it from
+   the list.
+9. **A better system, not a fix for one screen.** When surfaces blend, the steps are wrong, not the screen.
+10. **A badge has a soft outline**, a hint of an edge, a quarter as strong as it once was, and well under a button's. Its fill is dim too: a
+    row of badges never outshines the name beside it *(picked)*. Without one it looked
+    unfinished *(tried and taken back)*.
+11. **The look itself is settled.** Other shapes (no cards, one framed panel, shadows) and slightly other greys were built
+    and shown on real screens, and turned down: it stays as it is.
+12. **A filter takes several values**: checkboxes, also with two options. Its pill and its list are as wide as what is in them.
+13. **A popup is set off by its line and its shadow**, not by a lighter fill: in Dark it is nearly as dark as a card.
+    The shadow is there to be seen, and stops well before it greys the rows further down.
 
 ## Settled: do not reopen
 

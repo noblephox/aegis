@@ -21,7 +21,6 @@ import { OverflowList } from "@/components/kit/overflow-list";
 import { PageHeader } from "@/components/kit/page-header";
 import { PhoneRow } from "@/components/kit/phone-row";
 import { SearchInput } from "@/components/kit/search-input";
-import { SelectField } from "@/components/kit/select-field";
 import { EmptyState, NoMatches } from "@/components/kit/states";
 import { StatusBadge, defineStatuses } from "@/components/kit/status-badge";
 import { Tag } from "@/components/kit/tag";
@@ -37,6 +36,8 @@ import {
 } from "@/lib/aegis-api";
 import { groupsOf } from "@/lib/path-rules";
 import { plainReason } from "@/lib/plain-error";
+import { picksOf } from "@/lib/facets";
+import { knownPicks } from "@/lib/picks";
 import { projectState, type ProjectState } from "@/lib/project-state";
 
 const DOMAIN_RE =
@@ -81,7 +82,6 @@ const STATUS_OPTIONS = [
 
 /** The filters as the address holds them: Back brings them all back. */
 const NO_FILTERS = { q: "", auth: "", group: "", status: "" };
-const listOf = (value: string) => value.split(",").filter(Boolean);
 
 type ProjectRow = {
   id: string;
@@ -164,9 +164,15 @@ export function ProjectsScreen({
   }
   const [params, setParams, resetFilters] = useSearchState(NO_FILTERS);
   const query = params.q;
-  const authFilters = useMemo(() => listOf(params.auth), [params.auth]);
-  const groupFilters = useMemo(() => listOf(params.group), [params.group]);
-  const statusFilter = params.status || null;
+  const authFilters = useMemo(
+    () => knownPicks(params.auth, AUTH_OPTIONS),
+    [params.auth],
+  );
+  const groupFilters = useMemo(() => picksOf(params.group), [params.group]);
+  const statusFilters = useMemo(
+    () => knownPicks(params.status, STATUS_OPTIONS),
+    [params.status],
+  );
 
   async function refresh() {
     try {
@@ -216,11 +222,13 @@ export function ProjectsScreen({
     const q = query.trim().toLowerCase();
     return allRows.filter((r) => {
       const p = r.project;
-      if (statusFilter) {
-        if (statusFilter === "external" && r.kind !== "external") return false;
-        if (statusFilter !== "external" && r.state !== statusFilter)
-          return false;
-      }
+      if (
+        statusFilters.length > 0 &&
+        !statusFilters.some((s) =>
+          s === "external" ? r.kind === "external" : r.state === s,
+        )
+      )
+        return false;
       if (authFilters.length > 0) {
         if (!p) return false;
         const matchesAuth = authFilters.some((m) => {
@@ -244,13 +252,13 @@ export function ProjectsScreen({
         (p ? groupsOf(p).some((g) => g.toLowerCase().includes(q)) : false)
       );
     });
-  }, [allRows, query, authFilters, groupFilters, statusFilter]);
+  }, [allRows, query, authFilters, groupFilters, statusFilters]);
 
   const activeFilters =
     (query.trim() ? 1 : 0) +
     (authFilters.length > 0 ? 1 : 0) +
     (groupFilters.length > 0 ? 1 : 0) +
-    (statusFilter ? 1 : 0);
+    (statusFilters.length > 0 ? 1 : 0);
 
   const filterBar = (
     <FilterBar
@@ -301,15 +309,16 @@ export function ProjectsScreen({
       <FilterField
         id="projects-status"
         label="Status"
-        active={statusFilter !== null}
+        active={statusFilters.length > 0}
         onClear={() => setParams({ status: "" })}
       >
-        <SelectField
+        <MultiSelect
           id="projects-status"
           labelledBy="projects-status-label"
           icon={<SignalIcon aria-hidden />}
-          value={statusFilter}
-          onValueChange={(next) => setParams({ status: next ?? "" })}
+          noun="statuses"
+          value={statusFilters}
+          onChange={(next) => setParams({ status: next.join(",") })}
           options={STATUS_OPTIONS}
         />
       </FilterField>
@@ -472,7 +481,7 @@ export function ProjectsScreen({
           query,
           authFilters,
           groupFilters,
-          statusFilter,
+          statusFilters,
         ])}
         rowHref={(r) => (r.project ? `/projects/${r.project.id}` : "")}
         rowLabel={(r) => `Open ${r.name}`}

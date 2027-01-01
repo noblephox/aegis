@@ -22,14 +22,15 @@ export type Tone = "ok" | "warn" | "danger" | "info" | "neutral"
 /**
  * The look of a tone on a pill or a round icon tile, for every part that has
  * one (docs/COLOR.md "What is well is quiet"). What asks for a look (`warn`,
- * `danger`, `info`) wears its soft wash with a matching hairline edge. What is
+ * `danger`, `info`) wears its colour with a matching hairline edge, softer in Dark. What is
  * well (`ok`: Normal, Active, Enabled) wears the neutral pill, and only its
  * icon is green.
  */
 export const TONE_CLASS: Record<Tone, string> = {
   ok: "border-pill-line bg-pill bg-clip-border text-foreground [&>svg]:text-ok-pill-icon",
   warn: "border-warn-pill-line bg-warn-pill bg-clip-border text-warn-fg",
-  danger: "border-danger-pill-line bg-danger-pill bg-clip-border text-danger-fg",
+  danger:
+    "border-danger-pill-line bg-danger-pill bg-clip-border text-danger-fg",
   info: "border-info-pill-line bg-info-pill bg-clip-border text-info-fg",
   neutral: "border-pill-line bg-pill bg-clip-border text-foreground",
 }
